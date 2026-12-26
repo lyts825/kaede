@@ -114,6 +114,16 @@ func (a *image) loopCompute(i instruction, d, x, y location, literalY bool, fram
 	}
 	k := i.dst.kind
 	r := scratchReg(k)
+	if i.dividesConstant() {
+		// CX 参与除法。借用 AX 时先保存现场，再从 CX 写回结果。
+		// CX is the division scratch. Borrow AX and restore it before spilling the result.
+		a.regStore(wide, 0, d)
+		a.divideConstant(i, 0, x)
+		a.regMove(k, 1, 0)
+		a.regMove(wide, 0, d)
+		a.regStore(k, 1, d)
+		return true
+	}
 	if shift, ok := shiftCode[i.op]; ok && !literalY {
 		a.regMove(k, r, x)
 		a.regStore(k, r, d)
@@ -133,6 +143,9 @@ func (a *image) loopCompute(i instruction, d, x, y location, literalY bool, fram
 func (a *image) regCompute(i instruction, d, x, y location, literalY bool, frame []uint64) bool {
 	k := i.x.kind
 	switch i.op {
+	case "divConst", "remConst", "udivConst", "uremConst":
+		a.divideConstant(i, d, x)
+		return true
 	case "move":
 		switch {
 		case k == i.dst.kind:
@@ -338,4 +351,54 @@ func (a *image) arrayLoad(i instruction, d location, start int) bool {
 		a.regStore(i.dst.kind, reg, d)
 	}
 	return true
+}
+
+// 写入与读取使用相同的受限地址形式。窄存储只覆盖指定的低位。
+// Stores use the same bounded address form as loads. Narrow writes use only the requested low bits.
+func (a *image) arrayStore(i instruction, src location, start int) bool {
+	if src < 0 {
+		r := scratchReg(i.y.kind)
+		a.regMove(i.y.kind, r, src)
+		src = r
+	}
+	rex, op := byte(0x42), byte(0x89)
+	if src >= 8 {
+		rex |= 4
+	}
+	switch i.op {
+	case "store8":
+		op = 0x88
+	case "store16":
+		a.emit(0x66)
+	case "store32":
+	case "store64":
+		rex |= 8
+	case "storeF64":
+		a.emit(0xf2)
+		op = 0x11
+	default:
+		return false
+	}
+	a.emit(rex)
+	if op == 0x11 {
+		a.emit(0x0f)
+	}
+	a.emit(op, 0x84|byte(src&7)<<3, 0x07)
+	a.imm(start + int(i.bits))
+	return true
+}
+
+// select 的条件总是 i32。MOV 保留 TEST 的标志，包括结果和条件共用寄存器的情况。
+// The i32 predicate is tested before moving either operand, including when it aliases the result.
+func (a *image) regSelect(k kind, d, x, y, cond location) {
+	reg := d
+	if reg < 0 {
+		reg = scratchReg(k)
+	}
+	a.regTest(integer, cond)
+	a.regMove(k, reg, x)
+	a.regOp(k, reg, y, 0x0f, 0x44) // cmovz
+	if d < 0 {
+		a.regStore(k, reg, d)
+	}
 }

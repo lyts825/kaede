@@ -49,7 +49,8 @@ type numericLoop struct {
 	cond        value
 	slots, cost int
 	checked     bool
-	stream      *readStream
+	safeStep    int // 已由入口条件限定的计数器更新。Counter update bounded by the entry guard.
+	stream      *arrayStream
 }
 
 // Wasm 的末尾是显式的回边赋值、条件和跳转。这里只给纯计算部分分配寄存器。
@@ -89,17 +90,37 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 	for j := range t.inputs {
 		use(out[j], len(code)+2)
 	}
-	use(cond, len(code)+1)
+	if t.stream == nil {
+		use(cond, len(code)+1)
+	} else if limit := t.stream.limit; limit >= maxLoopLocals {
+		// 分块器读取常量边界，即使比较指令已消除，仍须初始化该槽。
+		// A literal bound must be initialized even when its comparison is dead.
+		use(value{limit, integer}, len(code)+1)
+	}
 	for i := len(code) - 1; i >= 0; i-- {
 		v := code[i]
-		if live[v.dst.slot].last != 0 {
+		if live[v.dst.slot].last != 0 || v.dst.kind == invalid {
 			use(v.x, i+1)
 			use(v.y, i+1)
+			if v.op == "select" {
+				use(value{v.target, integer}, i+1)
+			}
 		}
 	}
 
 	entry := len(a.code)
 	a.entry()
+	if t.stream != nil {
+		// 块长由 Go 计算。进入循环前独立限制在 [1, block]，上限为步长的整数倍。
+		// Check the dynamic length once against the stride-aligned static limit.
+		a.emit(0x8b, 0x8f) // mov ecx,[rdi+size]
+		a.imm(t.slots * 8)
+		a.emit(0xff, 0xc9, 0x81, 0xf9) // dec ecx, cmp ecx,block
+		a.imm(int(t.stream.block))
+		a.emit(0x72, 6, 0xb8, 1, 0, 0, 0, 0xc3) // jb ready, otherwise return failure
+		a.emit(0x45, 0x31, 0xc0)                // xor r8d,r8d
+		t.reducePrefix(a, live)
+	}
 	free := loopRegs{gp: 1<<0 | 1<<2 | 1<<9 | 1<<10 | 1<<11, fp: 0x1f}
 	var home [maxLoopLocals]location
 	for j, in := range t.inputs {
@@ -124,17 +145,24 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 			*free.pool(in.kind) |= 1 << home[j]
 		}
 	}
-	if t.stream != nil {
-		a.emit(0x45, 0x31, 0xc0) // xor r8d,r8d
-	}
 	start := len(a.code)
 	// 末条比较可直接分支，不必先将标志物化为 i32 再测试。
 	// Branch on the final comparison flags without materializing and retesting an i32.
 	var exit byte
 	for i, ins := range code {
+		if ins.dst.kind == invalid {
+			src := live[ins.y.slot]
+			if t.stream == nil || !a.arrayStore(ins, src.loc, (t.slots+1)*8) {
+				return false
+			}
+			if src.last == i+1 && src.loc >= 0 {
+				*free.pool(ins.y.kind) |= 1 << src.loc
+			}
+			continue
+		}
 		v := &live[ins.dst.slot]
 		if v.last == 0 {
-			if t.checked && ins.checkedMath() {
+			if t.needsGuard(ins) {
 				return false // 不可删除可能溢出的操作。Keep possible overflow traps.
 			}
 			continue
@@ -157,7 +185,7 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 				ins.x, ins.y = ins.y, ins.x
 			}
 		}
-		last := pos == len(code) && ins.dst == cond
+		last := t.stream == nil && pos == len(code) && ins.dst == cond
 		if last && v.last == len(code)+1 {
 			if cc := a.regCompare(ins, x.loc, y.loc); cc != 0 {
 				exit = (cc - 0x20) ^ 1 // 反转 SETcc 对应的短跳转。Invert the matching short Jcc.
@@ -176,14 +204,16 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 			}
 			v.loc = slotAt(ins.dst.slot)
 		}
-		if ins.x.kind == invalid {
+		if ins.op == "select" {
+			a.regSelect(k, v.loc, x.loc, y.loc, live[ins.target].loc)
+		} else if ins.x.kind == invalid {
 			if t.stream == nil || !a.arrayLoad(ins, v.loc, (t.slots+1)*8) {
 				return false
 			}
 		} else if !a.loopCompute(ins, v.loc, x.loc, y.loc, y.literal, frame) {
 			return false
 		}
-		if t.checked && ins.checkedMath() {
+		if t.needsGuard(ins) {
 			a.guard(0x71, ins.at, "有符号整数溢出")
 		}
 		if last && ins.x.kind != real && (ins.op == "+" || ins.op == "-" || ins.op == "&" || ins.op == "|" || ins.op == "^") {
@@ -196,8 +226,11 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 		}
 		release(ins.x, x)
 		release(ins.y, y)
+		if ins.op == "select" {
+			release(value{ins.target, integer}, live[ins.target])
+		}
 	}
-	if exit == 0 {
+	if exit == 0 && t.stream == nil {
 		a.regTest(cond.kind, live[cond.slot].loc)
 		exit = 0x74
 	}
@@ -225,30 +258,26 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 		}
 	}
 	a.parallelCopies(moves[:n])
-	done := a.skip(exit)
 	if r := t.stream; r != nil {
-		// R8D 从零按固定步长递增，同时检查编译期上限和本次实际复制的长度。
-		// Check both the static capacity and the actual copied size before advancing.
+		// 已证明迭代次数，块内仅按私有偏移判断回跳。
+		// The exact trip count is known. Only the private byte offset controls the latch.
 		a.emit(0x41, 0x81, 0xc0) // add r8d,stride
 		a.imm(int(r.stride))
-		a.emit(0x41, 0x81, 0xf8) // cmp r8d,max
-		a.imm(int(r.block))
-		full := a.skip(0x73)
-		a.emit(0x44, 0x3b, 0x87) // cmp r8d,[rdi+copy size]
+		a.emit(0x44, 0x3b, 0x87) // cmp r8d,[rdi+size]
 		a.imm(t.slots * 8)
 		a.backEdge(0x72, start) // jb
-		a.bind(full)
 	} else {
+		done := a.skip(exit)
 		a.emit(0x41, 0x81, 0xe8) // sub r8d,cost
 		a.imm(t.cost)
 		a.backEdge(0x77, start) // ja
+		a.emit(0xb9)            // mov ecx,poll
+		a.imm(len(a.events) + 1)
+		save := a.skip(0xeb)
+		a.bind(done)
+		a.emit(0x31, 0xc9)
+		a.bind(save)
 	}
-	a.emit(0xb9) // mov ecx,poll
-	a.imm(len(a.events) + 1)
-	save := a.skip(0xeb)
-	a.bind(done)
-	a.emit(0x31, 0xc9)
-	a.bind(save)
 	for j, in := range t.inputs {
 		if home[j] < 0 || out[j].slot == j {
 			continue
@@ -258,6 +287,9 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 			a.regOp(wide, home[j], home[j], 0x63)
 		}
 		a.regStore(in.kind, home[j], slotAt(in.slot))
+	}
+	if t.stream != nil {
+		return true
 	}
 	a.emit(0x85, 0xc9, 0x74, 3, 0x89, 0xc8, 0xc3) // test ecx,ecx; jz continue; mov eax,ecx; ret
 	a.events = append(a.events, event{op: "poll", resume: entry})
@@ -271,8 +303,8 @@ func scratchReg(k kind) location {
 	return 1
 }
 
-func (i instruction) checkedMath() bool {
-	return i.x.kind != real && (i.op == "+" || i.op == "-" || i.op == "*" || i.op == "neg" || i.op == "abs")
+func (t *numericLoop) needsGuard(i instruction) bool {
+	return t.checked && i.dst.slot != t.safeStep && i.x.kind != real && (i.op == "+" || i.op == "-" || i.op == "*" || i.op == "neg" || i.op == "abs")
 }
 
 type regCopy struct {

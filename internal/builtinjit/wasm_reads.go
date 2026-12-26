@@ -8,43 +8,43 @@ import (
 	"unsafe"
 )
 
-// 一次最多读取两段连续数组。地址可由基址、下标和静态偏移组成。
-// 机器码只能索引帧内副本。内存检查和分块复制始终由 Go 完成。
-// Read at most two contiguous arrays. Native loads index a private copy only.
-// Go checks each guest range and copies it into the frame before native execution.
+// 原生代码只访问帧内副本。每块至多有两个输入区和一个输出区，可原地更新。
+// Native code sees private copies of up to two inputs and one output. An input may be updated in place.
 const (
-	maxReadBytes   = 4096
-	maxReadRegions = 2
-	maxReadStride  = 256
-	maxLoads       = 32
-	regionOffset   = maxReadBytes / maxReadRegions
+	maxArrayBytes  = 4096
+	maxRegions     = 3
+	maxArrayStride = 256
+	maxAccesses    = 32
 )
 
-type readStream struct {
+type arrayStream struct {
 	regions               []arrayAddress
-	stride, block         uint32
+	output                int // -1 为只读。-1 for read-only loops.
+	span, stride, block   uint32
 	counter, limit, delta int
 	signed                bool
 }
 
-type loadSpec struct {
-	op     string
-	result kind
-	width  uint32
+type memorySpec struct {
+	op    string
+	kind  kind
+	width uint32
 }
 
-// Wasm opcodes 0x28..0x35. f32 has no corresponding scalar kind.
-var loadTable = [...]loadSpec{
+// Wasm opcodes 0x28..0x3e. f32 has no corresponding scalar kind.
+var memoryTable = [...]memorySpec{
 	{"load32", integer, 4}, {"load64", wide, 8}, {}, {"loadF64", real, 8},
 	{"load8s", integer, 1}, {"load8u", integer, 1}, {"load16s", integer, 2}, {"load16u", integer, 2},
 	{"load8s", wide, 1}, {"load8u", wide, 1}, {"load16s", wide, 2}, {"load16u", wide, 2},
 	{"load32s", wide, 4}, {"load32", wide, 4},
+	{"store32", integer, 4}, {"store64", wide, 8}, {}, {"storeF64", real, 8},
+	{"store8", integer, 1}, {"store16", integer, 2}, {"store8", wide, 1}, {"store16", wide, 2}, {"store32", wide, 4},
 }
 
-type loadSite struct {
-	index int
-	width uint32
-	addr  arrayAddress
+type arraySite struct {
+	index, region int
+	width         uint32
+	addr          arrayAddress
 }
 
 // 每个临时槽由对应的单条指令定义。这里还没有生成回边的并行赋值。
@@ -71,7 +71,7 @@ func (l *WasmLoop) increment(v value) (int, int) {
 	if i.op == "-" {
 		step = -step
 	}
-	if step == 0 || step < -maxReadStride || step > maxReadStride {
+	if step == 0 || step < -maxArrayStride || step > maxArrayStride {
 		return -1, 0
 	}
 	return i.x.slot, step
@@ -79,7 +79,7 @@ func (l *WasmLoop) increment(v value) (int, int) {
 
 // 计数器须按固定步长走向不变的边界。实际执行时还要检查能恰好到达该边界。
 // Require a fixed step towards an invariant bound. Check exact reachability at execution time.
-func (l *WasmLoop) readCount(cond value, out *[maxLoopLocals]value) *readStream {
+func (l *WasmLoop) arrayCount(cond value, out *[maxLoopLocals]value) *arrayStream {
 	test := l.def(cond)
 	next, bound := cond, value{}
 	direction := 0
@@ -101,7 +101,7 @@ func (l *WasmLoop) readCount(cond value, out *[maxLoopLocals]value) *readStream 
 	if id < 0 || out[id] != next || step*direction < 0 {
 		return nil
 	}
-	r := &readStream{counter: id, delta: step, limit: -1, signed: test.op == "<" || test.op == ">"}
+	r := &arrayStream{counter: id, delta: step, limit: -1, output: -1, signed: test.op == "<" || test.op == ">"}
 	if bound.kind != invalid {
 		if bound.slot < maxLoopLocals {
 			if out[bound.slot] != bound {
@@ -118,6 +118,7 @@ func (l *WasmLoop) readCount(cond value, out *[maxLoopLocals]value) *readStream 
 type arrayAddress struct {
 	base   [2]int
 	offset uint64
+	input  bool
 }
 
 // 只展开有界的加法树，不接受数据相关的下标或间接寻址。
@@ -150,7 +151,7 @@ func (l *WasmLoop) address(a *arrayAddress, v value, depth int) bool {
 
 // 只接受每轮正向前进相同字节数的连续数组。基址可含一个不变量。
 // Each array must advance by the same positive byte count. One term may be invariant.
-func (l *WasmLoop) readStride(base [2]int, out *[maxLoopLocals]value) uint32 {
+func (l *WasmLoop) arrayStride(base [2]int, out *[maxLoopLocals]value) uint32 {
 	var stride uint32
 	for _, j := range base {
 		if j < 0 || out[j].slot == j {
@@ -165,15 +166,15 @@ func (l *WasmLoop) readStride(base [2]int, out *[maxLoopLocals]value) uint32 {
 	return stride
 }
 
-// 只排序地址描述，不改变原指令顺序。按地址合并覆盖区间，禁止空洞和跨步读取。
-// Sort descriptors, not instructions. Merge covered ranges and reject holes or straddling loads.
-func (l *WasmLoop) planReads(loads []loadSite, cond value, out *[maxLoopLocals]value) bool {
-	r := l.readCount(cond, out)
+// 只排序地址描述，不改变原指令顺序。按地址合并覆盖区间，禁止空洞和跨步访问。
+// Sort descriptors, not instructions. Merge covered ranges and reject holes or straddling accesses.
+func (l *WasmLoop) planArrays(accesses []arraySite, cond value, out *[maxLoopLocals]value) bool {
+	r := l.arrayCount(cond, out)
 	if r == nil {
 		return false
 	}
-	for n := range loads {
-		i := l.code[loads[n].index]
+	for n := range accesses {
+		i := l.code[accesses[n].index]
 		a := arrayAddress{base: [2]int{-1, -1}, offset: i.bits}
 		if !l.address(&a, i.x, 0) || a.base[0] < 0 {
 			return false
@@ -181,22 +182,24 @@ func (l *WasmLoop) planReads(loads []loadSite, cond value, out *[maxLoopLocals]v
 		if a.base[1] >= 0 && a.base[0] > a.base[1] {
 			a.base[0], a.base[1] = a.base[1], a.base[0]
 		}
-		loads[n].addr = a
+		accesses[n].addr = a
 	}
-	slices.SortFunc(loads, func(a, b loadSite) int {
+	slices.SortFunc(accesses, func(a, b arraySite) int {
 		return cmp.Or(cmp.Compare(a.addr.base[0], b.addr.base[0]),
 			cmp.Compare(a.addr.base[1], b.addr.base[1]), cmp.Compare(a.addr.offset, b.addr.offset))
 	})
 	var region arrayAddress
-	var covered uint64
-	for _, site := range loads {
+	var covered, written uint64
+	inputs := 0
+	for n := range accesses {
+		site := &accesses[n]
 		a := site.addr
 		if len(r.regions) == 0 || a.base != region.base || a.offset >= region.offset+uint64(r.stride) {
-			if len(r.regions) == maxReadRegions || covered != uint64(r.stride) {
+			if len(r.regions) == maxRegions || covered != uint64(r.stride) {
 				return false
 			}
-			stride := l.readStride(a.base, out)
-			if stride == 0 || stride > maxReadStride || r.stride != 0 && r.stride != stride {
+			stride := l.arrayStride(a.base, out)
+			if stride == 0 || stride > maxArrayStride || r.stride != 0 && r.stride != stride {
 				return false
 			}
 			r.regions = append(r.regions, a)
@@ -208,22 +211,35 @@ func (l *WasmLoop) planReads(loads []loadSite, cond value, out *[maxLoopLocals]v
 			return false
 		}
 		covered = max(covered, end)
+		site.region = len(r.regions) - 1
 		i := &l.code[site.index]
-		i.x = value{}
-		i.bits = offset + uint64(len(r.regions)-1)*regionOffset
+		if i.dst.kind == invalid {
+			if r.output >= 0 && r.output != site.region || offset > written {
+				return false
+			}
+			r.output, written = site.region, max(written, end)
+		} else if !r.regions[site.region].input {
+			inputs++
+			r.regions[site.region].input = true
+		}
+		i.x, i.bits = value{}, offset
 	}
-	if covered != uint64(r.stride) {
+	if inputs > 2 || covered != uint64(r.stride) || r.output >= 0 && written != uint64(r.stride) {
 		return false
+	}
+	// 纯输出必须逐字节覆盖整步，才可以省去其初始拷贝。
+	// Full write coverage lets pure outputs skip the initial copy.
+	r.span = maxArrayBytes / uint32(len(r.regions)) &^ 15
+	for _, site := range accesses {
+		l.code[site.index].bits += uint64(site.region) * uint64(r.span)
 	}
 	l.stream = r
 	return true
 }
 
-// stage 使用 64 位算术验证整个区间，禁止地址回绕或多读。无法证明剩余轮数或
-// 读取失败时，解释器从当前状态继续，负责产生原有的越界异常。
-// Check the exact remaining trip count and range in 64 bits. On failure resume at the
-// next original iteration so the interpreter can preserve any guest bounds trap.
-func (r *readStream) stage(frame []uint64, slots int, read func(uint32, uint32) ([]byte, bool)) bool {
+// 只在入口计算一次总字节数。步长和边界在循环内不变，不接受回绕或非整步终点。
+// Compute the exact byte count once. Reject wrapping and inexact trips to the invariant bound.
+func (r *arrayStream) remaining(frame []uint64) int64 {
 	value := func(n int) int64 {
 		if r.signed {
 			return int64(int32(frame[n]))
@@ -237,20 +253,15 @@ func (r *readStream) stage(frame []uint64, slots int, read func(uint32, uint32) 
 	diff := limit - value(r.counter)
 	step := int64(r.delta)
 	if diff%step != 0 || diff/step <= 0 {
-		return false
+		return 0
 	}
-	size := uint32(min(int64(r.block), diff/step*int64(r.stride)))
-	// 两路等分同一缓冲区，全部就绪后才允许进入机器码。
-	// Two inputs split one buffer. Do not enter native code until all ranges are ready.
-	if read == nil {
-		return false
-	}
-	// 只给帧尾的无指针数组建立字节视图，长度取自 Go 切片。客体数据由 copy 复制，
-	// 不把客体地址转为指针，也不让机器码访问客体内存。
-	// View only the pointer-free tail of our own frame as bytes, bounded by the Go slice.
-	// Copy from the guest slice. Never reinterpret a guest address or retain a guest pointer.
-	scratch := frame[slots+1:]
-	dst := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(scratch))), len(scratch)*8)
+	return diff / step * int64(r.stride)
+}
+
+// 不同区的读写重叠时不能分开复制。跨块依赖由按序写回保证。
+// Distinct overlapping inputs and outputs cannot use separate copies. Commit blocks in order.
+func (r *arrayStream) stage(frame []uint64, scratch []byte, size uint32, read func(uint32, uint32) ([]byte, bool)) ([]byte, bool) {
+	var offsets [maxRegions]uint64
 	for n, region := range r.regions {
 		offset := region.offset
 		for _, j := range region.base {
@@ -259,33 +270,70 @@ func (r *readStream) stage(frame []uint64, slots int, read func(uint32, uint32) 
 			}
 		}
 		if offset+uint64(size) > 1<<32 {
-			return false
+			return nil, false
 		}
-		src, ok := read(uint32(offset), size)
-		if !ok || len(src) != int(size) {
-			return false
-		}
-		start := n * regionOffset
-		copy(dst[start:start+len(src)], src)
+		offsets[n] = offset
 	}
-	frame[slots] = uint64(size)
-	return true
+	if r.output >= 0 {
+		dst := offsets[r.output]
+		for n, src := range offsets[:len(r.regions)] {
+			if n != r.output && src < dst+uint64(size) && dst < src+uint64(size) {
+				return nil, false
+			}
+		}
+	}
+	var output []byte
+	for n, region := range r.regions {
+		view, ok := read(uint32(offsets[n]), size)
+		if !ok || len(view) != int(size) {
+			return nil, false
+		}
+		if region.input {
+			start := uint32(n) * r.span
+			copy(scratch[start:start+size], view)
+		}
+		if n == r.output {
+			output = view
+		}
+	}
+	return output, true
 }
 
-func (l *WasmLoop) runReads(ctx context.Context, read func(uint32, uint32) ([]byte, bool)) (bool, error) {
-	for {
+// 暂借单线程实例的内存视图，完成一块后才写回。原生代码不接触客体地址，
+// 失败时解释器从未执行的第一轮继续，保留原来的越界异常和写入顺序。
+// Borrow write-through views only while the single-threaded guest is stopped.
+// Native code never sees a guest pointer. Resume uncommitted iterations in the interpreter.
+func (l *WasmLoop) runArrays(ctx context.Context, read func(uint32, uint32) ([]byte, bool)) (bool, error) {
+	r := l.stream
+	remaining := r.remaining(l.frame)
+	if remaining == 0 || read == nil {
+		return false, ctx.Err()
+	}
+	tail := l.frame[l.slots+1:]
+	scratch := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(tail))), len(tail)*8)
+	for remaining > 0 {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		if !l.stream.stage(l.frame, l.slots, read) {
+		size := uint32(min(int64(r.block), remaining))
+		output, ok := r.stage(l.frame, scratch, size, read)
+		if !ok {
 			return false, nil
 		}
-		switch enterCode(l.entry, &l.frame[0]) {
-		case 0:
-			return true, nil
-		case 1: // 下一块之前再次检查取消。Check cancellation before staging the next block.
-		default:
+		if output != nil {
+			if err := ctx.Err(); err != nil {
+				return false, err
+			}
+		}
+		l.frame[l.slots] = uint64(size)
+		if enterCode(l.entry, &l.frame[0]) != 0 {
 			return false, errors.New("invalid array loop event")
 		}
+		if output != nil {
+			start := uint32(r.output) * r.span
+			copy(output, scratch[start:start+size])
+		}
+		remaining -= int64(size)
 	}
+	return true, nil
 }

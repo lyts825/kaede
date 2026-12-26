@@ -59,10 +59,10 @@ func (h *hybridPlan) close() error {
 	return nil
 }
 
-// runHybrid 用解释器运行模块，只将经校验的数值计算和连续只读循环交给 JIT。
+// runHybrid 用解释器运行模块，只将经校验的数值计算和连续数组循环交给 JIT。
 // 机器码只接收数值和经虚拟机校验的数组副本。实例化后绝不重跑入口。
-// runHybrid interprets the guest and promotes only validated,
-// read-only loops. Native code sees copies only. Never replay an instantiated guest.
+// runHybrid promotes only validated numeric and contiguous array loops.
+// Native code sees copies only. Never replay an instantiated guest.
 func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, data []byte, stats *HybridStats) (err error) {
 	if !builtinjit.Supported {
 		return fmt.Errorf("TARGET_UNSUPPORTED: %w", builtinjit.ErrUnsupported)
@@ -113,8 +113,11 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 	host := rt.NewHostModuleBuilder(loopModule)
 	for i, loop := range loops {
 		ready, disabled := false, false
+		abi := loop.ABI()
+		var values []uint64
 		fn := api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
 			if !ready && !disabled {
+				values = make([]uint64, len(loop.Types()))
 				if e := loop.Compile(); e != nil {
 					disabled = true
 					stats.Fallbacks++
@@ -123,7 +126,9 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 					stats.Compiled++
 				}
 			}
-			values := stack[:len(loop.Types())]
+			for p, j := range abi.Inputs {
+				values[j] = stack[p]
+			}
 			retry := disabled
 			if !disabled {
 				var read func(uint32, uint32) ([]byte, bool)
@@ -146,14 +151,15 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 			}
 			// 返回栈由一个状态位和原顺序的局部值组成。回退时将下一轮所需的值交还解释器。
 			// Return a status bit followed by locals. Resume from the last completed iteration on fallback.
-			copy(stack[1:], values)
+			for p, j := range abi.Outputs {
+				stack[p+1] = values[j]
+			}
 			stack[0] = 0
 			if retry {
 				stack[0] = 1
 			}
 		})
-		results := append([]byte{api.ValueTypeI32}, loop.Types()...)
-		host.NewFunctionBuilder().WithGoModuleFunction(fn, loop.Types(), results).Export(strconv.Itoa(i))
+		host.NewFunctionBuilder().WithGoModuleFunction(fn, abi.Params, abi.Results).Export(strconv.Itoa(i))
 	}
 	if _, e := host.Instantiate(ctx); e != nil {
 		if ctx.Err() != nil {

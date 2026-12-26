@@ -65,7 +65,14 @@ func generate(code []instruction, slots []uint64) *image {
 	type fixup struct{ disp, target int }
 	var branches []fixup
 	targets := make([]int, len(code)+1)
+	uses := make([]int, len(slots))
 	for _, i := range code {
+		if i.x.kind != invalid {
+			uses[i.x.slot]++
+		}
+		if i.y.kind != invalid {
+			uses[i.y.slot]++
+		}
 		switch i.op {
 		case "jump", "zero", "nonzero":
 			targets[i.target]++
@@ -78,6 +85,20 @@ func generate(code []instruction, slots []uint64) *image {
 	for index := 0; index < len(code); index++ {
 		i := code[index]
 		offsets[index] = len(a.code)
+		// 只被下一条分支使用、且外部不能跳入分支的比较可直接消费条件码。
+		// Consume flags directly when the next branch is the comparison's sole user
+		// and no other edge can enter between them.
+		var cc byte
+		if i.dst.kind == boolean && index+1 < len(code) && uses[i.dst.slot] == 1 && targets[index+1] == 0 {
+			next := code[index+1]
+			if next.x == i.dst && (next.op == "zero" || next.op == "nonzero") && integerCC[i.op] != 0 {
+				cc = a.regCompare(i, slotAt(i.x.slot), slotAt(i.y.slot))
+				if cc != 0 {
+					index++
+					i = next
+				}
+			}
+		}
 		switch i.op {
 		case "jump", "zero", "nonzero":
 			if i.op == "jump" {
@@ -91,6 +112,11 @@ func generate(code []instruction, slots []uint64) *image {
 					a.bind(ok)
 				}
 				a.emit(0xe9)
+			} else if cc != 0 {
+				if i.op == "zero" {
+					cc ^= 1
+				}
+				a.emit(0x0f, cc-0x10)
 			} else {
 				a.emit(0x48, 0x83, 0xbf) // cmp qword [rdi+disp32],0
 				a.imm(i.x.slot * 8)
@@ -187,6 +213,8 @@ func (a *image) compute(i instruction) {
 		a.set(0x94)
 	case "extend_u":
 		a.emit(0x89, 0xc0) // mov eax,eax
+	case "divConst", "remConst", "udivConst", "uremConst":
+		a.divideConstant(i, 0, 0)
 	case "/", "%":
 		a.divide(i)
 	case "abs", "neg":

@@ -13,14 +13,14 @@ import (
 // This pass only produces an in-memory copy for validation.
 const (
 	loopModule     = "kaede.internal.loops"
-	hotBackEdges   = 32 // positive one-byte signed LEB128
+	hotBackEdges   = 32 // -hotBackEdges fits in one signed LEB128 byte
 	maxLoopSites   = 32
 	maxHybridBytes = 2 << 20
 )
 
 type loopSite struct {
-	offset int
-	kernel *builtinjit.WasmLoop
+	start, offset, heat int
+	kernel              *builtinjit.WasmLoop
 }
 
 type loopBody struct {
@@ -101,9 +101,6 @@ func (b *loopBody) scan(params []byte, limit int) error {
 			s = s[2:]
 			continue
 		case op >= 0x28 && op <= 0x3e && len(s) > 2 && s[1]|s[2] < 0x80:
-			if op >= 0x36 {
-				candidate = nil
-			}
 			s = s[3:]
 			continue
 		}
@@ -123,15 +120,17 @@ func (b *loopBody) scan(params []byte, limit int) error {
 			if candidate != nil && len(before)-len(s) == 2 && before[1] == 0 && len(s) > 0 && s[0] == 0x0b {
 				span := candidate[:len(candidate)-len(before)]
 				if k := builtinjit.PlanWasmLoop(span, locals); k != nil {
-					b.sites = append(b.sites, loopSite{len(b.ops) - len(before), k})
+					b.sites = append(b.sites, loopSite{
+						start: len(b.ops) - len(candidate) - 2, offset: len(b.ops) - len(before), kernel: k,
+					})
 					eligible = len(b.sites) < limit
 				}
 			}
 			candidate = nil
 		default:
-			// 控制流、全局访问和内存写入不能进数值循环，仍须处理后续函数引用。
-			// Reject control, global and store operations early, but keep recording references.
-			if op < 0x20 || op >= 0x23 && op <= 0x27 || op >= 0x36 && op <= 0x40 || op >= 0xd0 {
+			// 控制流、全局访问和内存扩展不能进数值循环，仍须处理后续函数引用。
+			// Reject control, global and memory size operations early, but keep recording references.
+			if op < 0x20 && op != 0x1b || op >= 0x23 && op <= 0x27 || op >= 0x3f && op <= 0x40 || op >= 0xd0 {
 				candidate = nil
 			}
 		}
@@ -139,28 +138,41 @@ func (b *loopBody) scan(params []byte, limit int) error {
 	return nil
 }
 
-// 原 br_if 的条件为真时才计数。达到阈值后，将下一次迭代的局部值传给私有函数。
-// 首个返回值为继续解释标志，其余值按相反顺序出栈。成功后同一帧再次进入可直接复用。
-// Count only taken back edges. The private function receives the next iteration's
-// locals and returns a retry bit below the updated locals. Rearm successful sites.
-func appendHotCall(out []byte, site loopSite, counter, index int) []byte {
-	local := func(op byte, n int) { out = binary.AppendUvarint(append(out, op), uint64(n)) }
-	out = append(out, 0x04, 0x40) // if
-	local(0x20, counter)
-	out = append(out, 0x41, 1, 0x6a) // i32.const 1; i32.add
-	local(0x22, counter)
-	out = append(out, 0x41, hotBackEdges, 0x47, 0x0d, 1) // != threshold: br_if loop
+// 在实例内按循环保存热度。负数表示还差几次回跳，零表示下次直接进入 JIT。
+// 回退标志只在当前循环中有效，下一次调用仍可使用不同的参数尝试加速。
+// Persist taken edges across calls within one instance. A negative countdown is
+// cold, zero enters native code, and a retry stays local to the current loop.
+func appendHotLoop(out, body []byte, site loopSite, counter, index int) []byte {
+	emit := func(op byte, n int) { out = binary.AppendUvarint(append(out, op), uint64(n)) }
+	emit(0x23, site.heat) // global.get
+	emit(0x21, counter)
+	out = append(out, 3, 0x40) // loop $dispatch
+	emit(0x20, counter)
+	out = append(out, 4, 0x40) // if cold or retry
+	out = append(out, body...) // loop $original and its straight-line body
+	out = append(out, 4, 0x40) // original br_if condition
+	emit(0x20, counter)
+	out = append(out, 0x41, 1, 0x6a)
+	emit(0x22, counter)
+	out = append(out, 0x0d, 1, 0x41, 0) // br_if $original, otherwise mark hot
+	emit(0x24, site.heat)
+	out = append(out, 0x0c, 3, 0x0b, 0x0b) // br $dispatch, end if, end $original
+	emit(0x23, site.heat)
+	out = append(out, 4, 0x40) // persist partial warmup only
+	emit(0x20, counter)
+	emit(0x24, site.heat)
+	out = append(out, 0x0b, 0x05) // end, else hot
 	ids := site.kernel.Indices()
-	for _, id := range ids {
-		local(0x20, int(id))
+	abi := site.kernel.ABI()
+	for _, j := range abi.Inputs {
+		emit(0x20, int(ids[j]))
 	}
-	local(0x10, index)
-	for j := len(ids) - 1; j >= 0; j-- {
-		local(0x21, int(ids[j]))
+	emit(0x10, index)
+	for j := len(abi.Outputs) - 1; j >= 0; j-- {
+		emit(0x21, int(ids[abi.Outputs[j]]))
 	}
-	out = append(out, 0x0d, 1, 0x41, hotBackEdges-1)
-	local(0x21, counter)
-	return append(out, 0x0b)
+	emit(0x22, counter)
+	return append(out, 0x0d, 1, 0x0b) // retry at $dispatch, reuse the original end
 }
 
 // 私有函数排在全部原函数之前。原 call 和 ref.func 按同一数量平移，
@@ -184,10 +196,10 @@ func (b *loopBody) rewrite(out []byte, shift, first int) []byte {
 	start, next := 0, 0
 	refs := b.refs
 	for len(refs) > 0 || next < len(b.sites) {
-		if next < len(b.sites) && (len(refs) == 0 || b.sites[next].offset < int(refs[0])) {
+		if next < len(b.sites) && (len(refs) == 0 || b.sites[next].start < int(refs[0])) {
 			site := b.sites[next]
-			out = append(out, b.ops[start:site.offset]...)
-			out = appendHotCall(out, site, b.locals+next, first+next)
+			out = append(out, b.ops[start:site.start]...)
+			out = appendHotLoop(out, b.ops[site.start:site.offset], site, b.locals+next, first+next)
 			start = site.offset + 2 // br_if 0
 			next++
 		} else {
@@ -386,10 +398,9 @@ func instrumentLoops(data []byte) ([]byte, []*builtinjit.WasmLoop) {
 		return nil, nil
 	}
 	for i, k := range loops {
-		sig := k.Types()
-		types = appendBlock(append(types, 0x60), sig)
-		types = append(types, byte(len(sig)+1), 0x7f)
-		types = append(types, sig...)
+		sig := k.ABI()
+		types = appendBlock(append(types, 0x60), sig.Params)
+		types = appendBlock(types, sig.Results)
 		imports = appendBlock(imports, []byte(loopModule))
 		imports = appendBlock(imports, []byte(strconv.Itoa(i)))
 		imports = binary.AppendUvarint(append(imports, 0), uint64(typeBase)+uint64(i))
@@ -404,6 +415,17 @@ func instrumentLoops(data []byte) ([]byte, []*builtinjit.WasmLoop) {
 			return nil, nil
 		}
 	}
+	// 追加私有全局变量，保持原编号。单线程模块只允许导入函数。
+	// Append private globals without renumbering existing ones. Only function imports are allowed here.
+	globals, prior, globalBase, err := extendVector(sections[6], shift)
+	if err != nil {
+		return nil, nil
+	}
+	globals = append(globals, prior...)
+	for range shift {
+		globals = append(globals, 0x7f, 1, 0x41, 0x80-hotBackEdges, 0x0b)
+	}
+	sections[6] = globals
 	// 数据计数节在代码节之前。自定义调试节含原始偏移，不带入执行副本。
 	// Data-count precedes code. Drop custom debugging metadata tied to the old offsets.
 	out := append(make([]byte, 0, len(data)+shift*192), data[:8]...)
@@ -424,6 +446,9 @@ func instrumentLoops(data []byte) ([]byte, []*builtinjit.WasmLoop) {
 		if len(b.sites) == 0 && len(b.refs) == 0 {
 			out = appendBlock(out, b.original)
 			continue
+		}
+		for j := range b.sites {
+			b.sites[j].heat = int(globalBase) + first + j
 		}
 		scratch = b.rewrite(scratch[:0], shift, first)
 		out = appendBlock(out, scratch)

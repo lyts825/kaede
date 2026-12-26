@@ -15,14 +15,26 @@ const maxLoopLocals = 8
 type WasmLoop struct {
 	indices []uint32
 	types   []byte
+	abi     LoopABI
 	code    []instruction
-	stream  *readStream
+	stream  *arrayStream
 	slots   int
 	frame   []uint64
 	native  *image
 	entry   uintptr
 	release func() error
 }
+
+// LoopABI 只传入首次赋值前会读取的局部值，只返回可能改变的局部值。
+// Results 的首项是回退标志。Inputs 和 Outputs 保存局部值在帧内的槽号。
+// Pass only live-ins and return only modified locals, preceded by the retry flag.
+// Inputs and Outputs index the loop frame in the corresponding signature order.
+type LoopABI struct {
+	Params, Results []byte
+	Inputs, Outputs []byte
+}
+
+func (l *WasmLoop) ABI() *LoopABI { return &l.abi }
 
 func (l *WasmLoop) Indices() []uint32 { return l.indices }
 func (l *WasmLoop) Types() []byte     { return l.types }
@@ -70,8 +82,8 @@ func scalarOp(b byte) wasmOp {
 			b -= 0x7c - 0x6a
 			k = wide
 		}
-		// 除法和取余可能陷阱退出，留给 VM 处理。
-		// Keep trapping division and remainder in the VM.
+		// 常量除法另行处理，其余可能触发异常的操作留给 VM。
+		// Handle safe constants separately. Leave potentially trapping division to the VM.
 		ops := [...]string{"+", "-", "*", "", "", "", "", "&", "|", "^", "shl", "shr_s", "shr_u", "rotl", "rotr"}
 		return wasmOp{ops[b-0x6a], k, k, false}
 	case b >= 0x61 && b <= 0x66:
@@ -135,10 +147,11 @@ func PlanWasmLoop(body, locals []byte) *WasmLoop {
 		return nil
 	}
 	l := &WasmLoop{slots: maxLoopLocals, code: make([]instruction, 0, min(64, len(body)/3+6))}
+	var incoming [maxLoopLocals]bool
 	var current [maxLoopLocals]value
 	var values [64]value
 	stack := values[:0]
-	var loads []loadSite
+	var accesses []arraySite
 	emit := func(i instruction) value {
 		i.dst.slot = l.slots
 		l.slots++
@@ -166,6 +179,7 @@ func PlanWasmLoop(body, locals []byte) *WasmLoop {
 				l.indices = append(l.indices, uint32(idx))
 				l.types = append(l.types, locals[idx])
 				current[j] = value{j, k}
+				incoming[j] = op == 0x20
 			}
 			if op != 0x20 {
 				if len(stack) == 0 || stack[len(stack)-1].kind != current[j].kind {
@@ -178,12 +192,49 @@ func PlanWasmLoop(body, locals []byte) *WasmLoop {
 				continue
 			}
 			v = current[j]
-		case 0x28, 0x29, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35:
-			if len(stack) == 0 || stack[len(stack)-1].kind != integer || len(loads) >= maxLoads {
+		case 0x6d, 0x6e, 0x6f, 0x70, 0x7f, 0x80, 0x81, 0x82:
+			k := integer
+			if op >= 0x7f {
+				k = wide
+				op -= 0x7f - 0x6d
+			}
+			if len(stack) < 2 || stack[len(stack)-1].kind != k || stack[len(stack)-2].kind != k {
+				return nil
+			}
+			x, divisor := stack[len(stack)-2], l.def(stack[len(stack)-1])
+			stack = stack[:len(stack)-2]
+			name := constantDivision(k, divisor.bits, op == 0x6e || op == 0x70, op >= 0x6f)
+			if divisor.op != "literal" || name == "" {
+				return nil
+			}
+			v = emit(instruction{op: name, x: x, bits: divisor.bits, dst: value{kind: k}, wrap: true})
+		case 0x1b: // select
+			if len(stack) < 3 {
+				return nil
+			}
+			n := len(stack) - 3
+			x, y, cond := stack[n], stack[n+1], stack[n+2]
+			if x.kind != y.kind || x.kind == real || cond.kind != integer {
+				return nil
+			}
+			stack = stack[:n]
+			v = emit(instruction{op: "select", x: x, y: y, target: cond.slot, dst: value{kind: x.kind}})
+		case 0x28, 0x29, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35,
+			0x36, 0x37, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e:
+			spec := memoryTable[op-0x28]
+			var data value
+			if op >= 0x36 {
+				if len(stack) < 2 || stack[len(stack)-1].kind != spec.kind {
+					return nil
+				}
+				data = stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+			}
+			if len(stack) == 0 || stack[len(stack)-1].kind != integer || len(accesses) >= maxAccesses {
 				return nil
 			}
 			align, n := binary.Uvarint(body)
-			if n <= 0 || n > 5 || align > 3 {
+			if n <= 0 || n > 5 || align > 3 || 1<<align > spec.width {
 				return nil
 			}
 			body = body[n:]
@@ -192,11 +243,14 @@ func PlanWasmLoop(body, locals []byte) *WasmLoop {
 				return nil
 			}
 			body = body[n:]
-			typ := loadTable[op-0x28]
 			addr := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
-			loads = append(loads, loadSite{index: len(l.code), width: typ.width})
-			v = emit(instruction{op: typ.op, x: addr, bits: offset, dst: value{kind: typ.result}})
+			accesses = append(accesses, arraySite{index: len(l.code), width: spec.width})
+			if data.kind != invalid {
+				emit(instruction{op: spec.op, x: addr, y: data, bits: offset})
+				continue
+			}
+			v = emit(instruction{op: spec.op, x: addr, bits: offset, dst: value{kind: spec.kind}})
 		case 0x41, 0x42, 0x44:
 			k := integer
 			if op == 0x42 {
@@ -250,7 +304,7 @@ func PlanWasmLoop(body, locals []byte) *WasmLoop {
 	if len(l.indices) == 0 || len(stack) != 1 || stack[0].kind != integer {
 		return nil
 	}
-	if len(loads) != 0 && !l.planReads(loads, stack[0], &current) {
+	if len(accesses) != 0 && !l.planArrays(accesses, stack[0], &current) {
 		return nil
 	}
 	// 回边是并行赋值。先保存引用入口槽的旧值，再一次性写回每个被修改的局部变量。
@@ -262,8 +316,22 @@ func PlanWasmLoop(body, locals []byte) *WasmLoop {
 		return emit(instruction{op: "move", dst: value{kind: v.kind}, x: v})
 	}
 	cond := snapshot(stack[0])
-	for j := range l.indices {
+	abi := &l.abi
+	var sig struct {
+		params, inputs, outputs [maxLoopLocals]byte
+		results                 [maxLoopLocals + 1]byte
+	}
+	abi.Params, abi.Results = sig.params[:0], sig.results[:1]
+	abi.Results[0] = 0x7f
+	abi.Inputs, abi.Outputs = sig.inputs[:0], sig.outputs[:0]
+	for j, typ := range l.types {
+		if incoming[j] {
+			abi.Inputs = append(abi.Inputs, byte(j))
+			abi.Params = append(abi.Params, typ)
+		}
 		if current[j].slot != j {
+			abi.Outputs = append(abi.Outputs, byte(j))
+			abi.Results = append(abi.Results, typ)
 			current[j] = snapshot(current[j])
 		}
 	}
@@ -285,9 +353,8 @@ func (l *WasmLoop) Compile() error {
 	n := l.slots
 	if r := l.stream; r != nil {
 		// 单块同时受副本容量和原有取消预算限制。The block respects both copy and polling limits.
-		capacity := maxReadBytes / uint32(len(r.regions))
-		r.block = min(capacity/r.stride, uint32(65536/len(l.code))) * r.stride
-		n += 1 + maxReadBytes/8
+		r.block = min(r.span/r.stride, uint32(65536/len(l.code))) * r.stride
+		n += 1 + maxArrayBytes/8
 	}
 	l.frame = make([]uint64, n)
 	l.native = l.registerLoop()
@@ -320,7 +387,7 @@ func (l *WasmLoop) Run(ctx context.Context, values []uint64, read func(uint32, u
 	complete := true
 	var err error
 	if l.stream != nil {
-		complete, err = l.runReads(ctx, read)
+		complete, err = l.runArrays(ctx, read)
 	} else {
 		err = l.native.execute(ctx, l.entry, l.frame, io.Discard)
 	}

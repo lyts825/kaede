@@ -61,6 +61,17 @@ func (c *compiler) binary(op token, x, y value) value {
 	if k == real && (op.s == "%" || op.s == "&" || op.s == "|" || op.s == "^") {
 		op.fail("%s 只接受整数", op.s)
 	}
+	if (op.s == "/" || op.s == "%") && k != real && len(c.code) > 0 {
+		rhs := c.code[len(c.code)-1]
+		if rhs.op == "literal" && rhs.dst == y {
+			if name := constantDivision(k, rhs.bits, false, op.s == "%"); name != "" {
+				x = c.convert(op.position, x, k)
+				dst := c.allocate(k)
+				c.emit(instruction{op: name, at: op.position, dst: dst, x: x, bits: rhs.bits})
+				return dst
+			}
+		}
+	}
 	x = c.convert(op.position, x, k)
 	y = c.convert(op.position, y, k)
 	if precedence[op.s] == 6 || precedence[op.s] == 7 {

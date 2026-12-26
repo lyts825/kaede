@@ -1,5 +1,7 @@
 package builtinjit
 
+import "math"
+
 // 只合并无分支、无外部副作用的数值指令。整数运算仍须检查溢出。
 // Fuse branch-free numeric operations without external effects. Keep integer overflow checks.
 func (i instruction) scriptNumeric() bool {
@@ -7,7 +9,7 @@ func (i instruction) scriptNumeric() bool {
 		return false
 	}
 	switch i.op {
-	case "literal", "move", "+", "-", "*", "&", "|", "^", "sqrt", "neg", "abs":
+	case "literal", "move", "+", "-", "*", "&", "|", "^", "sqrt", "neg", "abs", "divConst", "remConst":
 		return true
 	case "/":
 		return i.x.kind == real
@@ -78,12 +80,59 @@ func (a *image) scriptLoop(code []instruction, targets []int, test int, frame []
 	if !t.renameScript(path, first) {
 		return false
 	}
+	t.proveUnitStep(cmp, code[pc:test-1])
 	start, events := len(a.code), len(a.events)
 	if t.emit(a, frame) {
 		return true
 	}
 	a.code, a.events = a.code[:start], a.events[:events]
 	return false
+}
+
+// 对 i < limit 循环，执行循环体时 i 必小于所在位宽的最大值。
+// 非严格比较还要验证常量边界。只认原计数器自身的单步更新，其他算术保留检查。
+// In i < limit the guarded i cannot be maximal. For inclusive tests also
+// check the literal bound. Only i's own unit step is covered by this proof.
+func (t *numericLoop) proveUnitStep(test instruction, prefix []instruction) {
+	if test.x.kind != integer && test.x.kind != wide || test.x.kind != test.y.kind {
+		return
+	}
+	op := "+"
+	switch test.op {
+	case "<", "<=":
+	case ">", ">=":
+		op = "-"
+	default:
+		return
+	}
+	if test.op == "<=" || test.op == ">=" {
+		if len(prefix) != 1 || prefix[0].op != "literal" || prefix[0].dst != test.y {
+			return
+		}
+		bound := int64(prefix[0].bits)
+		lo, hi := int64(math.MinInt64), int64(math.MaxInt64)
+		if test.x.kind == integer {
+			lo, hi = math.MinInt32, math.MaxInt32
+		}
+		if op == "+" && bound >= hi || op == "-" && bound <= lo {
+			return
+		}
+	}
+	for j, in := range t.inputs {
+		next := t.outputs[j]
+		if in != test.x || next.slot < maxLoopLocals {
+			continue
+		}
+		inc := t.body[next.slot-maxLoopLocals]
+		if inc.op != op || inc.x.slot != j || inc.y.slot < maxLoopLocals {
+			return
+		}
+		step := t.body[inc.y.slot-maxLoopLocals]
+		if step.op == "scriptConst" && step.bits == 1 {
+			t.safeStep = next.slot
+		}
+		return
+	}
 }
 
 // 脚本槽按声明顺序分配。条件表达式之前的槽可能在循环外可见，须在退出和
@@ -123,6 +172,15 @@ func (t *numericLoop) renameScript(path []instruction, limit int) bool {
 			if dst.slot < limit {
 				if _, ok := input(dst); !ok {
 					return false
+				}
+			}
+			// 已符号扩展的整数常量可直接作为宽立即数，常见于 long long 的 ++ 和 --。
+			// Reuse a sign-extended int literal directly, e.g. the unit step of a long long counter.
+			if ins.op == "move" && ins.x.kind == integer && dst.kind == wide && ins.x.slot >= maxLoopLocals {
+				lit := t.body[ins.x.slot-maxLoopLocals]
+				if lit.op == "scriptConst" && int64(int32(lit.bits)) == int64(lit.bits) {
+					current[dst.slot] = value{ins.x.slot, wide}
+					continue
 				}
 			}
 			// 末尾的整数真值判断直接测试原位宽，避免先转换为布尔值。
