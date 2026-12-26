@@ -8,6 +8,8 @@ import (
 // 机器码仅以 RDI 为基址访问槽，用 R8D 计量循环工作量。跳转目标只由编译器生成。
 // Use RDI for slots and R8D for loop budgets. All targets are compiler-owned instruction boundaries.
 type event struct {
+	array  *WasmLoop
+	tail   *scalarAccess
 	resume int
 	at     position
 	op     string
@@ -59,6 +61,10 @@ func (a *image) bind(index int) {
 }
 
 func generate(code []instruction, slots []uint64) *image {
+	return generateLoops(code, slots, nil)
+}
+
+func generateLoops(code []instruction, slots []uint64, fn *WasmFunction) *image {
 	a := &image{}
 	a.entry()
 	offsets := make([]int, len(code)+1)
@@ -118,9 +124,7 @@ func generate(code []instruction, slots []uint64) *image {
 				}
 				a.emit(0x0f, cc-0x10)
 			} else {
-				a.emit(0x48, 0x83, 0xbf) // cmp qword [rdi+disp32],0
-				a.imm(i.x.slot * 8)
-				a.emit(0)
+				a.regTest(i.x.kind, slotAt(i.x.slot))
 				if i.op == "zero" {
 					a.emit(0x0f, 0x84)
 				} else {
@@ -132,14 +136,35 @@ func generate(code []instruction, slots []uint64) *image {
 			if i.loopGuard && a.scriptLoop(code, targets, index, slots) {
 				index = i.target - 1
 			}
+		case "invoke":
+			a.signal(event{op: "invoke"})
+		case "tail":
+			a.signal(event{op: "tail", tail: &fn.tail[i.target]})
+		case "array":
+			a.signal(event{op: "array", array: fn.arrays[i.target]})
+		case "loop":
+			if !fn.loops[i.target].emit(a, slots) {
+				return nil
+			}
 		case "literal":
 		case "print", "echo", "endl":
 			a.signal(event{op: i.op, x: i.x, text: i.text, at: i.at})
 		case "missing":
 			a.signal(event{op: "trap", at: i.at, text: "函数未返回数值"})
 		default:
-			a.compute(i)
-			a.store(i.dst)
+			if fn != nil {
+				// Wasm 局部槽的高 32 位未指定。按声明位宽读取，避免错误扩展。
+				// Read Wasm slots at their declared width. High bits of an i32 are unspecified.
+				if i.op == "select" {
+					a.regSelect(i.dst.kind, 0, slotAt(i.x.slot), slotAt(i.y.slot), slotAt(i.target))
+				} else if !a.regCompute(i, 0, slotAt(i.x.slot), slotAt(i.y.slot), false, slots) {
+					return nil
+				}
+				a.regStore(i.dst.kind, 0, slotAt(i.dst.slot))
+			} else {
+				a.compute(i)
+				a.store(i.dst)
+			}
 		}
 	}
 	offsets[len(code)] = len(a.code)

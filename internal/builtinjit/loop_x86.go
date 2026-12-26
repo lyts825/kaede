@@ -143,6 +143,9 @@ func (a *image) loopCompute(i instruction, d, x, y location, literalY bool, fram
 func (a *image) regCompute(i instruction, d, x, y location, literalY bool, frame []uint64) bool {
 	k := i.x.kind
 	switch i.op {
+	case "truncSatU64":
+		a.truncSatU64(d, x)
+		return true
 	case "divConst", "remConst", "udivConst", "uremConst":
 		a.divideConstant(i, d, x)
 		return true
@@ -404,4 +407,43 @@ func (a *image) regSelect(k kind, d, x, y, cond location) {
 	if d < 0 {
 		a.regStore(k, reg, d)
 	}
+}
+
+// i64.trunc_sat_f64_u。先排除非正数与 NaN，再从输入减去 2^63。
+// 对于上半区，差值可精确表示。超出范围时 CVTTSD2SI 返回符号位为 1
+// 的不定值。两次转换都为负时，结果应饱和到最大无符号值。
+// Drop NaNs and nonpositive values. Subtraction of 2^63 is exact in the upper
+// half of the range. CVTTSD2SI sets the sign bit on invalid conversion, so
+// two negative conversions identify a value at or above 2^64.
+func (a *image) truncSatU64(d, x location) {
+	a.regOp(integer, d, d, 0x31)
+	a.emit(0x66, 0x0f, 0xef, 0xed) // pxor xmm5,xmm5
+	a.emit(0x66)
+	a.regOp(integer, 5, x, 0x0f, 0x2e) // ucomisd xmm5,x
+	nan := a.skip(0x7a)
+	nonpositive := a.skip(0x73)
+	a.regOp(integer, 0, d, 0xc7)
+	a.imm(-0x3c200000) // high dword of -2^63 (binary64)
+	a.regOp(wide, 4, d, 0xc1)
+	a.emit(32, 0x66)
+	a.regOp(wide, 5, d, 0x0f, 0x6e)
+	a.regOp(real, 5, x, 0x0f, 0x58)
+	a.emit(0xf2)
+	a.regOp(wide, d, 5, 0x0f, 0x2c)
+	a.regTest(wide, d)
+	low := a.skip(0x78)
+	a.regOp(wide, 5, d, 0x0f, 0xba) // bts d,63
+	a.emit(63)
+	high := a.skip(0xeb)
+	a.bind(low)
+	a.emit(0xf2)
+	a.regOp(wide, d, x, 0x0f, 0x2c)
+	a.regTest(wide, d)
+	ok := a.skip(0x79)
+	a.regOp(wide, 0, d, 0xc7)
+	a.imm(-1)
+	a.bind(ok)
+	a.bind(high)
+	a.bind(nonpositive)
+	a.bind(nan)
 }

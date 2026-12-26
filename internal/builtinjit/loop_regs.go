@@ -55,7 +55,7 @@ type numericLoop struct {
 
 // Wasm 的末尾是显式的回边赋值、条件和跳转。这里只给纯计算部分分配寄存器。
 // Separate Wasm's explicit latch copies and branches before allocating registers.
-func (l *WasmLoop) registerLoop() *image {
+func (l *WasmLoop) numeric() numericLoop {
 	code := l.code[:len(l.code)-2]
 	t := numericLoop{stream: l.stream, cond: l.code[len(code)].x, slots: l.slots, cost: len(l.code)}
 	for j, typ := range l.types {
@@ -69,7 +69,12 @@ func (l *WasmLoop) registerLoop() *image {
 		code = code[:len(code)-1]
 	}
 	t.body = code
-	a := &image{code: make([]byte, 0, 64+len(code)*6)}
+	return t
+}
+
+func (l *WasmLoop) registerLoop() *image {
+	t := l.numeric()
+	a := &image{code: make([]byte, 0, 64+len(t.body)*6)}
 	if !t.emit(a, l.frame) {
 		return nil
 	}
@@ -107,7 +112,7 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 			}
 			use(v.x, i+1)
 			use(v.y, i+1)
-			if v.op == "select" {
+			if v.op == "select" || v.when != 0 {
 				use(value{v.target, integer}, i+1)
 			}
 		}
@@ -124,7 +129,11 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 		a.imm(int(t.stream.block))
 		a.emit(0x72, 6, 0xb8, 1, 0, 0, 0, 0xc3) // jb ready, otherwise return failure
 		a.emit(0x45, 0x31, 0xc0)                // xor r8d,r8d
-		t.reducePrefix(a, live)
+		if t.stream.output < 0 {
+			t.reducePrefix(a, live)
+		} else {
+			t.mapPrefix(a, live)
+		}
 	}
 	var home [maxLoopLocals]location
 	for j, in := range t.inputs {
@@ -182,7 +191,7 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 		}
 		x, y := live[ins.x.slot], live[ins.y.slot]
 		pos := i + 1
-		if ins.x.kind != real && y.loc >= 0 && y.last == pos && (x.last != pos || x.loc < 0 || y.loc < x.loc) {
+		if ins.when == 0 && ins.x.kind != real && y.loc >= 0 && y.last == pos && (x.last != pos || x.loc < 0 || y.loc < x.loc) {
 			switch ins.op {
 			case "+", "*", "&", "|", "^":
 				x, y = y, x
@@ -208,19 +217,36 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 			}
 			v.loc = slotAt(ins.dst.slot)
 		}
+		left := x.loc
+		var skip int
+		if ins.when != 0 {
+			// 假路径只复制旧值，不能触发算术异常。MOV 不修改条件码。
+			// The untaken arm only copies the old value. MOV preserves the predicate flags.
+			a.regTest(integer, live[ins.target].loc)
+			a.regMove(k, v.loc, x.loc)
+			left = v.loc
+			branch := byte(0x74)
+			if ins.when < 0 {
+				branch = 0x75
+			}
+			skip = a.skip(branch)
+		}
 		if ins.op == "select" {
 			a.regSelect(k, v.loc, x.loc, y.loc, live[ins.target].loc)
 		} else if ins.x.kind == invalid {
 			if t.stream == nil || !a.arrayLoad(ins, v.loc, (t.slots+1)*8) {
 				return false
 			}
-		} else if !a.loopCompute(ins, v.loc, x.loc, y.loc, y.literal, frame) {
+		} else if !a.loopCompute(ins, v.loc, left, y.loc, y.literal, frame) {
 			return false
 		}
 		if t.needsGuard(ins) {
 			a.guard(0x71, ins.at, "有符号整数溢出")
 		}
-		if last && ins.x.kind != real && (ins.op == "+" || ins.op == "-" || ins.op == "&" || ins.op == "|" || ins.op == "^") {
+		if skip != 0 {
+			a.bind(skip)
+		}
+		if last && ins.when == 0 && ins.x.kind != real && (ins.op == "+" || ins.op == "-" || ins.op == "&" || ins.op == "|" || ins.op == "^") {
 			exit = 0x74 // 上条运算已经设置 ZF。ZF already reflects the result.
 		}
 		release := func(arg value, src liveValue) {
@@ -230,7 +256,7 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 		}
 		release(ins.x, x)
 		release(ins.y, y)
-		if ins.op == "select" {
+		if ins.op == "select" || ins.when != 0 {
 			release(value{ins.target, integer}, live[ins.target])
 		}
 	}

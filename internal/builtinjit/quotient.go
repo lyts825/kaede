@@ -5,7 +5,8 @@ import "kaede/internal/x86div"
 // 只处理不会引发除法异常的常量，其他情况保留原有检查或回退到 VM。
 // Never replace a possible division fault with an unchecked multiply.
 func constantDivision(k kind, divisor uint64, unsigned, remainder bool) string {
-	if k != integer && k != wide {
+	// Preserve the existing VM eligibility boundary for the identity divisor.
+	if k != integer && k != wide || divisor == 1 {
 		return ""
 	}
 	if _, ok := x86div.New(divisor, k == wide, unsigned); !ok {
