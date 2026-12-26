@@ -43,8 +43,8 @@ func (b executor) kccFallbackReason(p *plan, u *unit, source string) string {
 	_, synthetic := u.syntheticSources[source]
 	_, generated := u.generatedSources[source]
 	switch {
-	case model.IsWASI(b.opt.Target):
-		return "WASI 目标"
+	case b.opt.Target == model.WASIThreadsTarget:
+		return "多线程 WASI 目标"
 	case b.opt.Export || b.opt.DependenciesOnly || strings.HasPrefix(p.graph.Root, "host:"):
 		return "导出、依赖或宿主工具构建"
 	case lang != "c" && lang != "c++":

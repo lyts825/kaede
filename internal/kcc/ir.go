@@ -1,5 +1,7 @@
-// Package kcc implements Kaede's private, ahead-of-time integer compiler.
+// Package kcc implements Kaede's private, ahead-of-time integer compiler for x86-64 and Wasm.
 package kcc
+
+import "fmt"
 
 // kind identifies the width and signedness after integer promotions.
 type kind uint8
@@ -64,4 +66,84 @@ type symbol struct {
 	code []byte
 	// If nonzero, the function starts with sub rsp,frame (48 81 ec imm32).
 	frame int
+}
+
+func (f function) validate() error {
+	if f.params < 0 || f.params > 4 || f.params > len(f.slots) || f.result > u64 || len(f.code) == 0 {
+		return fmt.Errorf("函数 %q 的中间表示无效", f.name)
+	}
+	for _, k := range f.slots {
+		if k > u64 {
+			return fmt.Errorf("函数 %q 的栈槽类型 %d 无效", f.name, k)
+		}
+	}
+
+	checkEnd := f.code[len(f.code)-1].op != opRet
+	for pc, i := range f.code {
+		if !f.validInst(i) {
+			return fmt.Errorf("函数 %q 的中间指令 %d 无效（操作码 %d）", f.name, pc, i.op)
+		}
+		if i.op >= opJmp && i.op <= opJnz && i.to == len(f.code) {
+			checkEnd = true
+		}
+	}
+	if checkEnd && fallsThrough(f.code) {
+		return fmt.Errorf("函数 %q 的中间指令存在缺少返回值的路径", f.name)
+	}
+
+	return nil
+}
+
+func (f function) validInst(i inst) bool {
+	valid := func(s int) bool { return s >= 0 && s < len(f.slots) }
+	if i.op <= opGE && !valid(i.dst) {
+		return false
+	}
+	if i.op != opConst && i.op != opJmp && !valid(i.x) {
+		return false
+	}
+	if i.op >= opAdd && i.op <= opGE {
+		if !valid(i.y) || (i.op != opShl && i.op != opShr && f.slots[i.x] != f.slots[i.y]) {
+			return false
+		}
+	}
+	switch {
+	case i.op <= opMov:
+		return true
+	case i.op <= opShr:
+		return f.slots[i.dst] == f.slots[i.x]
+	case i.op <= opGE:
+		return f.slots[i.dst] == i32
+	case i.op <= opJnz:
+		return i.to >= 0 && i.to <= len(f.code)
+	case i.op == opRet:
+		return f.slots[i.x] == f.result
+	}
+	return false
+}
+
+// Jump indices have already been checked. The one-past-end label is legal
+// only on dead edges. A reachable edge there would lack a return value.
+func fallsThrough(code []inst) bool {
+	seen := make([]bool, len(code))
+	pending := []int{0}
+	for len(pending) != 0 {
+		pc := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if pc == len(code) {
+			return true
+		}
+		if seen[pc] {
+			continue
+		}
+		seen[pc] = true
+		i := code[pc]
+		if i.op >= opJmp && i.op <= opJnz {
+			pending = append(pending, i.to)
+		}
+		if i.op != opRet && i.op != opJmp {
+			pending = append(pending, pc+1)
+		}
+	}
+	return false
 }

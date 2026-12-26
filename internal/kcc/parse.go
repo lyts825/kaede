@@ -20,6 +20,7 @@ type parser struct {
 	loop           *loop
 	depth, emitted int
 	names          map[string]bool
+	constants      map[int]int64 // Immutable integer locals in this function only.
 }
 
 func parse(source []byte, cpp, msvcC bool) (out []function, err error) {
@@ -105,6 +106,7 @@ func (p *parser) definition(external bool) function {
 		p.here().fail("函数超过 256 个")
 	}
 	p.function = function{result: p.scalar()}
+	p.constants = nil
 	name := p.pop()
 	p.name = identifier(name)
 	if p.names[p.name] {
@@ -207,6 +209,12 @@ func (p *parser) declaration() {
 		p.expect("=")
 		x := p.expression(1)
 		dst := p.allocate(k)
+		if constant && p.foldLiteral(x, k, opMov) {
+			if p.constants == nil {
+				p.constants = make(map[int]int64)
+			}
+			p.constants[dst] = p.code[len(p.code)-1].value
+		}
 		p.emit(inst{op: opMov, dst: dst, x: x})
 		p.scopes[len(p.scopes)-1][name.s] = binding{dst, constant}
 		if !p.accept(",") {

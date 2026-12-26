@@ -16,106 +16,80 @@ type x86 struct {
 func (a *x86) put(b ...byte) { a.code = append(a.code, b...) }
 func (a *x86) imm(n int)     { a.code = binary.LittleEndian.AppendUint32(a.code, uint32(n)) }
 
-func (a *x86) width(k kind) {
-	if k.wide() {
-		a.put(0x48) // REX.W
-	}
-}
-
 // The only memory operand is [rsp + slot*8]. Access just the declared width,
 // since neither ABI guarantees the upper bits of a 32-bit argument.
-func (a *x86) mem(k kind, reg byte, slot int, op ...byte) {
+func (a *x86) rm(k kind, reg, operand location, op ...byte) {
 	rex := byte(0x40)
 	if k.wide() {
 		rex |= 8
 	}
 	if reg >= 8 {
-		rex |= 4 // REX.R for the third and fourth Windows arguments
+		rex |= 4
+	}
+	if operand >= 8 && operand < stack {
+		rex |= 1
 	}
 	if rex != 0x40 {
 		a.put(rex)
 	}
 	a.put(op...)
-	rm := (reg&7)<<3 | 4
-	disp := slot * 8
+	field := byte(reg&7) << 3
+	if operand < stack {
+		a.put(0xc0 | field | byte(operand&7))
+		return
+	}
+	disp := int(operand-stack) * 8
 	switch {
 	case disp == 0:
-		a.put(rm, 0x24)
+		a.put(field|4, 0x24)
 	case disp <= 127:
-		a.put(0x40|rm, 0x24, byte(disp))
+		a.put(0x44|field, 0x24, byte(disp))
 	default:
-		a.put(0x80|rm, 0x24)
+		a.put(0x84|field, 0x24)
 		a.imm(disp)
 	}
 }
 
-func validX86Inst(f function, i inst) bool {
-	valid := func(s int) bool { return s >= 0 && s < len(f.slots) }
-	if i.op <= opGE && !valid(i.dst) {
-		return false
+func (a *x86) move(k kind, dst, src location) {
+	if dst == src {
+		return
 	}
-	if i.op != opConst && i.op != opJmp && !valid(i.x) {
-		return false
+	if dst < stack {
+		a.rm(k, dst, src, 0x8b)
+		return
 	}
-	if i.op >= opAdd && i.op <= opGE {
-		if !valid(i.y) || (i.op != opShl && i.op != opShr && f.slots[i.x] != f.slots[i.y]) {
-			return false
-		}
+	if src >= stack {
+		a.rm(k, ax, src, 0x8b)
+		src = ax
 	}
-	switch {
-	case i.op <= opMov:
-		return true
-	case i.op <= opShr:
-		return f.slots[i.dst] == f.slots[i.x]
-	case i.op <= opGE:
-		return f.slots[i.dst] == i32
-	case i.op <= opJnz:
-		return i.to >= 0 && i.to <= len(f.code)
-	case i.op == opRet:
-		return f.slots[i.x] == f.result
-	}
-	return false
+	a.rm(k, src, dst, 0x89)
 }
 
-// Jump indices have already been checked. The one-past-end label is legal
-// only on dead edges. A reachable edge there would return an undefined AX.
-func x86FallsThrough(code []inst) bool {
-	seen := make([]bool, len(code))
-	pending := []int{0}
-	for len(pending) != 0 {
-		pc := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
-		if pc == len(code) {
-			return true
+func (a *x86) constant(k kind, r location, value int64) {
+	if value == 0 {
+		a.rm(i32, r, r, 0x31)
+	} else if !k.wide() || uint64(value) <= math.MaxUint32 {
+		if r >= 8 {
+			a.put(0x41)
 		}
-		if seen[pc] {
-			continue
-		}
-		seen[pc] = true
-		i := code[pc]
-		if i.op >= opJmp && i.op <= opJnz {
-			pending = append(pending, i.to)
-		}
-		if i.op != opRet && i.op != opJmp {
-			pending = append(pending, pc+1)
-		}
+		a.put(0xb8 | byte(r&7))
+		a.imm(int(value))
+	} else {
+		a.put(0x48|byte(r>>3), 0xb8|byte(r&7))
+		a.code = binary.LittleEndian.AppendUint64(a.code, uint64(value))
 	}
-	return false
 }
 
 func emit(f function, windows bool) (symbol, error) {
-	if f.params < 0 || f.params > 4 || f.params > len(f.slots) || f.result > u64 || len(f.code) == 0 {
-		return symbol{}, fmt.Errorf("函数 %q 的中间表示无效", f.name)
+	if err := f.validate(); err != nil {
+		return symbol{}, err
 	}
 	if len(f.slots) > maxFrameSlots {
 		return symbol{}, fmt.Errorf("函数 %q 需要超过 %d 个栈槽", f.name, maxFrameSlots)
 	}
-	for _, k := range f.slots {
-		if k > u64 {
-			return symbol{}, fmt.Errorf("函数 %q 的栈槽类型 %d 无效", f.name, k)
-		}
-	}
 
+	f.code = x86LoopLayout(f.code)
+	homes, steps := x86Plan(f)
 	var a x86
 	frame := 0
 	if len(f.slots) != 0 {
@@ -123,53 +97,58 @@ func emit(f function, windows bool) (symbol, error) {
 		a.put(0x48, 0x81, 0xec)
 		a.imm(frame)
 	}
-	args := [4]byte{7, 6, 2, 1} // SysV: RDI, RSI, RDX, RCX
+	args := [4]location{7, 6, 2, 1} // SysV: RDI, RSI, RDX, RCX
 	if windows {
-		args = [4]byte{1, 2, 8, 9} // RCX, RDX, R8, R9
+		args = [4]location{1, 2, 8, 9} // RCX, RDX, R8, R9
 	}
 	for s := 0; s < f.params; s++ {
-		a.mem(f.slots[s], args[s], s, 0x89)
+		a.move(f.slots[s], homes[s], args[s])
 	}
 
 	type fixup struct{ disp, to int }
 	var jumps []fixup
 	offsets := make([]int, len(f.code)+1)
-	checkEnd := f.code[len(f.code)-1].op != opRet
 	for pc, i := range f.code {
-		if !validX86Inst(f, i) {
-			return symbol{}, fmt.Errorf("函数 %q 的中间指令 %d 无效（操作码 %d）", f.name, pc, i.op)
-		}
-		if i.op >= opJmp && i.op <= opJnz && i.to == len(f.code) {
-			checkEnd = true
-		}
 		offsets[pc] = len(a.code)
+		p := steps[pc]
+		if p.skip {
+			continue
+		}
 		switch i.op {
 		case opRet:
-			a.mem(f.result, 0, i.x, 0x8b) // mov eax/rax,[slot]
+			a.move(f.result, ax, p.x)
 			if pc == len(f.code)-1 {
 				continue
 			}
 			i.to = len(f.code)
 			a.put(0xe9)
 		case opJmp:
+			if i.to == pc+1 {
+				continue
+			}
 			a.put(0xe9)
 		case opJz, opJnz:
-			a.mem(f.slots[i.x], 7, i.x, 0x83)
-			a.put(0) // cmp [slot],0
-			if i.op == opJz {
-				a.put(0x0f, 0x84)
-			} else {
-				a.put(0x0f, 0x85)
+			cc := p.condition
+			if cc == 0 {
+				k := f.slots[i.x]
+				if p.x < stack {
+					a.rm(k, p.x, p.x, 0x85)
+				} else {
+					a.rm(k, 7, p.x, 0x83)
+					a.put(0)
+				}
+				cc = 0x85
 			}
+			if i.op == opJz {
+				cc ^= 1
+			}
+			a.put(0x0f, cc)
 		default:
-			a.compute(i, f.slots)
+			a.compute(i, f.slots, p)
 			continue
 		}
 		jumps = append(jumps, fixup{len(a.code), i.to})
 		a.imm(0)
-	}
-	if checkEnd && x86FallsThrough(f.code) {
-		return symbol{}, fmt.Errorf("函数 %q 的中间指令存在缺少返回值的路径", f.name)
 	}
 	// All returns share an unwindable epilogue. A dead end label can also
 	// target this boundary when both arms of a conditional return.
@@ -189,78 +168,155 @@ func emit(f function, windows bool) (symbol, error) {
 	return symbol{name: f.name, code: a.code, frame: frame}, nil
 }
 
-func (a *x86) compute(i inst, slots []kind) {
-	dst := slots[i.dst]
-	if i.op == opConst {
-		if dst.wide() {
-			a.put(0x48, 0xb8)
-			a.code = binary.LittleEndian.AppendUint64(a.code, uint64(i.value))
-		} else {
-			a.put(0xb8)
-			a.imm(int(i.value))
+func conditionCode(op opcode, k kind) byte {
+	cc := [...]byte{0x84, 0x85, 0x8c, 0x8e, 0x8f, 0x8d}
+	if k.unsigned() {
+		cc = [...]byte{0x84, 0x85, 0x82, 0x86, 0x87, 0x83}
+	}
+	return cc[op-opEQ]
+}
+
+func (a *x86) divide(k kind, i inst, p x86Step) location {
+	a.move(k, ax, p.x)
+	if p.literal != nil {
+		if code, ok := appendDivision(a.code, k, uint64(*p.literal), i.op == opRem); ok {
+			a.code = code
+			return ax
 		}
-		a.mem(dst, 0, i.dst, 0x89)
+		a.constant(k, cx, *p.literal)
+		p.y = cx
+	}
+	if k.unsigned() {
+		a.put(0x31, 0xd2)
+		a.rm(k, 6, p.y, 0xf7)
+	} else {
+		if k.wide() {
+			a.put(0x48)
+		}
+		a.put(0x99)
+		a.rm(k, 7, p.y, 0xf7)
+	}
+	if i.op == opRem {
+		return dx
+	}
+	return ax
+}
+
+// The group-1 ALU opcodes encode the operation in the reg field for
+// immediates or in bits 3..5 of the opcode for a register/memory source.
+func (a *x86) binary(k kind, op opcode, r location, p x86Step) {
+	group := [...]location{opAdd: 0, opOr: 1, opAnd: 4, opSub: 5, opXor: 6, opEQ: 7}
+	var n int64
+	if p.literal != nil {
+		n = *p.literal
+		if !k.wide() {
+			n = int64(int32(n))
+		}
+		if n != int64(int32(n)) {
+			// 64-bit ALU instructions sign-extend their imm32 operand.
+			a.constant(k, dx, n)
+			p.y, p.literal = dx, nil
+		}
+	}
+	if op >= opEQ {
+		op = opEQ // cmp
+		r = p.x
+		if r >= stack && p.literal == nil {
+			r = ax
+			a.move(k, r, p.x)
+		}
+	} else if op != opMul || p.literal == nil {
+		a.move(k, r, p.x)
+	}
+	if p.literal != nil {
+		code, field, src := byte(0x81), group[op], r
+		if op == opMul {
+			// imul dst, src, imm has a separate destination.
+			code, field, src = 0x69, r, p.x
+		}
+		if n == int64(int8(n)) {
+			a.rm(k, field, src, code+2)
+			a.put(byte(n))
+		} else {
+			a.rm(k, field, src, code)
+			a.imm(int(n))
+		}
+	} else if op == opMul {
+		a.rm(k, r, p.y, 0x0f, 0xaf)
+	} else {
+		a.rm(k, r, p.y, 0x03|byte(group[op]<<3))
+	}
+}
+
+func (a *x86) compute(i inst, slots []kind, p x86Step) {
+	dst := slots[i.dst]
+	r := p.dst
+	if r >= stack {
+		r = ax
+	}
+	if i.op == opConst {
+		a.constant(dst, r, i.value)
+		a.move(dst, p.dst, r)
 		return
 	}
-
 	k := slots[i.x]
-	// Loading EAX zero-extends u32. Only i32 needs an explicit widening
-	// instruction. Storing EAX implements both narrowing conversions.
-	if i.op == opMov && k == i32 && dst.wide() {
-		a.mem(i64, 0, i.x, 0x63) // movsxd rax,dword [slot]
-	} else {
-		a.mem(k, 0, i.x, 0x8b)
-	}
-	reg := byte(0) // EAX/RAX
 	switch i.op {
 	case opMov:
-	case opNeg:
-		a.width(k)
-		a.put(0xf7, 0xd8)
-	case opNot:
-		a.width(k)
-		a.put(0xf7, 0xd0)
-	case opAdd:
-		a.mem(k, 0, i.y, 0x03)
-	case opSub:
-		a.mem(k, 0, i.y, 0x2b)
-	case opMul:
-		a.mem(k, 0, i.y, 0x0f, 0xaf)
+		if k == i32 && dst.wide() {
+			a.rm(i64, r, p.x, 0x63) // movsxd
+		} else if k.wide() != dst.wide() {
+			a.rm(i32, r, p.x, 0x8b) // zero-extend or narrow even when r == x
+		} else {
+			a.move(k, p.dst, p.x)
+			return
+		}
 	case opDiv, opRem:
-		if k.unsigned() {
-			a.put(0x31, 0xd2)      // xor edx,edx
-			a.mem(k, 6, i.y, 0xf7) // div
-		} else {
-			a.width(k)
-			a.put(0x99)            // cdq or cqo
-			a.mem(k, 7, i.y, 0xf7) // idiv
-		}
-		if i.op == opRem {
-			reg = 2 // EDX/RDX
-		}
-	case opAnd:
-		a.mem(k, 0, i.y, 0x23)
-	case opOr:
-		a.mem(k, 0, i.y, 0x0b)
-	case opXor:
-		a.mem(k, 0, i.y, 0x33)
-	case opShl, opShr:
-		a.mem(u32, 1, i.y, 0x8b) // only CL is consumed
-		a.width(k)
-		if i.op == opShl {
-			a.put(0xd3, 0xe0)
-		} else if k.unsigned() {
-			a.put(0xd3, 0xe8) // shr
-		} else {
-			a.put(0xd3, 0xf8) // sar
-		}
+		r = a.divide(k, i, p)
 	case opEQ, opNE, opLT, opLE, opGT, opGE:
-		a.mem(k, 0, i.y, 0x3b) // cmp eax/rax,[slot]
-		cc := [...]byte{0x94, 0x95, 0x9c, 0x9e, 0x9f, 0x9d}
-		if k.unsigned() {
-			cc = [...]byte{0x94, 0x95, 0x92, 0x96, 0x97, 0x93}
+		a.binary(k, i.op, r, p)
+		if p.condition != 0 {
+			return
 		}
-		a.put(0x0f, cc[i.op-opEQ], 0xc0, 0x0f, 0xb6, 0xc0) // setcc al; movzx eax,al
+		a.put(0x0f, conditionCode(i.op, k)|0x10, 0xc0) // setcc al
+		a.rm(i32, r, ax, 0x0f, 0xb6)                   // movzx r32,al
+	case opNeg, opNot:
+		a.move(k, r, p.x)
+		if i.op == opNeg {
+			a.rm(k, 3, r, 0xf7)
+		} else {
+			a.rm(k, 2, r, 0xf7)
+		}
+	case opShl, opShr:
+		ext := location(4)
+		if i.op == opShr {
+			ext = 7
+			if k.unsigned() {
+				ext = 5
+			}
+		}
+		if p.literal != nil {
+			a.move(k, r, p.x)
+			a.rm(k, ext, r, 0xc1)
+			a.put(byte(*p.literal))
+		} else {
+			if r == cx {
+				r = ax
+			}
+			a.move(i32, cx, p.y) // save the count before overwriting r
+			a.move(k, r, p.x)
+			a.rm(k, ext, r, 0xd3)
+		}
+	default:
+		// An assignment can overwrite the right operand. Commute when
+		// possible, otherwise keep the difference in AX until both reads.
+		if p.literal == nil && r == p.y && p.x != p.y {
+			if i.op == opSub {
+				r = ax
+			} else {
+				p.x, p.y = p.y, p.x
+			}
+		}
+		a.binary(k, i.op, r, p)
 	}
-	a.mem(dst, reg, i.dst, 0x89)
+	a.move(dst, p.dst, r)
 }

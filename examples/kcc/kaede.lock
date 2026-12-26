@@ -1,5 +1,12 @@
 format = 2
-manifest-sha256 = 'd81bfe07a555690a94406db3748ef68d9189dc9e1f58f529fe9a40efc7c623ff'
+manifest-sha256 = '118ce09831e85db10b70de30da9661f0ba36c061133e42976cb52d8c2f4dc0f4'
+
+[[solution]]
+domain = 'workspace:kcc-example/kcc-example'
+host = 'x86_64-unknown-linux-gnu'
+target = 'wasm32-wasip1'
+root-features = []
+selector-sha256 = '5275713ee49e500f7c0111cb0a641bf80e7e0d7c5774e270c986f7723635df4e'
 
 [[solution]]
 domain = 'workspace:kcc-example/kcc-example'
@@ -7,6 +14,13 @@ host = 'x86_64-unknown-linux-gnu'
 target = 'x86_64-unknown-linux-gnu'
 root-features = []
 selector-sha256 = '01556851c0a7de694ccf035dc9e7bd88e2d3e51e2006b348e61327243b26a3ab'
+
+[[solution]]
+domain = 'workspace:kcc-example/kcc-example'
+host = 'x86_64-w64-windows-gnu'
+target = 'wasm32-wasip1'
+root-features = []
+selector-sha256 = '61aab288e2609a1a28d5e5ef9f8f28d28a053e45013e9e4a02c72b28f8021411'
 
 [[solution]]
 domain = 'workspace:kcc-example/kcc-example'

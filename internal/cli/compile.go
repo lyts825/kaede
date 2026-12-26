@@ -38,7 +38,7 @@ func compileCommand(ctx context.Context, cmd command, args []string, inv Invocat
 	}
 	result := objectResult{Source: req.Source, Target: cmp.Or(o.values["target"], toolchain.HostTarget()), Output: o.values["output"]}
 	switch result.Target {
-	case platform.WindowsTarget, platform.LinuxTarget, platform.MSVCTarget:
+	case platform.WindowsTarget, platform.LinuxTarget, platform.MSVCTarget, platform.WASITarget:
 	default:
 		return fmt.Errorf("TARGET_UNSUPPORTED: compile 不支持 %q", result.Target)
 	}
@@ -80,7 +80,7 @@ func compileCommand(ctx context.Context, cmd command, args []string, inv Invocat
 	}
 	if result.Output == "" {
 		ext := ".o"
-		if result.Target != platform.LinuxTarget {
+		if result.Target == platform.WindowsTarget || result.Target == platform.MSVCTarget {
 			ext = ".obj"
 		}
 		result.Output = strings.TrimSuffix(filepath.Base(req.Source), filepath.Ext(req.Source)) + ext

@@ -10,7 +10,7 @@ import (
 // ABI forms part of the build cache key. Bump it when lowering, code generation
 // or the object format changes in a way that can affect previously built code.
 const (
-	ABI            = "kcc-x86_64-v2"
+	ABI            = "kcc-int-v3"
 	MaxSourceBytes = 1 << 20
 )
 
@@ -35,7 +35,7 @@ func compile(source []byte, cpp bool, target string, project bool) ([]byte, erro
 	switch target {
 	case platform.WindowsTarget, platform.MSVCTarget:
 		windows = true
-	case platform.LinuxTarget:
+	case platform.LinuxTarget, platform.WASITarget:
 	default:
 		return nil, fmt.Errorf("%w: 目标 %s", ErrUnsupported, target)
 	}
@@ -45,6 +45,14 @@ func compile(source []byte, cpp bool, target string, project bool) ([]byte, erro
 	funcs, err := parse(source, cpp, !cpp && target == platform.MSVCTarget)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
+	}
+	if target == platform.WASITarget {
+		for _, f := range funcs {
+			if f.name == "main" {
+				return nil, fmt.Errorf("%w: WASI 入口由 SDK 提供运行库初始化", ErrUnsupported)
+			}
+		}
+		return wasmObject(funcs)
 	}
 	symbols := make([]symbol, len(funcs))
 	for n, f := range funcs {

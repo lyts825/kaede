@@ -96,6 +96,7 @@ type compiler struct {
 	depth       int
 	scopes      []scope
 	functions   map[string]*routine
+	constants   map[value]uint64 // Literal const locals of this compilation, never a runtime sample.
 	retained    int
 	loop        *loop
 	interactive bool

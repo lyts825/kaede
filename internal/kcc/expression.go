@@ -75,8 +75,38 @@ func (p *parser) integer(t token) int {
 	return p.literal(u64, int64(n))
 }
 
+// A newly emitted literal owns its slot until another instruction reads it.
+// Fold integer casts before emitting the operation so both backends see the
+// actual divisor width, e.g. an unsigned long long divided by the literal 7.
+func (p *parser) foldLiteral(x int, k kind, op opcode) bool {
+	if len(p.code) == 0 {
+		return false
+	}
+	last := &p.code[len(p.code)-1]
+	if last.op != opConst || last.dst != x {
+		return false
+	}
+	v := last.value
+	if op == opNeg {
+		if k == i32 && v == math.MinInt32 || k == i64 && v == math.MinInt64 {
+			return false
+		}
+		v = -v
+	} else if op == opNot {
+		v = ^v
+	}
+	switch k {
+	case i32:
+		v = int64(int32(v))
+	case u32:
+		v = int64(uint32(v))
+	}
+	p.slots[x], last.value = k, v
+	return true
+}
+
 func (p *parser) convert(x int, k kind) int {
-	if p.slots[x] == k {
+	if p.slots[x] == k || p.foldLiteral(x, k, opMov) {
 		return x
 	}
 	dst := p.allocate(k)
@@ -85,6 +115,13 @@ func (p *parser) convert(x int, k kind) int {
 }
 
 func (p *parser) binary(op opcode, x, y int) int {
+	// Materialize a named divisor at its use, so Wasm sees a literal on the
+	// operand stack even when the declaration precedes the loop.
+	if op == opDiv || op == opRem {
+		if n, ok := p.constants[y]; ok {
+			y = p.literal(p.slots[y], n)
+		}
+	}
 	k := p.slots[x]
 	if op != opShl && op != opShr {
 		// The four kinds are ordered by the usual arithmetic conversions:
@@ -167,6 +204,9 @@ func (p *parser) primary() int {
 		op := opNeg
 		if t.s == "~" {
 			op = opNot
+		}
+		if p.foldLiteral(x, k, op) {
+			return x
 		}
 		dst := p.allocate(k)
 		p.emit(inst{op: op, dst: dst, x: x})

@@ -94,10 +94,10 @@ var commands = []command{
 	{
 		name: "compile", group: "构建与运行",
 		usage:       "compile <源文件> [-o 目标文件] [选项]",
-		description: "编译一个 C/C++ 文件，生成可链接的 x86-64 目标文件",
+		description: "编译一个 C/C++ 文件，生成可链接的 x86-64 或单线程 Wasm 目标文件",
 		flags:       "backend compiler target edition output cache-dir offline verbose quiet json",
 		notes:       "默认先用 KCC 编译整数函数。超出子集时交给工程绑定或默认工具链。无内置工具链的开发版会探测本机安装。\n支持 -c、-o、-std=、-x、-I、-D、-O0 至 -O3、-g、-Wall、-Wextra、-Werror。\n也接受 /c、/Fo、/std:、/TC、/TP、/I、/D、/Od、/O1、/O2、/Z7、/W3、/W4 和 /WX。\n只编译一个翻译单元。要构建工程并链接，请用 kaede build --release --kcc。",
-		examples:    "kaede compile -c kernel.c -o kernel.o --backend builtin\nkaede compile /c /std:c++20 /Fokernel.obj kernel.cpp\nkaede compile app.cpp --compiler auto --json",
+		examples:    "kaede compile -c kernel.c -o kernel.o --backend builtin\nkaede compile /c /std:c++20 /Fokernel.obj kernel.cpp\nkaede compile app.cpp --compiler auto --json\nkaede compile kernel.c --target wasm32-wasip1 --backend builtin -o kernel.o",
 	},
 	{
 		name: "run", group: "构建与运行",

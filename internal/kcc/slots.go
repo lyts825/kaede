@@ -19,15 +19,7 @@ func (i *inst) visitSlots(visit func(*int)) {
 // even if a loop later re-enters the block. This bounds scratch space for long
 // straight-line expressions without relying on instruction order across jumps.
 func reuseSlots(f *function) {
-	leaders := make([]bool, len(f.code)+1)
-	for pc, i := range f.code {
-		if i.op >= opJmp && i.op <= opJnz {
-			leaders[i.to] = true
-		}
-		if i.op >= opJmp {
-			leaders[pc+1] = true
-		}
-	}
+	leaders := blockStarts(f.code)
 	type lifetime struct{ block, last, physical int }
 	life := make([]lifetime, len(f.slots))
 	block := 1
@@ -84,4 +76,17 @@ func reuseSlots(f *function) {
 		}
 	}
 	f.slots = frame
+}
+
+func blockStarts(code []inst) []bool {
+	leaders := make([]bool, len(code)+1)
+	for pc, i := range code {
+		if i.op >= opJmp && i.op <= opJnz {
+			leaders[i.to] = true
+		}
+		if i.op >= opJmp {
+			leaders[pc+1] = true
+		}
+	}
+	return leaders
 }

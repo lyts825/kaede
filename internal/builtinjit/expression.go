@@ -56,18 +56,33 @@ func (c *compiler) expression(minPrec int) value {
 	return lhs
 }
 
+func (c *compiler) integerLiteral(v value) (uint64, bool) {
+	if v.kind != integer && v.kind != wide {
+		return 0, false
+	}
+	if n, ok := c.constants[v]; ok {
+		return n, true
+	}
+	if len(c.code) > 0 {
+		last := c.code[len(c.code)-1]
+		if last.op == "literal" && last.dst == v {
+			return last.bits, true
+		}
+	}
+	return 0, false
+}
+
 func (c *compiler) binary(op token, x, y value) value {
 	k := max(x.kind, y.kind, integer)
 	if k == real && (op.s == "%" || op.s == "&" || op.s == "|" || op.s == "^") {
 		op.fail("%s 只接受整数", op.s)
 	}
-	if (op.s == "/" || op.s == "%") && k != real && len(c.code) > 0 {
-		rhs := c.code[len(c.code)-1]
-		if rhs.op == "literal" && rhs.dst == y {
-			if name := constantDivision(k, rhs.bits, false, op.s == "%"); name != "" {
+	if (op.s == "/" || op.s == "%") && k != real {
+		if n, ok := c.integerLiteral(y); ok {
+			if name := constantDivision(k, n, false, op.s == "%"); name != "" {
 				x = c.convert(op.position, x, k)
 				dst := c.allocate(k)
-				c.emit(instruction{op: name, at: op.position, dst: dst, x: x, bits: rhs.bits})
+				c.emit(instruction{op: name, at: op.position, dst: dst, x: x, bits: n})
 				return dst
 			}
 		}
@@ -100,6 +115,14 @@ func (c *compiler) unary(op token, x value) value {
 		return x
 	}
 	if op.s == "-" {
+		// Fold only a fresh literal. Keep the runtime overflow guard for -MIN.
+		if len(c.code) > 0 && (x.kind == integer || x.kind == wide) {
+			v := &c.code[len(c.code)-1]
+			if v.op == "literal" && v.dst == x && int64(v.bits) != math.MinInt64 && (x.kind != integer || int32(v.bits) != math.MinInt32) {
+				v.bits = -v.bits
+				return x
+			}
+		}
 		op.s = "neg"
 	}
 	dst := c.allocate(x.kind)

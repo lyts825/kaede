@@ -170,6 +170,17 @@ func (c *compiler) declaration() {
 			typ = v.kind
 		}
 		dst := c.allocate(typ)
+		if constant && (typ == integer || typ == wide) {
+			if n, ok := c.integerLiteral(v); ok {
+				if typ == integer {
+					n = uint64(int32(n))
+				}
+				if c.constants == nil {
+					c.constants = make(map[value]uint64)
+				}
+				c.constants[dst] = n
+			}
+		}
 		c.assign(name.position, dst, v)
 		c.scopes[len(c.scopes)-1][name.s] = binding{dst, constant}
 		if !c.accept(",") {
