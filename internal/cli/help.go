@@ -28,6 +28,8 @@ type optionSpec struct {
 // optionSpecs maps each long option name (without leading dashes) to its unified specification
 // for parsing, help rendering, and completions. The subset and display order per command live in commands.
 var optionSpecs = map[string]optionSpec{
+	"kcc":                 {description: "尝试用内置编译器生成整数函数的目标文件，建议配合 --release 和 -v"},
+	"backend":             {value: "auto|builtin|native", description: "auto 按源码选择，builtin 只用 KCC，native 只用原生工具链"},
 	"compiler":            {value: "SELECTOR", description: "本次选择 auto、gcc、clang、clang-msvc、msvc、候选编号或绝对路径，default 忽略绑定"},
 	"mode":                {value: "MODE", description: "选择 auto、cpx、cmake-native（也可写 cmake）、cmake-external 或 env"},
 	"generator":           {value: "NAME", description: "为 cmake-external 模式选择生成器，默认优先 Ninja"},
@@ -212,6 +214,9 @@ func commandHelp(w io.Writer, cmd command, colorMode string, long bool) {
 				label = fmt.Sprintf("-%c, %s", spec.short, label)
 			}
 			val := spec.value
+			if cmd.name == "compile" && key == "output" {
+				val = "FILE"
+			}
 			if !optionTakesValue(cmd, key) {
 				val = ""
 			}
@@ -246,6 +251,12 @@ func commandHelp(w io.Writer, cmd command, colorMode string, long bool) {
 // falling back to the shared description from optionSpecs otherwise.
 func optionDescription(cmdName, key, fallback string) string {
 	switch {
+	case cmdName == "compile" && key == "output":
+		return "指定目标文件路径，默认为当前目录的同名 .o 或 .obj"
+	case cmdName == "compile" && key == "compiler":
+		return "直接使用指定的原生工具链，例如 auto、gcc、clang、clang-msvc 或 msvc"
+	case cmdName == "compile" && key == "edition":
+		return "语言标准，默认 C17 或 C++20"
 	case (cmdName == "prepare" || cmdName == "repair") && key == "source":
 		return "指定工具链归档、本地目录或 HTTPS 镜像根地址，联网需要 --fetch"
 	case cmdName == "clean" && key == "env":

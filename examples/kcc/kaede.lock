@@ -1,0 +1,23 @@
+format = 2
+manifest-sha256 = 'd81bfe07a555690a94406db3748ef68d9189dc9e1f58f529fe9a40efc7c623ff'
+
+[[solution]]
+domain = 'workspace:kcc-example/kcc-example'
+host = 'x86_64-unknown-linux-gnu'
+target = 'x86_64-unknown-linux-gnu'
+root-features = []
+selector-sha256 = '01556851c0a7de694ccf035dc9e7bd88e2d3e51e2006b348e61327243b26a3ab'
+
+[[solution]]
+domain = 'workspace:kcc-example/kcc-example'
+host = 'x86_64-w64-windows-gnu'
+target = 'x86_64-pc-windows-msvc'
+root-features = []
+selector-sha256 = '04a52663ad36fb938dde4b496c05acf1b903e55a2004cbdc51741d6a87c1c48a'
+
+[[solution]]
+domain = 'workspace:kcc-example/kcc-example'
+host = 'x86_64-w64-windows-gnu'
+target = 'x86_64-w64-windows-gnu'
+root-features = []
+selector-sha256 = '80d50f83eeeff1f71f6c40df5f14d174d52e518870369657a98e501bdb5f927c'

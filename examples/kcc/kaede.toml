@@ -1,0 +1,18 @@
+format = 1
+
+[workspace]
+resolve-targets = [
+  { target = "x86_64-w64-windows-gnu" },
+  { target = "x86_64-pc-windows-msvc" },
+  { target = "x86_64-unknown-linux-gnu" },
+]
+
+[package]
+name = "kcc-example"
+version = "0.1.0"
+edition = "c++20"
+
+[[targets]]
+name = "kcc-example"
+kind = "bin"
+sources = ["src/squares.c", "src/main.cpp"]

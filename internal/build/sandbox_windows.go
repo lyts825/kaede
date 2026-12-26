@@ -151,6 +151,13 @@ func (b executor) sandboxCommand(ctx context.Context, dir, tool string, args []s
 		toolchain: b.opt.Tools.Root, toolDir: sandbox.toolDir, volumes: make(map[string]string),
 		excluded: []string{b.opt.CacheDir, sandbox.session.Root, b.stage}, moduleScan: moduleScannerExecutable(tool),
 		stablePCHPaths: slices.Contains(args, "-include-pch") || slices.Contains(args, "-fmodules-embed-all-files")}
+	if b.objectOnly {
+		// 单文件编译仍需同目录的引号头文件。跳过 Kaede 的本地验证树、
+		// 工具链归档和发行目录，避免把它们复制到每次编译的临时输入区。
+		for _, name := range []string{".qa", ".bootstrap", "dist"} {
+			call.excluded = append(call.excluded, filepath.Join(dir, name))
+		}
+	}
 	if err := call.readTree(b.opt.Root); err != nil {
 		return true, fmt.Errorf("stage workspace: %w", err)
 	}

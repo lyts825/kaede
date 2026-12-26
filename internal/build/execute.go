@@ -30,6 +30,7 @@ type executor struct {
 	outputs         *sync.Map
 	export          *exportTrace
 	modulesPrepared bool
+	objectOnly      bool
 }
 
 // logical 按目标平台、配置、运行库和构建单元构造稳定路径，避免随机暂存目录进入动作键。
@@ -126,6 +127,16 @@ func (b executor) compileWithModules(ctx context.Context, p *plan, u *unit, sour
 		physical = nativePCHFlags(u, flags, pch.input.Path)
 	}
 	a := b.action(tool, "compile", sourceName, p, u, compileArguments(logical, source, logicalOutput, ""))
+	a.Outputs = []string{output}
+	if b.opt.KCC {
+		result, used, err := b.tryKCC(ctx, p, u, source, a)
+		if err != nil {
+			return actioncache.Input{}, false, fmt.Errorf("KCC compile %s (%s): %w", source, u.key, err)
+		}
+		if used {
+			return actioncache.Input{Path: output, LogicalPath: logicalOutput, Kind: "object", Artifact: b.artifact(output)}, result.Hit, nil
+		}
+	}
 	if b.opt.Tools.HostGNU() || b.opt.Tools.CL() {
 		// 宿主系统的头文件搜索路径和原生 CL 驱动无法通过这里的 Clang 依赖清单校验。
 		// 跳过本次复用，下游仍按对象文件的实际内容判断输入是否一致。
@@ -161,7 +172,6 @@ func (b executor) compileWithModules(ctx context.Context, p *plan, u *unit, sour
 	}) {
 		a.UncachedReason = "a compiler path-prefix root contains an equals sign"
 	}
-	a.Outputs = []string{output}
 	language := sourceLanguage(source)
 	preprocessedAssembly := language == "assembler-with-cpp"
 	assembly := language == "assembler" || preprocessedAssembly
@@ -450,11 +460,24 @@ func (b executor) command(ctx context.Context, dir, tool string, args []string) 
 
 // commandOutput 优先交给平台沙箱处理。直接运行时准备进程路径和响应文件，
 // 即使命令失败也要清理临时文件，并保留路径释放时的错误。
-func (b executor) commandOutput(ctx context.Context, dir, tool string, args []string, stdout io.Writer) (resultErr error) {
+func (b executor) commandOutput(ctx context.Context, dir, tool string, args []string, stdout io.Writer) error {
+	return b.commandDiagnostics(ctx, dir, tool, args, stdout, nil)
+}
+
+func (b executor) commandDiagnostics(ctx context.Context, dir, tool string, args []string, stdout, diagnostics io.Writer) (resultErr error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	var output bytes.Buffer
+	if diagnostics != nil {
+		// GCC writes warnings to stderr, cl can also write them to stdout.
+		// On failure, toolCommandError already includes both streams.
+		defer func() {
+			if resultErr == nil && output.Len() != 0 {
+				_, resultErr = output.WriteTo(diagnostics)
+			}
+		}()
+	}
 	if stdout == nil {
 		stdout = &output
 	}

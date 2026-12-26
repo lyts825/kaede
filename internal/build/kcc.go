@@ -1,0 +1,129 @@
+package build
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"kaede/internal/actioncache"
+	"kaede/internal/kcc"
+	"kaede/internal/model"
+)
+
+// tryKCC 保留原动作，只有配置不适用或前端明确拒绝该翻译单元时才继续走原驱动。
+// 读写、缓存校验和后端错误都必须让本次构建失败。
+func (b executor) tryKCC(ctx context.Context, p *plan, u *unit, source string, a actioncache.Action) (actioncache.Result, bool, error) {
+	var result actioncache.Result
+	reason := b.kccFallbackReason(p, u, source)
+	if reason == "" {
+		var err error
+		result, err = b.runKCC(ctx, a, source)
+		if err != nil {
+			if !errors.Is(err, kcc.ErrUnsupported) {
+				return result, false, err
+			}
+			reason = strings.TrimPrefix(err.Error(), kcc.ErrUnsupported.Error()+": ")
+		}
+	}
+	if report := b.opt.KCCReport; report != nil {
+		report(source, reason)
+	}
+	return result, reason == "", nil
+}
+
+// kccFallbackReason 用计划中已合并的目标选项和依赖接口判断，避免漏掉传递宏和目标覆盖。
+func (b executor) kccFallbackReason(p *plan, u *unit, source string) string {
+	lang := sourceLanguage(source)
+	_, synthetic := u.syntheticSources[source]
+	_, generated := u.generatedSources[source]
+	switch {
+	case model.IsWASI(b.opt.Target):
+		return "WASI 目标"
+	case b.opt.Export || b.opt.DependenciesOnly || strings.HasPrefix(p.graph.Root, "host:"):
+		return "导出、依赖或宿主工具构建"
+	case lang != "c" && lang != "c++":
+		return "非 C/C++ 源码"
+	case synthetic || generated:
+		return "生成的源码"
+	case moduleExtension(source) || p.moduleSource(u, source) != nil:
+		return "C++ 模块"
+	case u.pch != "":
+		return "预编译头"
+	case u.cABI != nil:
+		return "C ABI 校验"
+	case u.kind == "sharedlib" || u.visibility == "hidden":
+		return "共享库或隐藏符号"
+	case u.debugInfo != "" && u.debugInfo != "none":
+		return "调试信息 debug-info=" + u.debugInfo
+	case p.profile.LTO != "" && p.profile.LTO != "none":
+		return "链接时优化 LTO"
+	case len(p.profile.Sanitize) != 0:
+		return "运行时检测 sanitizer"
+	case p.profile.CPU != "" && p.profile.CPU != "baseline":
+		return "指定 CPU"
+	case p.profile.GCSections != nil && *p.profile.GCSections:
+		return "独立函数节和数据节"
+	case u.warningsAsErrors != nil && *u.warningsAsErrors || u.warnings != "" && u.warnings != "default" && u.warnings != "none":
+		return "显式诊断要求"
+	case lang == "c" && (u.cStandard == "c89" || u.cStandard == "c90") ||
+		lang == "c++" && model.CXXLevel(u.standard) < 2011:
+		return "早期语言标准"
+	case !workspaceGeneratorNode(p.graph.Nodes[u.nodeID], b.opt.Root):
+		return "非工作区源码"
+	}
+	for _, def := range u.compilerInterface().defines {
+		if def != "NDEBUG" {
+			return "自定义预处理宏"
+		}
+	}
+	return ""
+}
+
+// runKCC 将有界读取的源码与缓存动作核对。仅在未命中时编译这份快照，避免重读
+// 另一版源码。RequireTracked 防止摘要不符时缓存层改用未经核验的快照直接执行。
+func (b executor) runKCC(ctx context.Context, a actioncache.Action, source string) (actioncache.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return actioncache.Result{}, err
+	}
+	local, err := filepath.Rel(a.Directory, source)
+	if err != nil || !filepath.IsLocal(local) {
+		return actioncache.Result{}, fmt.Errorf("%w: 包目录外的源码", kcc.ErrUnsupported)
+	}
+	file, err := os.OpenInRoot(a.Directory, local)
+	if err != nil {
+		return actioncache.Result{}, err
+	}
+	data, err := io.ReadAll(io.LimitReader(file, kcc.MaxSourceBytes+1))
+	if err = errors.Join(err, file.Close()); err != nil {
+		return actioncache.Result{}, err
+	}
+	if len(data) > kcc.MaxSourceBytes {
+		return actioncache.Result{}, fmt.Errorf("%w: 源码超过 %d 字节", kcc.ErrUnsupported, kcc.MaxSourceBytes)
+	}
+	// release 默认定义 NDEBUG。源码不使用该名称时，此宏不影响无预处理指令的子集。
+	if bytes.Contains(data, []byte("NDEBUG")) {
+		return actioncache.Result{}, fmt.Errorf("%w: 源码涉及 NDEBUG", kcc.ErrUnsupported)
+	}
+	a.ToolID += "/" + kcc.ABI
+	a.Args = append([]string{"kcc"}, a.Args[1:]...)
+	a.StagingRoot = b.stage
+	a.RequireTracked = true
+	a.Inputs = []actioncache.Input{{Path: source, Kind: "source", ExpectedSHA256: fmt.Sprintf("%x", sha256.Sum256(data))}}
+	a.Execute = func(ctx context.Context, outputs []string, _ string) error {
+		object, err := kcc.CompileUnit(data, cxxLanguage(sourceLanguage(source)), b.opt.Target)
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return os.WriteFile(outputs[0], object, 0o644)
+	}
+	return b.runAction(ctx, a)
+}

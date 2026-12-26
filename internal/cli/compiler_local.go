@@ -331,7 +331,7 @@ func (o *options) selectLocalCompiler(ctx context.Context, root string, opt *res
 	opt.LocalMSVC = t.Target == model.MSVCTarget
 	o.checkedCompiler = t
 	o.compilerProbed = selector != "" || o.values["verify-toolchain"] != ""
-	if o.values["verbose"] != "" && o.values["json"] == "" {
+	if o.values["verbose"] != "" && o.showProgress() {
 		fmt.Fprintf(errOut, "本机编译器 %s  %s\n", t.Local.ID, t.Local.CXX)
 	}
 	return nil

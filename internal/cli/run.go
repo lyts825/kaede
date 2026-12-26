@@ -220,6 +220,8 @@ func (inv Invocation) RunContext(ctx context.Context, out, errOut io.Writer) (re
 		return cacheCommand(ctx, cmd, args[1:], inv, out, errOut)
 	case "env":
 		return envCommand(ctx, cmd, args[1:], inv, out, errOut)
+	case "compile":
+		return compileCommand(ctx, cmd, args[1:], inv, out, errOut)
 	case "compiler":
 		return compilerCommand(ctx, cmd, args[1:], inv, out, errOut)
 	case "daemon":
@@ -1082,6 +1084,7 @@ func buildCommand(ctx context.Context, name, mode, root, executable string, o op
 	var activateView func() error
 	progress, finishProgress := o.buildProgress(errOut, name == "run")
 	buildOpt := build.Options{
+		KCC:              o.values["kcc"] != "",
 		DeferView:        func(activate func() error) { activateView = activate },
 		Root:             root,
 		Target:           target,
@@ -1098,6 +1101,9 @@ func buildCommand(ctx context.Context, name, mode, root, executable string, o op
 		IDEReplay:        ideReplayCommand(executable, root, target, selected, o, opt),
 		SBOM:             o.values["sbom"] != "",
 		CMakeBridge:      mode == "export" && o.values["cmake"] != "",
+	}
+	if buildOpt.KCC && o.values["verbose"] != "" && o.showProgress() {
+		buildOpt.Progress, buildOpt.KCCReport = reportObjectBackend(progress, errOut)
 	}
 	// 为即将执行的 WASI 产物保留已准备的模块，构建与运行完成后统一释放。
 	if model.IsWASI(target) && (name == "run" || name == "test" && o.values["no-run"] == "") {
