@@ -289,6 +289,34 @@ def add_history(versions, files, downloads, fetch):
                 raise ValueError(f"missing or changed historical recipe {identity} for {snapshot}")
 
 
+# 即使当前包仍能正常解析，也要拒绝漏装旧修订或把它换成另一个仓库的同名源码。
+# Check the replay inventory before publication. Resolving only current names
+# would not detect a missing revision or a source from the other namespace.
+def sparse_history(registry):
+    ports = ROOT / "ports"
+    inventory = tomllib.loads((ports / "registry-history.toml").read_text(encoding="utf-8"))
+    if inventory["format"] != 1 or inventory["shared"].keys() & inventory[registry].keys():
+        raise ValueError("invalid sparse registry history inventory")
+    required = inventory["shared"] | inventory[registry]
+    recipes = sorted((ports / f"{registry}-history").glob("*/*/port.toml"))
+    seen = set()
+    for recipe in recipes:
+        data = tomllib.loads(recipe.read_text(encoding="utf-8"))
+        name, version, revision = version_identity(data["port"])
+        key = f"{name}@{version}#{revision}"
+        if key in seen:
+            raise ValueError(f"duplicate historical recipe {key}")
+        seen.add(key)
+        if key in required:
+            source, pin = data["source"], required[key]
+            check_digest(f"{registry}/{key} archive", source["sha256"], pin["archive"])
+            check_digest(f"{registry}/{key} tree", source["tree-sha256"], pin["tree"])
+    missing = sorted(required.keys() - seen)
+    if missing:
+        raise ValueError(f"missing historical recipes for {registry}: {', '.join(missing)}")
+    return recipes
+
+
 # 用实际的 cpx 制包命令构建稀疏站点。
 # 先在私有目录中完成签名、目录校验和 ZIP 离线消费验证，再发布正式输出。
 def build_site(cpx, downloads, fetch, bundle, output_dir=None, sign_key=None):
@@ -310,7 +338,7 @@ def build_site(cpx, downloads, fetch, bundle, output_dir=None, sign_key=None):
             return subprocess.run([cpx, *args], cwd=work, env=env, check=True, stdout=subprocess.PIPE).stdout
 
         # 历史配方先入库，当前配方后入库。离线消费验证只直接请求当前包名，历史版本仍随镜像提供。
-        history = sorted((ROOT / "ports/cpx-history").glob("*/*/port.toml"))
+        history = sparse_history("cpx")
         current = sorted((ROOT / "ports").glob("*/port.toml"))
         signer = None
         for recipe in history + current:
