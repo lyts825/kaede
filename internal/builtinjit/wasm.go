@@ -191,12 +191,18 @@ func parseLoop(body, locals []byte, batch *WasmBatch) *WasmLoop {
 	if batch != nil {
 		base = maxBatchLocals
 	}
-	l := &WasmLoop{slots: base, code: make([]instruction, 0, min(64, len(body)/3+6))}
+	// 先用短缓冲区解析。只复制通过局部类型、栈和地址检查的指令。
+	// Keep rejected candidates in scratch storage and retain only verified instructions.
+	var ops [32]instruction
+	var indices [maxBatchLocals]uint32
+	var types [maxBatchLocals]byte
+	l := WasmLoop{slots: base, code: ops[:0], indices: indices[:0], types: types[:0]}
 	var incoming [maxBatchLocals]bool
 	var current [maxBatchLocals]value
 	var values [64]value
 	stack := values[:0]
-	var accesses []arraySite
+	var memory [maxAccesses]arraySite
+	accesses := memory[:0]
 	emit := func(i instruction) value {
 		i.dst.slot = l.slots
 		l.slots++
@@ -406,8 +412,12 @@ func parseLoop(body, locals []byte, batch *WasmBatch) *WasmLoop {
 			batch.output = emit(instruction{op: "invoke", dst: value{kind: integer}}).slot
 		}
 	}
-	if len(accesses) != 0 && !l.planArrays(accesses, stack[0], (*[maxLoopLocals]value)(current[:])) {
-		return nil
+	var stream *arrayStream
+	if len(accesses) != 0 {
+		stream = l.planArrays(accesses, stack[0], (*[maxLoopLocals]value)(current[:]))
+		if stream == nil {
+			return nil
+		}
 	}
 	// 回边是并行赋值。先保存引用入口槽的旧值，再一次性写回每个被修改的局部变量。
 	// Snapshot aliases before parallel assignment of new locals at the loop latch.
@@ -418,10 +428,11 @@ func parseLoop(body, locals []byte, batch *WasmBatch) *WasmLoop {
 		return emit(instruction{op: "move", dst: value{kind: v.kind}, x: v})
 	}
 	cond := snapshot(stack[0])
-	abi := &l.abi
+	var abi LoopABI
 	var sig struct {
-		params, inputs, outputs [maxBatchLocals]byte
-		results                 [maxBatchLocals + 1]byte
+		indices                        [maxBatchLocals]uint32
+		types, params, inputs, outputs [maxBatchLocals]byte
+		results                        [maxBatchLocals + 1]byte
 	}
 	abi.Params, abi.Results = sig.params[:0], sig.results[:1]
 	abi.Results[0] = 0x7f
@@ -443,7 +454,14 @@ func parseLoop(body, locals []byte, batch *WasmBatch) *WasmLoop {
 		}
 	}
 	l.code = append(l.code, instruction{op: "zero", x: cond, target: len(l.code) + 2}, instruction{op: "jump", target: 0})
-	return l
+	return &WasmLoop{
+		indices: append(sig.indices[:0], l.indices...),
+		types:   append(sig.types[:0], l.types...),
+		abi:     abi,
+		slots:   l.slots,
+		stream:  stream,
+		code:    slices.Clone(l.code),
+	}
 }
 
 // Compile 只在真实回边达到阈值后调用。同一实例的后续调用复用只读执行页。
@@ -456,7 +474,9 @@ func (l *WasmLoop) Compile() error {
 	if r := l.stream; r != nil {
 		// 单块同时受副本容量和原有取消预算限制。The block respects both copy and polling limits.
 		r.block = min(r.span/r.stride, uint32(65536/len(l.code))) * r.stride
-		n += 1 + maxArrayBytes/8
+		// 块长度、固定容量的副本和一个私有的浮点重试槽。
+		// Length, bounded copy, and one private slot for floating-point retries.
+		n += 2 + maxArrayBytes/8
 	}
 	l.frame = make([]uint64, n)
 	l.native = l.registerLoop()
@@ -573,6 +593,8 @@ func (l *wasmExecutable) execute(ctx context.Context, read func(uint32, uint32) 
 			}
 		} else if e.op != "poll" {
 			return false, errors.New("invalid Wasm event type")
+		} else if e.repeat != nil {
+			e.repeat.advance(l.frame)
 		}
 		entry = l.entry + uintptr(e.resume)
 	}

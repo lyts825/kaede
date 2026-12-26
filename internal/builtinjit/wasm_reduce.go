@@ -2,10 +2,10 @@ package builtinjit
 
 import "golang.org/x/sys/cpu"
 
-// 只重排按位宽回绕的整数加法。每轮须恰好包含一次旧累加值，
-// 以及覆盖整个步长的单路求和或两路同位置的乘积。
-// Reassociate only wrapping integer sums. Require exactly one old accumulator
-// and one term per lane, either a load or a product at matching offsets.
+// 每轮须恰好包含一次旧累加值，以及覆盖整个步长的单路求和或两路同位置的乘积。
+// 整数加法按位宽回绕。浮点加法还需逐块证明每个部分和都精确。
+// Require one old accumulator and one term per lane, from loads or products
+// at matching offsets. Floats also require an exactness check for each block.
 type reduction struct {
 	accumulator  value
 	steps        [maxLoopLocals]int
@@ -123,10 +123,18 @@ func (l *WasmLoop) reductionTerm(r *reduction, v value, budget *int) bool {
 			x, y = y, x
 		}
 		signed = x.op == "load32s"
-		if x.op != y.op || x.op != "load32" && !signed || x.bits+uint64(l.stream.span) != y.bits {
+		if x.op != y.op || x.bits+uint64(l.stream.span) != y.bits {
 			return false
 		}
-		width, offset = 4, x.bits
+		offset = x.bits
+		switch x.op {
+		case "load32", "load32s":
+			width = 4
+		case "loadF64":
+			width = 8
+		default:
+			return false
+		}
 	} else {
 		if i.op == "select" {
 			var ok bool
@@ -144,7 +152,7 @@ func (l *WasmLoop) reductionTerm(r *reduction, v value, budget *int) bool {
 			width, signed = 2, i.op == "load16s"
 		case "load32", "load32s":
 			width, signed = 4, i.op == "load32s"
-		case "load64":
+		case "load64", "loadF64":
 			width = 8
 		default:
 			return false
@@ -181,12 +189,15 @@ func (t *numericLoop) reducePrefix(a *image, live []liveValue) {
 			r.steps[j] = step
 			continue
 		}
-		if r.seen || in.kind == real {
+		if r.seen || in.kind == real && !cpu.X86.HasAVX2 {
 			return
 		}
 		r.accumulator = in
 		budget := 2*maxAccesses + 1
 		if !l.reductionTerm(&r, next, &budget) || !r.seen || r.width == 0 || r.lanes != (1<<(s.stride/r.width))-1 {
+			if in.kind == real {
+				return
+			}
 			factor, ok := l.foldFactor(in, next)
 			if !ok {
 				return
@@ -197,7 +208,9 @@ func (t *numericLoop) reducePrefix(a *image, live []liveValue) {
 	if !r.seen || len(s.regions) == 2 && (r.accumulator.kind == integer || r.signed) && !cpu.X86.HasSSE41 {
 		return
 	}
-	if r.factor != 0 {
+	if r.accumulator.kind == real {
+		a.exactFloatPrefix(&r, s, (t.slots+1)*8)
+	} else if r.factor != 0 {
 		a.packedFold(&r, s, (t.slots+1)*8)
 	} else {
 		a.packedSum(&r, s, (t.slots+1)*8)

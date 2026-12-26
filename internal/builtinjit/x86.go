@@ -9,6 +9,7 @@ import (
 // Use RDI for slots and R8D for loop budgets. All targets are compiler-owned instruction boundaries.
 type event struct {
 	array  *WasmLoop
+	repeat *floatRepeat
 	tail   *scalarAccess
 	resume int
 	at     position
@@ -58,6 +59,19 @@ func (a *image) bind(index int) {
 		panic("builtinjit: short branch out of range")
 	}
 	a.code[index] = byte(n)
+}
+
+// 为可能超过短跳转范围的分支预留 32 位相对位移。
+// Reserve a 32-bit displacement when the target can exceed a short branch.
+func (a *image) skipNear(op ...byte) int {
+	a.emit(op...)
+	j := len(a.code)
+	a.imm(0)
+	return j
+}
+
+func (a *image) bindNear(j int) {
+	binary.LittleEndian.PutUint32(a.code[j:], uint32(len(a.code)-j-4))
 }
 
 func generate(code []instruction, slots []uint64) *image {

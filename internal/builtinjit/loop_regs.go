@@ -51,6 +51,7 @@ type numericLoop struct {
 	checked     bool
 	safeStep    int // 已由入口条件限定的计数器更新。Counter update bounded by the entry guard.
 	stream      *arrayStream
+	repeat      *floatRepeat
 }
 
 // Wasm 的末尾是显式的回边赋值、条件和跳转。这里只给纯计算部分分配寄存器。
@@ -69,6 +70,9 @@ func (l *WasmLoop) numeric() numericLoop {
 		code = code[:len(code)-1]
 	}
 	t.body = code
+	if l.stream == nil {
+		t.repeat = l.planRepeat(&t)
+	}
 	return t
 }
 
@@ -322,7 +326,7 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 		return true
 	}
 	a.emit(0x85, 0xc9, 0x74, 3, 0x89, 0xc8, 0xc3) // test ecx,ecx; jz continue; mov eax,ecx; ret
-	a.events = append(a.events, event{op: "poll", resume: entry})
+	a.events = append(a.events, event{op: "poll", resume: entry, repeat: t.repeat})
 	return true
 }
 

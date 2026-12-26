@@ -281,6 +281,14 @@ func (l *WasmLoop) bindFunction(locals []byte, base int) numericLoop {
 	}
 	t.slots += base - maxLoopLocals
 	t.cond = rename(t.cond)
+	if p := t.repeat; p != nil {
+		p.counter = rename(value{p.counter, integer}).slot
+		if p.limit >= 0 {
+			p.limit = rename(value{p.limit, integer}).slot
+		}
+		p.acc = rename(value{p.acc, real}).slot
+		p.term = rename(value{p.term, real}).slot
+	}
 	t.body = append([]instruction(nil), t.body...)
 	for j := range t.body {
 		i := &t.body[j]

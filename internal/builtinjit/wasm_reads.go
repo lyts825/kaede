@@ -17,12 +17,16 @@ const (
 	maxAccesses    = 32
 )
 
-type arrayStream struct {
-	regions               []arrayAddress
-	output                int // -1 为只读。-1 for read-only loops.
-	span, stride, block   uint32
+type loopCount struct {
 	counter, limit, delta int
 	signed                bool
+}
+
+type arrayStream struct {
+	loopCount
+	regions             []arrayAddress
+	output              int // -1 为只读。-1 for read-only loops.
+	span, stride, block uint32
 }
 
 type memorySpec struct {
@@ -79,7 +83,7 @@ func (l *WasmLoop) increment(v value) (int, int) {
 
 // 计数器须按固定步长走向不变的边界。实际执行时还要检查能恰好到达该边界。
 // Require a fixed step towards an invariant bound. Check exact reachability at execution time.
-func (l *WasmLoop) arrayCount(cond value, out *[maxLoopLocals]value) *arrayStream {
+func (l *WasmLoop) counted(cond value, out *[maxLoopLocals]value) *loopCount {
 	test := l.def(cond)
 	next, bound := cond, value{}
 	direction := 0
@@ -101,7 +105,7 @@ func (l *WasmLoop) arrayCount(cond value, out *[maxLoopLocals]value) *arrayStrea
 	if id < 0 || out[id] != next || step*direction < 0 {
 		return nil
 	}
-	r := &arrayStream{counter: id, delta: step, limit: -1, output: -1, signed: test.op == "<" || test.op == ">"}
+	r := &loopCount{counter: id, delta: step, limit: -1, signed: test.op == "<" || test.op == ">"}
 	if bound.kind != invalid {
 		if bound.slot < maxLoopLocals {
 			if out[bound.slot] != bound {
@@ -168,16 +172,17 @@ func (l *WasmLoop) arrayStride(base [2]int, out *[maxLoopLocals]value) uint32 {
 
 // 只排序地址描述，不改变原指令顺序。按地址合并覆盖区间，禁止空洞和跨步访问。
 // Sort descriptors, not instructions. Merge covered ranges and reject holes or straddling accesses.
-func (l *WasmLoop) planArrays(accesses []arraySite, cond value, out *[maxLoopLocals]value) bool {
-	r := l.arrayCount(cond, out)
-	if r == nil {
-		return false
+func (l *WasmLoop) planArrays(accesses []arraySite, cond value, out *[maxLoopLocals]value) *arrayStream {
+	count := l.counted(cond, out)
+	if count == nil {
+		return nil
 	}
+	r := &arrayStream{loopCount: *count, output: -1}
 	for n := range accesses {
 		i := l.code[accesses[n].index]
 		a := arrayAddress{base: [2]int{-1, -1}, offset: i.bits}
 		if !l.address(&a, i.x, 0) || a.base[0] < 0 {
-			return false
+			return nil
 		}
 		if a.base[1] >= 0 && a.base[0] > a.base[1] {
 			a.base[0], a.base[1] = a.base[1], a.base[0]
@@ -196,11 +201,11 @@ func (l *WasmLoop) planArrays(accesses []arraySite, cond value, out *[maxLoopLoc
 		a := site.addr
 		if len(r.regions) == 0 || a.base != region.base || a.offset >= region.offset+uint64(r.stride) {
 			if len(r.regions) == maxRegions || covered != uint64(r.stride) {
-				return false
+				return nil
 			}
 			stride := l.arrayStride(a.base, out)
 			if stride == 0 || stride > maxArrayStride || r.stride != 0 && r.stride != stride {
-				return false
+				return nil
 			}
 			r.regions = append(r.regions, a)
 			r.stride, region, covered = stride, a, 0
@@ -208,14 +213,14 @@ func (l *WasmLoop) planArrays(accesses []arraySite, cond value, out *[maxLoopLoc
 		offset := a.offset - region.offset
 		end := offset + uint64(site.width)
 		if offset > covered || end > uint64(r.stride) {
-			return false
+			return nil
 		}
 		covered = max(covered, end)
 		site.region = len(r.regions) - 1
 		i := &l.code[site.index]
 		if i.dst.kind == invalid {
 			if r.output >= 0 && r.output != site.region || offset > written {
-				return false
+				return nil
 			}
 			r.output, written = site.region, max(written, end)
 		} else if !r.regions[site.region].input {
@@ -225,7 +230,7 @@ func (l *WasmLoop) planArrays(accesses []arraySite, cond value, out *[maxLoopLoc
 		i.x, i.bits = value{}, offset
 	}
 	if inputs > 2 || covered != uint64(r.stride) || r.output >= 0 && written != uint64(r.stride) {
-		return false
+		return nil
 	}
 	// 纯输出必须逐字节覆盖整步，才可以省去其初始拷贝。
 	// Full write coverage lets pure outputs skip the initial copy.
@@ -233,13 +238,12 @@ func (l *WasmLoop) planArrays(accesses []arraySite, cond value, out *[maxLoopLoc
 	for _, site := range accesses {
 		l.code[site.index].bits += uint64(site.region) * uint64(r.span)
 	}
-	l.stream = r
-	return true
+	return r
 }
 
-// 只在入口计算一次总字节数。步长和边界在循环内不变，不接受回绕或非整步终点。
-// Compute the exact byte count once. Reject wrapping and inexact trips to the invariant bound.
-func (r *arrayStream) remaining(frame []uint64) int64 {
+// 步长和边界在循环内不变。不接受回绕或无法整步到达的终点。
+// Count trips to an invariant bound, rejecting wraparound and fractional trips.
+func (r *loopCount) trips(frame []uint64) int64 {
 	value := func(n int) int64 {
 		if r.signed {
 			return int64(int32(frame[n]))
@@ -255,7 +259,11 @@ func (r *arrayStream) remaining(frame []uint64) int64 {
 	if diff%step != 0 || diff/step <= 0 {
 		return 0
 	}
-	return diff / step * int64(r.stride)
+	return diff / step
+}
+
+func (r *arrayStream) remaining(frame []uint64) int64 {
+	return r.trips(frame) * int64(r.stride)
 }
 
 // 不同区的读写重叠时不能分开复制。跨块依赖由按序写回保证。
@@ -368,7 +376,7 @@ func (l *WasmLoop) runArrays(ctx context.Context, read func(uint32, uint32) ([]b
 
 func (l *WasmLoop) runBlocks(ctx context.Context, remaining int64, views *arrayViews, read func(uint32, uint32) ([]byte, bool)) (bool, error) {
 	r := l.stream
-	tail := l.frame[l.slots+1:]
+	tail := l.frame[l.slots+1 : l.slots+1+maxArrayBytes/8]
 	scratch := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(tail))), len(tail)*8)
 	var off uint32
 	for remaining > 0 {

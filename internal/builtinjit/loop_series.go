@@ -5,10 +5,10 @@ import (
 	"math"
 )
 
-// 沿循环前的赋值找一个可能的计数器初值。它只是提示，执行时仍须比较真实槽值。
-// A nearby literal is only a hint. A runtime guard checks the actual induction variable.
-func counterHint(code []instruction, v value) (int64, bool) {
-	sign := int64(1)
+// 循环前的常量仅用于预测。执行时对计数器和浮点累加器分别检查完整的槽值。
+// Nearby literals are hints only. Guard the full counter and floating accumulator at run time.
+func literalHint(code []instruction, v value) (uint64, bool) {
+	floating, negative := v.kind == real, false
 	for j := len(code) - 1; j >= max(0, len(code)-16); j-- {
 		i := code[j]
 		if i.dst != v {
@@ -16,16 +16,26 @@ func counterHint(code []instruction, v value) (int64, bool) {
 		}
 		switch i.op {
 		case "literal":
+			if floating {
+				x := literalDouble(i)
+				if negative {
+					x = -x
+				}
+				return math.Float64bits(x), true
+			}
 			x := int64(i.bits)
-			return sign * x, x >= math.MinInt32 && x <= math.MaxInt32
+			if negative {
+				x = -x
+			}
+			return uint64(x), int64(int32(x)) == x
 		case "neg":
-			sign = -sign
+			negative = !negative
 		case "move":
 		default:
 			return 0, false
 		}
 		v = i.x
-		if v.kind != integer && v.kind != wide {
+		if v.kind != integer && v.kind != wide && !(floating && v.kind == real) {
 			return 0, false
 		}
 	}
@@ -83,11 +93,12 @@ type series struct {
 	counter, acc   value
 	initial, final int64
 	delta          [2]int64
+	entry, result  uint64 // 浮点槽按位比较和写入。Guard and store floating slots bitwise.
 }
 
-// 只合并单步计数器与一个整数累加器。按符号分开后，每一段对累加器的
+// 只合并单步计数器与一个累加器。按符号分开后，每一段对累加器的
 // 修改都是单调的。逐段检查溢出，不能让相反方向的更新掩盖中途的异常。
-// Accept a unit induction variable and one integer accumulator. Split at zero
+// Accept a unit induction variable and one accumulator. Split at zero
 // so every segment is monotone and later cancellation cannot hide an overflow.
 func (t *numericLoop) series(code []instruction) (series, bool) {
 	var s series
@@ -112,7 +123,7 @@ func (t *numericLoop) series(code []instruction) (series, bool) {
 		if next.slot == j {
 			continue
 		}
-		if in.kind != integer && in.kind != wide {
+		if in.kind != integer && in.kind != wide && in.kind != real {
 			return s, false
 		}
 		if next.slot == t.safeStep && s.counter.kind == invalid {
@@ -138,7 +149,18 @@ func (t *numericLoop) series(code []instruction) (series, bool) {
 		}
 		return v
 	}
-	y := base(update.y)
+	// 仅剥离加项最外层的浮点转换。整数乘法仍按原位宽检查溢出。
+	// Strip only the outer conversion. Check integer products at their original width.
+	y, unit := update.y, 1.0
+	if acc.kind == real {
+		if i := def(y); i.op == "neg" {
+			y, unit = i.x, -unit
+		}
+		if i := def(y); i.op == "move" && (i.x.kind == integer || i.x.kind == wide) {
+			y = i.x
+		}
+	}
+	y = base(y)
 	term := def(y)
 	switch term.op {
 	case "":
@@ -146,6 +168,10 @@ func (t *numericLoop) series(code []instruction) (series, bool) {
 			return s, false
 		}
 	case "scriptConst":
+		if acc.kind == real {
+			unit *= literalDouble(term)
+			term.bits = 1 // 分段只统计次数。Count steps in each segment.
+		}
 	case "*":
 		if base(term.x) != index || base(term.y) != index {
 			return s, false
@@ -161,16 +187,17 @@ func (t *numericLoop) series(code []instruction) (series, bool) {
 		if i.when != 0 {
 			return s, false
 		}
-		if i.op == "scriptConst" || i.op == "move" && i.x.kind == integer && i.dst.kind == wide {
+		if i.op == "scriptConst" || i.op == "move" && i.x.kind == integer && i.dst.kind == wide ||
+			acc.kind == real && i.dst.kind == real && (i.op == "neg" || i.op == "move") {
 			continue
 		}
 		if i.dst != test.dst && i.dst != test.x && i.dst != term.dst && i.dst != update.dst {
 			return s, false
 		}
 	}
-	start, ok := counterHint(code, s.counter)
-	limit := int64(bound.bits)
-	if !ok || int64(int32(start)) != start || int64(int32(limit)) != limit {
+	hint, ok := literalHint(code, s.counter)
+	start, limit := int64(hint), int64(bound.bits)
+	if !ok || int64(int32(limit)) != limit {
 		return s, false
 	}
 	down := test.op == ">" || test.op == ">="
@@ -218,7 +245,19 @@ func (t *numericLoop) series(code []instruction) (series, bool) {
 	if down {
 		s.delta[0], s.delta[1] = s.delta[1], s.delta[0]
 	}
-	return s, true
+	if acc.kind == real {
+		// 没有常量提示时试探常见的 +0，仍逐位校验实际的入口值。
+		// With no hint, speculate +0 and still guard the actual entry bit for bit.
+		s.entry, _ = literalHint(code, s.acc)
+		s.result, ok = exactSeries(s.entry, unit, s.delta)
+		if !ok && term.op == "scriptConst" {
+			if update.op == "-" {
+				unit = -unit
+			}
+			s.result, ok = repeatDouble(s.entry, unit, high-low+1)
+		}
+	}
+	return s, ok
 }
 
 // 所有检查通过后才提交两个局部槽。失败时原循环从原值开始，保留准确的错误位置。
@@ -226,10 +265,31 @@ func (t *numericLoop) series(code []instruction) (series, bool) {
 // checked loop starts from the untouched values and reports the exact source location.
 func (s series) emit(a *image) int {
 	var slow []int
-	guard := func(cc byte) { a.emit(0x0f, cc); slow = append(slow, len(a.code)); a.imm(0) }
+	guard := func(cc byte) { slow = append(slow, a.skipNear(0x0f, cc)) }
 	a.regOp(wide, 7, slotAt(s.counter.slot), 0x81)
 	a.imm(int(s.initial))
 	guard(0x85)
+	if s.acc.kind == real {
+		a.emit(0x48, 0xb8) // movabs rax,entry
+		a.code = binary.LittleEndian.AppendUint64(a.code, s.entry)
+		a.regOp(wide, 0, slotAt(s.acc.slot), 0x39)
+		guard(0x85)
+		a.emit(0x48, 0xb8)
+		a.code = binary.LittleEndian.AppendUint64(a.code, s.result)
+	} else {
+		s.addSegments(a, guard)
+	}
+	a.regStore(wide, 0, slotAt(s.acc.slot))
+	a.regOp(wide, 0, slotAt(s.counter.slot), 0xc7)
+	a.imm(int(s.final))
+	end := a.skipNear(0xe9)
+	for _, j := range slow {
+		a.bindNear(j)
+	}
+	return end
+}
+
+func (s series) addSegments(a *image, guard func(byte)) {
 	k := s.acc.kind
 	a.regMove(k, 0, slotAt(s.acc.slot))
 	for _, d := range s.delta {
@@ -249,18 +309,4 @@ func (s series) emit(a *image) int {
 	if k == integer {
 		a.regOp(wide, 0, 0, 0x63)
 	}
-	a.regStore(k, 0, slotAt(s.acc.slot))
-	a.regOp(wide, 0, slotAt(s.counter.slot), 0xc7)
-	a.imm(int(s.final))
-	a.emit(0xe9)
-	end := len(a.code)
-	a.imm(0)
-	for _, j := range slow {
-		a.bindNear(j)
-	}
-	return end
-}
-
-func (a *image) bindNear(j int) {
-	binary.LittleEndian.PutUint32(a.code[j:], uint32(len(a.code)-j-4))
 }
