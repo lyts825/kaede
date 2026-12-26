@@ -36,6 +36,13 @@ kaede run --project examples/kcc --release --kcc --frozen -v
 
 在 `build`、`run` 和 `test` 中，`--kcc` 按源文件启用内置编译器。省略该选项时，工程沿用原来的构建方式。要单独生成目标文件，请用 `kaede compile`。可用参数、回退条件和链接要求见 [KCC 设计与使用说明](internal/kcc/README.md)。
 
+配置好 WASI SDK 35 后，同一工程也可以交给混合引擎运行。KCC 直接生成 Wasm 目标文件。SDK 负责编译标准库入口和链接。`kaede-vm` 可单独报告热点循环的编译次数和回退次数。
+
+```sh
+kaede run --project examples/kcc --release --kcc --frozen --target wasm32-wasip1 --engine hybrid -v
+kaede-vm --engine hybrid --jit-stats examples/kcc/.kaede/dist/wasm32-wasip1/release/kcc-example/kcc-example.wasm
+```
+
 ## 内置 C++ 即时编译
 
 在 Windows x64 或 Linux x86-64 上，`--jit=builtin` 可直接运行数值型 C++ 脚本。Kaede 解析源码并生成中间指令，再把指令编译成 x86-64 机器码，在当前进程中执行。内置后端不查找 Clang，也不创建依赖锁或磁盘代码缓存。请只运行可信代码。
@@ -189,6 +196,14 @@ kaede-vm --wasm-cache guide.wasm
 每次运行仍会检查模块、导入和权限。引擎选择只在启动前发生，每次调用只执行一次应用。多线程模块始终使用编译器。
 
 缓存位于 Windows 的 `%LOCALAPPDATA%\kaede-wasm-v1` 或 Linux 的 `$XDG_CACHE_HOME/kaede-wasm-v1`。Linux 未设置 `XDG_CACHE_HOME` 时使用 `~/.cache/kaede-wasm-v1`。这个目录与工程的 `--cache-dir` 分开。**请保持缓存私有，禁止向应用挂载缓存目录、其父目录或子目录。** 清理前先退出使用缓存的进程，移除 `kaede-wasm-v1` 后可重新生成缓存。
+
+## 3.0.0-dev.26.kcc.2 内置编译器、JIT 和 VM 联合优化
+
+2026-12-27，提交 `6170016` 增加共享的常量除法生成器和 Wasm 位运算支持。`9312143` 合入 `dev.26`。`d6e513d` 优化 KCC 的寄存器分配与循环布局，增加单线程 Wasm 目标文件生成。工程继续按需使用 `--kcc`，默认引擎和锁文件格式保持不变。
+
+Windows x64 和 WSL Ubuntu x86-64 共完成 4,341,760 次原生整数结果对照，Wasm 与 Clang 完成 46,080 次对照，结果均一致。三种 VM 引擎运行示例的输出相同。详见 [KCC 的测量条件与结果](internal/kcc/README.md#性能和验证范围)。
+
+本地开发包内置两端各自的原生工具链和 86 个当前库配方。WASI SDK 需单独提供。多线程 WASI 工程继续使用 SDK。历史配方未随包分发。
 
 ## 3.0.0-dev.26 热函数、批量调用与数组向量化
 
