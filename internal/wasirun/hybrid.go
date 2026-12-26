@@ -13,8 +13,10 @@ import (
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 )
 
-// HybridStats 只记录本次运行的优化次数。一次调用可在多个原生时间片中执行。
-// HybridStats covers one invocation. A single native call can span many polling intervals.
+// HybridStats 以原数值循环为单位统计编译。批量执行按逻辑调用计数，
+// 不把寄存器解释或内部的取消检查计作 JIT 调用。
+// Count compiled source sites and logical calls, including calls in a batch.
+// Register interpretation and internal cancellation polls do not count as JIT calls.
 type HybridStats struct {
 	Candidates int `json:"candidates"`
 	Compiled   int `json:"compiled"`
@@ -25,9 +27,9 @@ type HybridStats struct {
 // 并行时两份校验各用一个解释器。此处不安装宿主函数，不实例化应用，也不分配可执行页。
 // Parallel validation uses independent interpreters. No host functions, guest instances or executable pages.
 type hybridPlan struct {
-	own   wazero.Runtime
-	mod   wazero.CompiledModule
-	loops []*builtinjit.WasmLoop
+	own wazero.Runtime
+	mod wazero.CompiledModule
+	*hybridCode
 }
 
 func (opt Options) parallelHybrid() bool {
@@ -35,11 +37,11 @@ func (opt Options) parallelHybrid() bool {
 }
 
 func (h *hybridPlan) compile(ctx context.Context, data []byte, rt wazero.Runtime) {
-	modified, loops := instrumentLoops(data)
-	if len(loops) == 0 || ctx.Err() != nil {
+	modified, code := instrumentLoops(data)
+	if code == nil || ctx.Err() != nil {
 		return
 	}
-	h.loops = loops
+	h.hybridCode = code
 	if rt == nil {
 		cfg := wazero.NewRuntimeConfigInterpreter().WithMemoryLimitPages(maxMemoryPages).WithCloseOnContextDone(true)
 		rt = wazero.NewRuntimeWithConfig(ctx, cfg)
@@ -59,6 +61,19 @@ func (h *hybridPlan) close() error {
 	return nil
 }
 
+// 内层循环或调用它的外层循环达到阈值后，才编译该函数。同一热点只计一次。
+// Either the inner latch or its caller must be hot. Count the shared site once.
+func (f *functionSite) prepare(stats *HybridStats) bool {
+	if !f.tried {
+		f.tried = true
+		if f.kernel.Compile() == nil {
+			f.ready = true
+			stats.Compiled++
+		}
+	}
+	return f.ready
+}
+
 // runHybrid 用解释器运行模块，只将经校验的数值计算和连续数组循环交给 JIT。
 // 机器码只接收数值和经虚拟机校验的数组副本。实例化后绝不重跑入口。
 // runHybrid promotes only validated numeric and contiguous array loops.
@@ -75,8 +90,7 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 		variant = &hybridPlan{}
 		variant.compile(ctx, data, p.rt)
 	}
-	loops := variant.loops
-	stats.Candidates = len(loops)
+	stats.Candidates = 0
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -84,9 +98,11 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 		_, e := p.rt.InstantiateModule(ctx, p.mod, config)
 		return e
 	}
-	if len(loops) == 0 {
+	if variant.hybridCode == nil {
 		return original()
 	}
+	loops := variant.loops
+	stats.Candidates = len(loops)
 	if variant.mod == nil {
 		stats.Fallbacks++
 		return original()
@@ -103,6 +119,23 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 		}
 	}
 	defer func() {
+		for _, c := range variant.batches {
+			for _, b := range c.paths {
+				if b != nil {
+					if e := b.Close(); e != nil && err == nil {
+						err = e
+					}
+				}
+			}
+		}
+		for _, f := range variant.functions {
+			if f.reg != nil {
+				continue
+			}
+			if e := f.kernel.Close(); e != nil && err == nil {
+				err = e
+			}
+		}
 		for _, loop := range loops {
 			if e := loop.Close(); e != nil && err == nil {
 				err = e
@@ -114,52 +147,144 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 	for i, loop := range loops {
 		ready, disabled := false, false
 		abi := loop.ABI()
-		var values []uint64
+		f := variant.entries[i]
+		var enabled uint64
+		results := abi.Results
+		if f != nil {
+			results = append(results[:len(results):len(results)], 0x7f)
+		}
 		fn := api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
 			if !ready && !disabled {
-				values = make([]uint64, len(loop.Types()))
 				if e := loop.Compile(); e != nil {
 					disabled = true
 					stats.Fallbacks++
 				} else {
 					ready = true
-					stats.Compiled++
-				}
-			}
-			for p, j := range abi.Inputs {
-				values[j] = stack[p]
-			}
-			retry := disabled
-			if !disabled {
-				var read func(uint32, uint32) ([]byte, bool)
-				if loop.ReadsArray() {
-					if memory := mod.Memory(); memory != nil {
-						read = memory.Read
+					if f != nil && f.prepare(stats) {
+						enabled = 1
+					} else {
+						stats.Compiled++
 					}
 				}
-				stats.Calls++
-				done, e := loop.Run(ctx, values, read)
-				if !done && e == nil {
-					stats.Fallbacks++
-					retry = true
+			}
+			var read func(uint32, uint32) ([]byte, bool)
+			if ready && loop.ReadsArray() {
+				if memory := mod.Memory(); memory != nil {
+					read = memory.Read
 				}
+			}
+			if ready {
+				stats.Calls++
+			}
+			done, e := loop.Invoke(ctx, stack, read)
+			if e != nil {
+				fault = e
+				_ = mod.CloseWithExitCode(ctx, 1)
+				return
+			}
+			if ready && !done {
+				stats.Fallbacks++
+			}
+			if f != nil {
+				stack[len(abi.Results)] = enabled
+			}
+		})
+		host.NewFunctionBuilder().WithGoModuleFunction(fn, abi.Params, results).Export(strconv.Itoa(i))
+	}
+	// 只有函数的首个循环已达阈值，后续调用才会进入这里。整体编译复用该热点的统计。
+	// The first loop must already be hot. Its fused entry counts as a call to the same site.
+	for _, f := range variant.functions {
+		// 连续失败时暂时走原函数。参数分布变化后，下一次成功会恢复正常频率。
+		// Back off on repeated misses. A later success restores the normal trial rate.
+		var misses, skip uint8
+		fn := api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
+			if f.reg != nil {
+				status := len(f.sig.results) - 1
+				if skip != 0 {
+					skip--
+					stack[status] = 0
+					return
+				}
+				if m := mod.Memory(); m != nil {
+					if data, ok := m.Read(0, m.Size()); ok {
+						if v, yes := f.reg.run(stack, data); yes {
+							misses = 0
+							stack[status] = 1
+							if status > f.reg.params {
+								stack[status-1] = uint64(v)
+							}
+							return
+						}
+					}
+				}
+				if misses < 8 {
+					misses++
+				} else {
+					skip = 63
+				}
+				stack[status] = 0
+				return
+			}
+			stats.Calls++
+			var read func(uint32, uint32) ([]byte, bool)
+			if f.kernel.UsesMemory() {
+				if memory := mod.Memory(); memory != nil {
+					read = memory.Read
+				}
+			}
+			v, done, e := f.kernel.Run(ctx, stack, read)
+			if e != nil {
+				fault = e
+				_ = mod.CloseWithExitCode(ctx, 1)
+				return
+			}
+			if f.kernel.UsesMemory() {
+				status := len(f.sig.results) - 1
+				if status > len(f.sig.params) {
+					stack[status-1] = v
+				}
+				stack[status] = 1
+				if !done {
+					stats.Fallbacks++
+					stack[status] = 0
+				}
+			} else {
+				stack[0] = v
+			}
+		})
+		host.NewFunctionBuilder().WithGoModuleFunction(fn, f.sig.params, f.sig.results).Export(strconv.Itoa(f.index))
+	}
+	for _, c := range variant.batches {
+		fn := api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
+			path := 0
+			if c.key >= 0 {
+				path = int(min(uint32(stack[c.key]), uint32(c.last)))
+			}
+			retry := uint64(1)
+			if b := c.paths[path]; b != nil && c.targets[path].prepare(stats) {
+				var read func(uint32, uint32) ([]byte, bool)
+				if m := mod.Memory(); m != nil {
+					read = m.Read
+				}
+				calls, done, e := b.Run(ctx, stack, read)
+				stats.Calls += calls
 				if e != nil {
 					fault = e
 					_ = mod.CloseWithExitCode(ctx, 1)
 					return
 				}
+				if done {
+					retry = 0
+				}
 			}
-			// 返回栈由一个状态位和原顺序的局部值组成。回退时将下一轮所需的值交还解释器。
-			// Return a status bit followed by locals. Resume from the last completed iteration on fallback.
-			for p, j := range abi.Outputs {
-				stack[p+1] = values[j]
+			// 未选中的分支从未尝试 JIT。Count only attempted native batches.
+			if retry != 0 && c.paths[path] != nil {
+				stats.Fallbacks++
 			}
-			stack[0] = 0
-			if retry {
-				stack[0] = 1
-			}
+			copy(stack[1:], stack[:len(c.params)])
+			stack[0] = retry
 		})
-		host.NewFunctionBuilder().WithGoModuleFunction(fn, abi.Params, abi.Results).Export(strconv.Itoa(i))
+		host.NewFunctionBuilder().WithGoModuleFunction(fn, c.params, append(section{0x7f}, c.params...)).Export(strconv.Itoa(c.index))
 	}
 	if _, e := host.Instantiate(ctx); e != nil {
 		if ctx.Err() != nil {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"io"
 	"slices"
 )
 
@@ -19,6 +18,10 @@ type WasmLoop struct {
 	code    []instruction
 	stream  *arrayStream
 	slots   int
+	wasmExecutable
+}
+
+type wasmExecutable struct {
 	frame   []uint64
 	native  *image
 	entry   uintptr
@@ -143,12 +146,35 @@ func signedConstant(data []byte, k kind) (uint64, int) {
 // PlanWasmLoop lowers the span between loop and its final br_if 0.
 // Rename local values so earlier stack entries survive local.tee. No executable allocation yet.
 func PlanWasmLoop(body, locals []byte) *WasmLoop {
+	return parseLoop(body, locals, nil)
+}
+
+func memoryArg(data []byte, spec memorySpec) (scalarAccess, int) {
+	align, n := binary.Uvarint(data)
+	if n <= 0 || n > 5 || align > 3 || 1<<align > spec.width {
+		return scalarAccess{}, 0
+	}
+	offset, m := binary.Uvarint(data[n:])
+	if m <= 0 || m > 5 || offset > 0xffffffff {
+		return scalarAccess{}, 0
+	}
+	return scalarAccess{offset: offset, width: spec.width, signed: spec.op == "load8s" || spec.op == "load16s" || spec.op == "load32s"}, n + m
+}
+
+func parseLoop(body, locals []byte, batch *WasmBatch) *WasmLoop {
 	if len(body) == 0 || len(body) > 1024 {
 		return nil
 	}
-	l := &WasmLoop{slots: maxLoopLocals, code: make([]instruction, 0, min(64, len(body)/3+6))}
-	var incoming [maxLoopLocals]bool
-	var current [maxLoopLocals]value
+	// 批处理只用槽生成器，外层局部数不受内层寄存器分配器的 8 槽限制。
+	// Batch callers use the slot emitter. Only register-allocated inner loops need the eight-slot limit.
+	const maxBatchLocals = 16
+	base := maxLoopLocals
+	if batch != nil {
+		base = maxBatchLocals
+	}
+	l := &WasmLoop{slots: base, code: make([]instruction, 0, min(64, len(body)/3+6))}
+	var incoming [maxBatchLocals]bool
+	var current [maxBatchLocals]value
 	var values [64]value
 	stack := values[:0]
 	var accesses []arraySite
@@ -163,6 +189,46 @@ func PlanWasmLoop(body, locals []byte) *WasmLoop {
 		body = body[1:]
 		var v value
 		switch op {
+		case 1: // 合流点不能留有栈值。Flattened block boundary.
+			if batch == nil || len(stack) != 0 {
+				return nil
+			}
+			continue
+		case 0xb8: // f64.convert_i32_u
+			if len(stack) == 0 || stack[len(stack)-1].kind != integer {
+				return nil
+			}
+			u := emit(instruction{op: "extend_u", dst: value{kind: wide}, x: stack[len(stack)-1], wrap: true})
+			v = emit(instruction{op: "move", dst: value{kind: real}, x: u, wrap: true})
+			stack = stack[:len(stack)-1]
+		case 0xfc:
+			if batch == nil || len(body) == 0 || body[0] != 7 || len(stack) == 0 || stack[len(stack)-1].kind != real {
+				return nil
+			}
+			body = body[1:]
+			v = emit(instruction{op: "truncSatU64", x: stack[len(stack)-1], dst: value{kind: wide}})
+			stack = stack[:len(stack)-1]
+		case 0x10:
+			idx, n := binary.Uvarint(body)
+			if batch == nil || n <= 0 || idx != uint64(batch.index) || batch.called || len(stack) < len(batch.types) {
+				return nil
+			}
+			body = body[n:]
+			start := len(stack) - len(batch.types)
+			for j, typ := range batch.types {
+				arg := stack[start+j]
+				if arg.kind != scalarKind(typ) {
+					return nil
+				}
+				batch.args[j] = arg
+			}
+			stack = stack[:start]
+			batch.called = true
+			if batch.fn.result == invalid {
+				continue
+			}
+			v = emit(instruction{op: "invoke", dst: value{kind: batch.fn.result}})
+			batch.output = v.slot
 		case 0x20, 0x21, 0x22: // local.get, local.set, local.tee
 			idx, n := binary.Uvarint(body)
 			if n <= 0 || n > 5 || idx >= uint64(len(locals)) {
@@ -173,7 +239,7 @@ func PlanWasmLoop(body, locals []byte) *WasmLoop {
 			if j < 0 {
 				j = len(l.indices)
 				k := scalarKind(locals[idx])
-				if j == maxLoopLocals || k == invalid {
+				if j == base || k == invalid {
 					return nil
 				}
 				l.indices = append(l.indices, uint32(idx))
@@ -201,7 +267,11 @@ func PlanWasmLoop(body, locals []byte) *WasmLoop {
 			if len(stack) < 2 || stack[len(stack)-1].kind != k || stack[len(stack)-2].kind != k {
 				return nil
 			}
-			x, divisor := stack[len(stack)-2], l.def(stack[len(stack)-1])
+			den := stack[len(stack)-1]
+			if den.slot < base {
+				return nil
+			}
+			x, divisor := stack[len(stack)-2], l.code[den.slot-base]
 			stack = stack[:len(stack)-2]
 			name := constantDivision(k, divisor.bits, op == 0x6e || op == 0x70, op >= 0x6f)
 			if divisor.op != "literal" || name == "" {
@@ -233,24 +303,29 @@ func PlanWasmLoop(body, locals []byte) *WasmLoop {
 			if len(stack) == 0 || stack[len(stack)-1].kind != integer || len(accesses) >= maxAccesses {
 				return nil
 			}
-			align, n := binary.Uvarint(body)
-			if n <= 0 || n > 5 || align > 3 || 1<<align > spec.width {
+			access, n := memoryArg(body, spec)
+			if n == 0 {
 				return nil
 			}
 			body = body[n:]
-			offset, n := binary.Uvarint(body)
-			if n <= 0 || n > 5 || offset > 0xffffffff {
-				return nil
-			}
-			body = body[n:]
+			offset := access.offset
 			addr := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
-			accesses = append(accesses, arraySite{index: len(l.code), width: spec.width})
-			if data.kind != invalid {
-				emit(instruction{op: spec.op, x: addr, y: data, bits: offset})
-				continue
+			if batch != nil {
+				if !batch.called || batch.output != 0 || data.kind != invalid {
+					return nil
+				}
+				v = emit(instruction{op: "invoke", dst: value{kind: spec.kind}})
+				access.addr = addr.slot
+				batch.output, batch.load = v.slot, access
+			} else {
+				accesses = append(accesses, arraySite{index: len(l.code), width: spec.width})
+				if data.kind != invalid {
+					emit(instruction{op: spec.op, x: addr, y: data, bits: offset})
+					continue
+				}
+				v = emit(instruction{op: spec.op, x: addr, bits: offset, dst: value{kind: spec.kind}})
 			}
-			v = emit(instruction{op: spec.op, x: addr, bits: offset, dst: value{kind: spec.kind}})
 		case 0x41, 0x42, 0x44:
 			k := integer
 			if op == 0x42 {
@@ -304,13 +379,21 @@ func PlanWasmLoop(body, locals []byte) *WasmLoop {
 	if len(l.indices) == 0 || len(stack) != 1 || stack[0].kind != integer {
 		return nil
 	}
-	if len(accesses) != 0 && !l.planArrays(accesses, stack[0], &current) {
+	if batch != nil {
+		if !batch.called {
+			return nil
+		}
+		if batch.output == 0 {
+			batch.output = emit(instruction{op: "invoke", dst: value{kind: integer}}).slot
+		}
+	}
+	if len(accesses) != 0 && !l.planArrays(accesses, stack[0], (*[maxLoopLocals]value)(current[:])) {
 		return nil
 	}
 	// 回边是并行赋值。先保存引用入口槽的旧值，再一次性写回每个被修改的局部变量。
 	// Snapshot aliases before parallel assignment of new locals at the loop latch.
 	snapshot := func(v value) value {
-		if v.slot >= maxLoopLocals {
+		if v.slot >= base {
 			return v
 		}
 		return emit(instruction{op: "move", dst: value{kind: v.kind}, x: v})
@@ -318,8 +401,8 @@ func PlanWasmLoop(body, locals []byte) *WasmLoop {
 	cond := snapshot(stack[0])
 	abi := &l.abi
 	var sig struct {
-		params, inputs, outputs [maxLoopLocals]byte
-		results                 [maxLoopLocals + 1]byte
+		params, inputs, outputs [maxBatchLocals]byte
+		results                 [maxBatchLocals + 1]byte
 	}
 	abi.Params, abi.Results = sig.params[:0], sig.results[:1]
 	abi.Results[0] = 0x7f
@@ -364,6 +447,10 @@ func (l *WasmLoop) Compile() error {
 		}
 		l.native = generate(l.code, l.frame)
 	}
+	return l.publish()
+}
+
+func (l *wasmExecutable) publish() error {
 	addr, release, err := mapCode(l.native.code)
 	if err != nil {
 		return err
@@ -372,39 +459,107 @@ func (l *WasmLoop) Compile() error {
 	return nil
 }
 
-// Run 只回写已完成的迭代。返回 false 且无错误时，解释器从下一轮继续。
-// Commit completed iterations only. A false result with no error resumes the guest at its next iteration.
+func (l *WasmLoop) input(j int, v uint64) {
+	if l.types[j] == 0x7f {
+		v = uint64(int64(int32(v)))
+	}
+	l.frame[j] = v
+}
+
+func (l *WasmLoop) output(j int) uint64 {
+	v := l.frame[j]
+	if l.types[j] == 0x7f {
+		v = uint64(uint32(v))
+	}
+	return v
+}
+
+func (l *WasmLoop) run(ctx context.Context, read func(uint32, uint32) ([]byte, bool), stable bool) (bool, error) {
+	if l.stream != nil {
+		return l.runArrays(ctx, read, stable)
+	}
+	return l.execute(ctx, nil, nil)
+}
+
+// Run 只回写已完成的迭代。回调按块读取，不假设不同调用的内存视图可以共存。
+// Commit completed iterations only. The generic reader need not provide stable views across blocks.
 func (l *WasmLoop) Run(ctx context.Context, values []uint64, read func(uint32, uint32) ([]byte, bool)) (bool, error) {
 	if l.entry == 0 || len(values) != len(l.indices) {
 		return false, errors.New("invalid Wasm loop invocation")
 	}
 	for j, v := range values {
-		if l.types[j] == 0x7f {
-			v = uint64(int64(int32(v)))
+		l.input(j, v)
+	}
+	done, err := l.run(ctx, read, false)
+	if err == nil {
+		for j := range values {
+			values[j] = l.output(j)
 		}
-		l.frame[j] = v
 	}
-	complete := true
-	var err error
-	if l.stream != nil {
-		complete, err = l.runArrays(ctx, read)
-	} else {
-		err = l.native.execute(ctx, l.entry, l.frame, io.Discard)
-	}
-	if err != nil {
-		return false, err
-	}
-	for j := range values {
-		v := l.frame[j]
-		if l.types[j] == 0x7f {
-			v = uint64(uint32(v))
-		}
-		values[j] = v
-	}
-	return complete, nil
+	return done, err
 }
 
-func (l *WasmLoop) Close() error {
+// Invoke 在 VM 暂停执行时直接读写调用栈。read 是该单线程实例的稳定内存视图。
+// 编译失败时仍将输入值交还解释器，不执行任何迭代。
+// Transfer live slots directly to and from the VM stack. The suspended single-threaded
+// guest provides stable views. A failed compilation hands control back without running a trip.
+func (l *WasmLoop) Invoke(ctx context.Context, stack []uint64, read func(uint32, uint32) ([]byte, bool)) (bool, error) {
+	abi := &l.abi
+	if len(stack) < max(len(abi.Params), len(abi.Results)) || len(l.frame) < len(l.types) {
+		return false, errors.New("invalid Wasm loop stack")
+	}
+	for p, j := range abi.Inputs {
+		l.input(int(j), stack[p])
+	}
+	done := false
+	if l.entry != 0 {
+		var err error
+		if done, err = l.run(ctx, read, true); err != nil {
+			return false, err
+		}
+	}
+	for p, j := range abi.Outputs {
+		stack[p+1] = l.output(int(j))
+	}
+	stack[0] = 0
+	if !done {
+		stack[0] = 1
+	}
+	return done, nil
+}
+
+// 只接受编译器生成的轮询和数组事件。恢复地址必须来自本次编译的入口表。
+// Only the compiler's poll and array events can select a resume point.
+func (l *wasmExecutable) execute(ctx context.Context, read func(uint32, uint32) ([]byte, bool), pending *writeQueue) (bool, error) {
+	entry := l.entry
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		id := enterCode(entry, &l.frame[0])
+		if id == 0 {
+			return true, nil
+		}
+		if id > uint32(len(l.native.events)) {
+			return false, errors.New("invalid Wasm loop event")
+		}
+		e := &l.native.events[id-1]
+		if e.array != nil {
+			if done, err := e.array.transfer(ctx, l.frame, read, pending); !done || err != nil {
+				return false, err
+			}
+		} else if e.tail != nil {
+			if !pending.transfer(e.tail, l.frame, read) {
+				return false, nil
+			}
+		} else if e.op != "poll" {
+			return false, errors.New("invalid Wasm event type")
+		}
+		entry = l.entry + uintptr(e.resume)
+	}
+}
+
+func (l *wasmExecutable) Close() error {
 	if l.release == nil {
 		return nil
 	}

@@ -17,6 +17,59 @@ func (i instruction) scriptNumeric() bool {
 	return false
 }
 
+// 合并简单条件更新。分支内可提前执行的只有字面量和临时类型转换。
+// 加减乘和对应的溢出检查都由原来的条件控制。
+// Only literals and temporary conversions may be speculated. Keep each update
+// and its overflow trap under the original branch condition.
+func conditionalUpdate(path []instruction, arm []instruction, cond value, when int8) ([]instruction, bool) {
+	if len(arm) < 2 || len(arm) > 8 {
+		return nil, false
+	}
+	update, store := arm[len(arm)-2], arm[len(arm)-1]
+	if store.op != "move" || store.x != update.dst || store.dst != update.x || store.dst.kind != update.dst.kind || store.dst.slot >= cond.slot {
+		return nil, false
+	}
+	switch update.op {
+	case "+", "-", "*", "^", "&", "|":
+	default:
+		return nil, false
+	}
+	if store.dst.kind != integer && store.dst.kind != wide && store.dst.kind != real {
+		return nil, false
+	}
+	for _, i := range arm[:len(arm)-2] {
+		if i.dst.slot <= cond.slot || i.op != "literal" && i.op != "move" || !i.scriptNumeric() {
+			return nil, false
+		}
+		path = append(path, i)
+	}
+	update.target, update.when = cond.slot, when
+	return append(path, update, store), true
+}
+
+// 只接受两个分支在同一条指令前合流的 if，内部不能再跳转。
+// Require a simple if with a single join and no further branches in either arm.
+func scriptIf(path, code []instruction, pc, end int) ([]instruction, int, bool) {
+	cmp, branch := code[pc], code[pc+1]
+	if cmp.dst.kind != boolean || integerCC[cmp.op] == 0 || branch.op != "zero" || branch.loopGuard || branch.x != cmp.dst || branch.target <= pc+2 || branch.target >= end {
+		return nil, 0, false
+	}
+	thenEnd, join := branch.target, branch.target
+	if jump := code[thenEnd-1]; jump.op == "jump" {
+		if jump.target <= thenEnd || jump.target >= end {
+			return nil, 0, false
+		}
+		thenEnd--
+		join = jump.target
+	}
+	path = append(path, cmp)
+	path, ok := conditionalUpdate(path, code[pc+2:thenEnd], cmp.dst, 1)
+	if ok && join != branch.target {
+		path, ok = conditionalUpdate(path, code[branch.target:join], cmp.dst, -1)
+	}
+	return path, join, ok
+}
+
 // parseLoop 把 for 的增量放在条件和循环体之间。沿实际跳转顺序收集一条无分支的
 // 循环路径，保留原有入口判断，因此零次迭代不会执行循环体。
 // Follow parseLoop's jumps (including the for update) to form one linear body.
@@ -37,7 +90,7 @@ func (a *image) scriptLoop(code []instruction, targets []int, test int, frame []
 	for i := test + 1; i < end; i++ {
 		incoming += targets[i]
 		v := code[i]
-		if v.op == "jump" && v.target > test && v.target < end {
+		if (v.op == "jump" || v.op == "zero") && v.target > test && v.target < end {
 			incoming--
 		}
 	}
@@ -53,6 +106,14 @@ func (a *image) scriptLoop(code []instruction, targets []int, test int, frame []
 		ins := code[pc]
 		if ins.op == "jump" {
 			pc = ins.target
+			continue
+		}
+		if pc+1 < end && ins.dst.kind == boolean {
+			var ok bool
+			path, pc, ok = scriptIf(path, code, pc, end)
+			if !ok {
+				return false
+			}
 			continue
 		}
 		if !ins.scriptNumeric() {
@@ -82,7 +143,14 @@ func (a *image) scriptLoop(code []instruction, targets []int, test int, frame []
 	}
 	t.proveUnitStep(cmp, code[pc:test-1])
 	start, events := len(a.code), len(a.events)
+	var skip int
+	if s, ok := t.series(code[:pc]); ok {
+		skip = s.emit(a)
+	}
 	if t.emit(a, frame) {
+		if skip != 0 {
+			a.bindNear(skip)
+		}
 		return true
 	}
 	a.code, a.events = a.code[:start], a.events[:events]
@@ -124,7 +192,7 @@ func (t *numericLoop) proveUnitStep(test instruction, prefix []instruction) {
 			continue
 		}
 		inc := t.body[next.slot-maxLoopLocals]
-		if inc.op != op || inc.x.slot != j || inc.y.slot < maxLoopLocals {
+		if inc.when != 0 || inc.op != op || inc.x.slot != j || inc.y.slot < maxLoopLocals {
 			return
 		}
 		step := t.body[inc.y.slot-maxLoopLocals]
@@ -162,6 +230,13 @@ func (t *numericLoop) renameScript(path []instruction, limit int) bool {
 			ins.op = "scriptConst"
 			ins.x = value{slot: dst.slot} // 已在帧内初始化。Already initialized in the frame.
 		} else {
+			if ins.when != 0 {
+				cond, ok := current[ins.target]
+				if !ok || cond.kind != boolean {
+					return false
+				}
+				ins.target = cond.slot
+			}
 			var ok bool
 			if ins.x, ok = input(ins.x); !ok {
 				return false

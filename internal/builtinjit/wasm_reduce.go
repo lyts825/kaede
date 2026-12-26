@@ -1,22 +1,101 @@
 package builtinjit
 
-import (
-	"encoding/binary"
-	"math/bits"
-
-	"golang.org/x/sys/cpu"
-)
+import "golang.org/x/sys/cpu"
 
 // 只重排按位宽回绕的整数加法。每轮须恰好包含一次旧累加值，
 // 以及覆盖整个步长的单路求和或两路同位置的乘积。
 // Reassociate only wrapping integer sums. Require exactly one old accumulator
 // and one term per lane, either a load or a product at matching offsets.
 type reduction struct {
-	accumulator value
-	steps       [maxLoopLocals]int
-	width       uint32
-	lanes       uint32
-	seen        bool
+	accumulator  value
+	steps        [maxLoopLocals]int
+	width        uint32
+	lanes        uint32
+	seen, signed bool
+	filter       *laneFilter
+	factor       uint32
+}
+
+// 只接受同一个载入值参与比较和选择，另一分支必须是 0。
+// Every lane selects its own loaded value or zero using the same comparison.
+type laneFilter struct {
+	slot                             int
+	bits                             uint32
+	unsigned, reverse, invert, equal bool
+}
+
+func (l *WasmLoop) filtered(i instruction, r *reduction) (instruction, bool) {
+	if r.accumulator.kind != integer || r.lanes != 0 && r.filter == nil {
+		return instruction{}, false
+	}
+	x, y := i.x, i.y
+	pred := laneFilter{}
+	if l.def(x).op == "literal" {
+		x, y = y, x
+		pred.invert = true
+	}
+	load, zero := l.def(x), l.def(y)
+	if load.op != "load32" || zero.op != "literal" || uint32(zero.bits) != 0 {
+		return instruction{}, false
+	}
+	cmp := l.def(value{i.target, integer})
+	if cmp.y == x {
+		cmp.x, cmp.y = cmp.y, cmp.x
+		pred.reverse = true
+	}
+	bound := l.def(cmp.y)
+	if cmp.x != x || bound.op != "literal" {
+		return instruction{}, false
+	}
+	pred.slot, pred.bits = cmp.y.slot, uint32(bound.bits)
+	switch cmp.op {
+	case "==", "!=":
+		pred.equal = true
+		pred.invert = pred.invert != (cmp.op == "!=")
+	case ">", ">u", "<", "<u", ">=", ">=u", "<=", "<=u":
+		pred.unsigned = cmp.op[len(cmp.op)-1] == 'u'
+		if cmp.op[0] == '<' {
+			pred.reverse = !pred.reverse
+		}
+		if len(cmp.op) > 1 && cmp.op[1] == '=' {
+			pred.reverse = !pred.reverse
+			pred.invert = !pred.invert
+		}
+	default:
+		return instruction{}, false
+	}
+	if r.filter == nil {
+		r.filter = &pred
+	} else {
+		pred.slot = r.filter.slot
+		if *r.filter != pred {
+			return instruction{}, false
+		}
+	}
+	return load, true
+}
+
+func (p packed) filterMask(f *laneFilter) {
+	// XMM1 保留原值，比较结果是全 0 或全 1。Preserve the loaded bits until masking.
+	p.binary(0x6f, 2, 1)
+	if f.unsigned {
+		p.binary(0xef, 2, 5)
+	}
+	if f.equal {
+		p.binary(0x76, 2, 4) // pcmpeqd
+	} else if f.reverse {
+		p.binary(0x6f, 3, 4)
+		p.binary(0x66, 3, 2) // pcmpgtd
+		p.binary(0x6f, 2, 3)
+	} else {
+		p.binary(0x66, 2, 4)
+	}
+	if f.invert {
+		p.binary(0xdf, 2, 1) // pandn
+		p.binary(0x6f, 1, 2)
+	} else {
+		p.binary(0xdb, 1, 2) // pand
+	}
 }
 
 func (l *WasmLoop) reductionTerm(r *reduction, v value, budget *int) bool {
@@ -33,6 +112,7 @@ func (l *WasmLoop) reductionTerm(r *reduction, v value, budget *int) bool {
 		return l.reductionTerm(r, i.x, budget) && l.reductionTerm(r, i.y, budget)
 	}
 	var width uint32
+	var signed bool
 	offset := i.bits
 	if len(l.stream.regions) == 2 {
 		if i.op != "*" {
@@ -42,30 +122,42 @@ func (l *WasmLoop) reductionTerm(r *reduction, v value, budget *int) bool {
 		if x.bits > y.bits {
 			x, y = y, x
 		}
-		if x.op != "load32" || y.op != "load32" || x.bits+uint64(l.stream.span) != y.bits {
+		signed = x.op == "load32s"
+		if x.op != y.op || x.op != "load32" && !signed || x.bits+uint64(l.stream.span) != y.bits {
 			return false
 		}
 		width, offset = 4, x.bits
 	} else {
+		if i.op == "select" {
+			var ok bool
+			if i, ok = l.filtered(i, r); !ok {
+				return false
+			}
+			offset = i.bits
+		} else if r.filter != nil {
+			return false
+		}
 		switch i.op {
-		case "load8u":
-			width = 1
-		case "load32":
-			width = 4
+		case "load8u", "load8s":
+			width, signed = 1, i.op == "load8s"
+		case "load16u", "load16s":
+			width, signed = 2, i.op == "load16s"
+		case "load32", "load32s":
+			width, signed = 4, i.op == "load32s"
 		case "load64":
 			width = 8
 		default:
 			return false
 		}
 	}
-	if r.width != 0 && r.width != width || offset >= uint64(l.stream.stride) || offset%uint64(width) != 0 {
+	if r.width != 0 && (r.width != width || r.signed != signed) || offset >= uint64(l.stream.stride) || offset%uint64(width) != 0 {
 		return false
 	}
 	bit := uint32(1) << (offset / uint64(width))
 	if r.lanes&bit != 0 {
 		return false
 	}
-	r.width, r.lanes = width, r.lanes|bit
+	r.width, r.lanes, r.signed = width, r.lanes|bit, signed
 	return true
 }
 
@@ -75,7 +167,7 @@ func (l *WasmLoop) reductionTerm(r *reduction, v value, budget *int) bool {
 // and fixed-step i32 locals may carry state across the vectorized prefix.
 func (t *numericLoop) reducePrefix(a *image, live []liveValue) {
 	s := t.stream
-	if s.output >= 0 || s.stride > 16 || 16%s.stride != 0 {
+	if s.output >= 0 || s.stride > 32 || 32%s.stride != 0 {
 		return
 	}
 	l := WasmLoop{code: t.body, stream: s}
@@ -95,77 +187,123 @@ func (t *numericLoop) reducePrefix(a *image, live []liveValue) {
 		r.accumulator = in
 		budget := 2*maxAccesses + 1
 		if !l.reductionTerm(&r, next, &budget) || !r.seen || r.width == 0 || r.lanes != (1<<(s.stride/r.width))-1 {
-			return
+			factor, ok := l.foldFactor(in, next)
+			if !ok {
+				return
+			}
+			r.seen, r.factor = true, factor
 		}
 	}
-	if !r.seen || len(s.regions) == 2 && r.accumulator.kind == integer && !cpu.X86.HasSSE41 {
+	if !r.seen || len(s.regions) == 2 && (r.accumulator.kind == integer || r.signed) && !cpu.X86.HasSSE41 {
 		return
 	}
-	a.packedSum(&r, s, (t.slots+1)*8)
+	if r.factor != 0 {
+		a.packedFold(&r, s, (t.slots+1)*8)
+	} else {
+		a.packedSum(&r, s, (t.slots+1)*8)
+	}
 }
 
-// ECX 已经是验证过的块长减一。向下取整到 16 字节，R8D 仍是唯一动态地址偏移。
-// ECX holds the checked byte count minus one. Round down to full vectors.
-// R8D is still the only dynamic offset. All loads use unaligned MOVDQU.
 func (a *image) packedSum(r *reduction, s *arrayStream, start int) {
-	a.emit(0x83, 0xe1, 0xf0, 0x0f, 0x84) // and ecx,-16 / jz scalar
-	skip := len(a.code)
-	a.imm(0)
+	p := a.packedPrefix(s.stride)
 	k := r.accumulator.kind
 	dot := len(s.regions) == 2
 	add := byte(0xfe) // paddd
-	if k == wide || r.width == 1 {
-		add = 0xd4
-	} // paddq
-	a.emit(0x66, 0x0f, 0xef, 0xc0) // pxor xmm0,xmm0
-	if !dot && (r.width == 1 || r.width == 4 && k == wide) {
-		a.emit(0x66, 0x0f, 0xef, 0xdb) // pxor xmm3,xmm3
+	if k == wide && r.width != 2 || r.width == 1 {
+		add = 0xd4 // paddq
 	}
-	loop := len(a.code)
-	a.emit(0xf3, 0x42, 0x0f, 0x6f, 0x8c, 0x07) // movdqu xmm1,[rdi+r8+start]
-	a.imm(start)
+	p.binary(0xef, 0, 0) // pxor
+	// PSADBW 按无符号字节求和，PMADDWD 按有符号半字求和。符号不符时
+	// 翻转最高位，最后按实际向量字节数补回偏移。4 KiB 块内两种和均能用 i32 表示。
+	// PSADBW takes unsigned bytes and PMADDWD signed words. Flip the sign bit
+	// where needed and undo the bias per vectorized byte. Both sums fit in i32 per block.
+	bias := 0
 	switch {
+	case r.width == 1:
+		p.binary(0xef, 3, 3)
+		if r.signed {
+			p.binary(0x76, 4, 4)
+			p.shift(0x71, 6, 4, 15)
+			p.binary(0x63, 4, 4) // packsswb: -32768 -> -128
+			bias = -128
+		}
+	case r.width == 2:
+		p.binary(0x76, 3, 3)
+		p.shift(0x71, 2, 3, 15)
+		if !r.signed {
+			p.binary(0x76, 4, 4)
+			p.shift(0x71, 6, 4, 15)
+			bias = 1 << 14
+		}
+	case !dot && r.width == 4 && k == wide && !r.signed:
+		p.binary(0xef, 3, 3)
+	}
+	if f := r.filter; f != nil {
+		p.broadcast(4, f.slot, 4)
+		if f.unsigned {
+			// 翻转符号位，把无符号顺序映射为有符号顺序。Bias unsigned comparisons by flipping the sign bit.
+			p.binary(0x76, 5, 5)
+			p.shift(0x72, 6, 5, 31)
+			p.binary(0xef, 4, 5)
+		}
+	}
+	loop := len(p.code)
+	p.memory(0x6f, 1, start)
+	if bias != 0 {
+		p.binary(0xef, 1, 4)
+	}
+	switch {
+	case r.filter != nil:
+		p.filterMask(r.filter)
 	case dot:
-		a.emit(0xf3, 0x42, 0x0f, 0x6f, 0x94, 0x07) // movdqu xmm2,[rdi+r8+start+span]
-		a.imm(start + int(s.span))
+		p.memory(0x6f, 2, start+int(s.span))
 		if k == integer {
-			a.emit(0x66, 0x0f, 0x38, 0x40, 0xca) // pmulld xmm1,xmm2
+			p.binary(0x40, 1, 2) // pmulld
 		} else {
-			a.emit(0x66, 0x0f, 0x6f, 0xd9)     // movdqa xmm3,xmm1
-			a.emit(0x66, 0x0f, 0xf4, 0xca)     // pmuludq xmm1,xmm2
-			a.emit(0x66, 0x0f, 0x73, 0xd3, 32) // psrlq xmm3,32
-			a.emit(0x66, 0x0f, 0x73, 0xd2, 32) // psrlq xmm2,32
-			a.emit(0x66, 0x0f, 0xf4, 0xda)     // pmuludq xmm3,xmm2
-			a.emit(0x66, 0x0f, 0xd4, 0xc3)     // paddq xmm0,xmm3
+			mul := byte(0xf4) // pmuludq
+			if r.signed {
+				mul = 0x28 // pmuldq
+			}
+			p.binary(0x6f, 3, 1)
+			p.binary(mul, 1, 2)
+			p.shift(0x73, 2, 3, 32) // psrlq
+			p.shift(0x73, 2, 2, 32)
+			p.binary(mul, 3, 2)
+			p.binary(0xd4, 0, 3)
 		}
 	case r.width == 1:
-		a.emit(0x66, 0x0f, 0xf6, 0xcb) // psadbw xmm1,xmm3
+		p.binary(0xf6, 1, 3) // psadbw
+	case r.width == 2:
+		p.binary(0xf5, 1, 3) // pmaddwd
 	case r.width == 4 && k == wide:
-		a.emit(0x66, 0x0f, 0x6f, 0xd1) // movdqa xmm2,xmm1
-		a.emit(0x66, 0x0f, 0x62, 0xcb) // punpckldq xmm1,xmm3
-		a.emit(0x66, 0x0f, 0x6a, 0xd3) // punpckhdq xmm2,xmm3
-		a.emit(0x66, 0x0f, 0xd4, 0xc2) // paddq xmm0,xmm2
+		if r.signed {
+			p.binary(0xef, 3, 3)
+			p.binary(0x66, 3, 1) // pcmpgtd: signed high dwords
+		}
+		p.binary(0x6f, 2, 1)
+		p.binary(0x62, 1, 3) // punpckldq
+		p.binary(0x6a, 2, 3) // punpckhdq
+		p.binary(0xd4, 0, 2)
 	}
-	a.emit(0x66, 0x0f, add, 0xc1)
-	a.emit(0x41, 0x83, 0xc0, 16, 0x41, 0x39, 0xc8) // add r8d,16 / cmp r8d,ecx
-	a.backEdge(0x72, loop)
-	a.emit(0x66, 0x0f, 0x70, 0xc8, 0x4e, 0x66, 0x0f, add, 0xc1) // swap and sum 64-bit halves
+	p.binary(add, 0, 1)
+	p.next(loop, true)
+	if p.bytes == 32 {
+		a.emit(0x66, 0x0f, add, 0xc1) // upper + lower 128 bits
+	}
+	a.emit(0x66, 0x0f, 0x70, 0xc8, 0x4e, 0x66, 0x0f, add, 0xc1)
 	if add == 0xfe {
-		a.emit(0x66, 0x0f, 0x70, 0xc8, 0xb1, 0x66, 0x0f, add, 0xc1) // pairwise dword sum
+		a.emit(0x66, 0x0f, 0x70, 0xc8, 0xb1, 0x66, 0x0f, add, 0xc1)
 	}
 	a.emit(0x66)
 	a.regOp(k, 0, 0, 0x0f, 0x7e) // movd/movq (e/r)ax,xmm0
+	if bias != 0 {
+		a.regOp(integer, 2, 1, 0x69)
+		a.imm(bias)
+		a.emit(1, 0xd0)
+	}
+	if k == wide && r.width < 4 {
+		a.regOp(wide, 0, 0, 0x63)
+	}
 	a.regOp(k, 0, slotAt(r.accumulator.slot), 0x01)
-	if s.stride > 1 {
-		a.emit(0xc1, 0xe9, byte(bits.TrailingZeros32(s.stride))) // shr ecx,log2(stride)
-	}
-	for j, step := range r.steps {
-		if step == 0 {
-			continue
-		}
-		a.regOp(integer, 2, 1, 0x69) // imul edx,ecx,step
-		a.imm(step)
-		a.regOp(integer, 2, slotAt(j), 0x01)
-	}
-	binary.LittleEndian.PutUint32(a.code[skip:], uint32(len(a.code)-skip-4))
+	p.advance(s.stride, r.steps)
 }

@@ -260,8 +260,7 @@ func (r *arrayStream) remaining(frame []uint64) int64 {
 
 // 不同区的读写重叠时不能分开复制。跨块依赖由按序写回保证。
 // Distinct overlapping inputs and outputs cannot use separate copies. Commit blocks in order.
-func (r *arrayStream) stage(frame []uint64, scratch []byte, size uint32, read func(uint32, uint32) ([]byte, bool)) ([]byte, bool) {
-	var offsets [maxRegions]uint64
+func (r *arrayStream) addresses(frame []uint64, size uint32, offsets *[maxRegions]uint64) bool {
 	for n, region := range r.regions {
 		offset := region.offset
 		for _, j := range region.base {
@@ -270,7 +269,7 @@ func (r *arrayStream) stage(frame []uint64, scratch []byte, size uint32, read fu
 			}
 		}
 		if offset+uint64(size) > 1<<32 {
-			return nil, false
+			return false
 		}
 		offsets[n] = offset
 	}
@@ -278,9 +277,60 @@ func (r *arrayStream) stage(frame []uint64, scratch []byte, size uint32, read fu
 		dst := offsets[r.output]
 		for n, src := range offsets[:len(r.regions)] {
 			if n != r.output && src < dst+uint64(size) && dst < src+uint64(size) {
-				return nil, false
+				return false
 			}
 		}
+	}
+	return true
+}
+
+// 长连续区只向 VM 借一次。若整段不能预先确认，仍逐块验证，保留已经完成的写入。
+// Borrow a long contiguous range once. If a whole-span check fails, keep per-block
+// validation so completed writes and the first fault occur in the original order.
+type arrayViews struct {
+	sources  [maxRegions][]byte
+	output   []byte
+	outputAt uint32
+}
+
+func (r *arrayStream) borrow(frame []uint64, size uint32, read func(uint32, uint32) ([]byte, bool), v *arrayViews) bool {
+	var offsets [maxRegions]uint64
+	if !r.addresses(frame, size, &offsets) {
+		return false
+	}
+	for n, region := range r.regions {
+		view, ok := read(uint32(offsets[n]), size)
+		if !ok || len(view) != int(size) {
+			return false
+		}
+		if region.input {
+			v.sources[n] = view
+		}
+		if n == r.output {
+			v.output = view
+			v.outputAt = uint32(offsets[n])
+		}
+	}
+	return true
+}
+
+func (v *arrayViews) stage(scratch []byte, span, off, size uint32) []byte {
+	for n, src := range v.sources {
+		if src != nil {
+			start := uint32(n) * span
+			copy(scratch[start:start+size], src[off:off+size])
+		}
+	}
+	if v.output != nil {
+		return v.output[off : off+size]
+	}
+	return nil
+}
+
+func (r *arrayStream) stage(frame []uint64, scratch []byte, size uint32, read func(uint32, uint32) ([]byte, bool)) ([]byte, bool) {
+	var offsets [maxRegions]uint64
+	if !r.addresses(frame, size, &offsets) {
+		return nil, false
 	}
 	var output []byte
 	for n, region := range r.regions {
@@ -303,22 +353,38 @@ func (r *arrayStream) stage(frame []uint64, scratch []byte, size uint32, read fu
 // 失败时解释器从未执行的第一轮继续，保留原来的越界异常和写入顺序。
 // Borrow write-through views only while the single-threaded guest is stopped.
 // Native code never sees a guest pointer. Resume uncommitted iterations in the interpreter.
-func (l *WasmLoop) runArrays(ctx context.Context, read func(uint32, uint32) ([]byte, bool)) (bool, error) {
+func (l *WasmLoop) runArrays(ctx context.Context, read func(uint32, uint32) ([]byte, bool), stable bool) (bool, error) {
 	r := l.stream
 	remaining := r.remaining(l.frame)
 	if remaining == 0 || read == nil {
 		return false, ctx.Err()
 	}
+	var views arrayViews
+	if stable && remaining > int64(r.block) && remaining <= 0xffffffff && ctx.Err() == nil && r.borrow(l.frame, uint32(remaining), read, &views) {
+		return l.runBlocks(ctx, remaining, &views, nil)
+	}
+	return l.runBlocks(ctx, remaining, nil, read)
+}
+
+func (l *WasmLoop) runBlocks(ctx context.Context, remaining int64, views *arrayViews, read func(uint32, uint32) ([]byte, bool)) (bool, error) {
+	r := l.stream
 	tail := l.frame[l.slots+1:]
 	scratch := unsafe.Slice((*byte)(unsafe.Pointer(unsafe.SliceData(tail))), len(tail)*8)
+	var off uint32
 	for remaining > 0 {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
 		size := uint32(min(int64(r.block), remaining))
-		output, ok := r.stage(l.frame, scratch, size, read)
-		if !ok {
-			return false, nil
+		var output []byte
+		if views != nil {
+			output = views.stage(scratch, r.span, off, size)
+			off += size
+		} else {
+			var ok bool
+			if output, ok = r.stage(l.frame, scratch, size, read); !ok {
+				return false, nil
+			}
 		}
 		if output != nil {
 			if err := ctx.Err(); err != nil {

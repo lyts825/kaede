@@ -63,6 +63,7 @@ type instruction struct {
 	target    int
 	text      string
 	wrap      bool // Wasm 整数按位宽回绕。Wasm integer arithmetic wraps at operand width.
+	when      int8 // 条件更新的真分支为 1，假分支为 -1。Guarded update on true (1) or false (-1).
 	loopGuard bool // 仅标记 for 和 while 的入口条件。Only mark the entry test of a for or while loop.
 }
 
