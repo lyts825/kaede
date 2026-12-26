@@ -3,12 +3,14 @@ package wasirun
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strconv"
 
 	"kaede/internal/builtinjit"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 )
 
 // HybridStats 只记录本次运行的优化次数。一次调用可在多个原生时间片中执行。
@@ -20,10 +22,47 @@ type HybridStats struct {
 	Fallbacks  int `json:"fallbacks"`
 }
 
-// runHybrid 始终在原解释器内运行模块，只有已经验证的纯计算回边可以进入 JIT。
-// 宿主函数只接收局部变量的副本，不能接触客体的线性内存。实例化后绝不重跑入口。
-// runHybrid keeps the guest on its original interpreter and promotes only validated,
-// pure back edges. Pass scalar copies, never linear memory. Never replay an instantiated guest.
+// 并行时两份校验各用一个解释器。此处不安装宿主函数，不实例化应用，也不分配可执行页。
+// Parallel validation uses independent interpreters. No host functions, guest instances or executable pages.
+type hybridPlan struct {
+	own   wazero.Runtime
+	mod   wazero.CompiledModule
+	loops []*builtinjit.WasmLoop
+}
+
+func (opt Options) parallelHybrid() bool {
+	return opt.Engine == Hybrid && builtinjit.Supported && opt.CompilerWorkers != 1 && runtime.GOMAXPROCS(0) > 1
+}
+
+func (h *hybridPlan) compile(ctx context.Context, data []byte, rt wazero.Runtime) {
+	modified, loops := instrumentLoops(data)
+	if len(loops) == 0 || ctx.Err() != nil {
+		return
+	}
+	h.loops = loops
+	if rt == nil {
+		cfg := wazero.NewRuntimeConfigInterpreter().WithMemoryLimitPages(maxMemoryPages).WithCloseOnContextDone(true)
+		rt = wazero.NewRuntimeWithConfig(ctx, cfg)
+		h.own = rt
+	}
+	// 只有副本校验成功才使用它。否则回退到原始模块。
+	// A rejected copy leaves the original interpreter module available.
+	if mod, err := rt.CompileModule(ctx, modified); err == nil {
+		h.mod = mod
+	}
+}
+
+func (h *hybridPlan) close() error {
+	if h.own != nil {
+		return h.own.Close(context.Background())
+	}
+	return nil
+}
+
+// runHybrid 用解释器运行模块，只将经校验的数值计算和连续只读循环交给 JIT。
+// 机器码只接收数值和经虚拟机校验的数组副本。实例化后绝不重跑入口。
+// runHybrid interprets the guest and promotes only validated,
+// read-only loops. Native code sees copies only. Never replay an instantiated guest.
 func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, data []byte, stats *HybridStats) (err error) {
 	if !builtinjit.Supported {
 		return fmt.Errorf("TARGET_UNSUPPORTED: %w", builtinjit.ErrUnsupported)
@@ -31,7 +70,12 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 	if stats == nil {
 		stats = &HybridStats{}
 	}
-	modified, loops := instrumentLoops(data)
+	variant := p.hybrid
+	if variant == nil {
+		variant = &hybridPlan{}
+		variant.compile(ctx, data, p.rt)
+	}
+	loops := variant.loops
 	stats.Candidates = len(loops)
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -43,15 +87,20 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 	if len(loops) == 0 {
 		return original()
 	}
-	// 二次校验改写后的栈类型和索引。只有启动之前的安装失败才允许使用原模块。
-	// Revalidate stack types and indices. Installation fallback is allowed only before startup.
-	optimized, e := p.rt.CompileModule(ctx, modified)
-	if e != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
+	if variant.mod == nil {
 		stats.Fallbacks++
 		return original()
+	}
+	rt := p.rt
+	if variant.own != nil {
+		rt = variant.own
+		if _, e := wasi_snapshot_preview1.Instantiate(ctx, rt); e != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			stats.Fallbacks++
+			return original()
+		}
 	}
 	defer func() {
 		for _, loop := range loops {
@@ -61,7 +110,7 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 		}
 	}()
 	var fault error
-	host := p.rt.NewHostModuleBuilder(loopModule)
+	host := rt.NewHostModuleBuilder(loopModule)
 	for i, loop := range loops {
 		ready, disabled := false, false
 		fn := api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
@@ -75,19 +124,31 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 				}
 			}
 			values := stack[:len(loop.Types())]
+			retry := disabled
 			if !disabled {
+				var read func(uint32, uint32) ([]byte, bool)
+				if loop.ReadsArray() {
+					if memory := mod.Memory(); memory != nil {
+						read = memory.Read
+					}
+				}
 				stats.Calls++
-				if e := loop.Run(ctx, values); e != nil {
+				done, e := loop.Run(ctx, values, read)
+				if !done && e == nil {
+					stats.Fallbacks++
+					retry = true
+				}
+				if e != nil {
 					fault = e
 					_ = mod.CloseWithExitCode(ctx, 1)
 					return
 				}
 			}
-			// 返回栈由一个状态位和原顺序的局部值组成。分配失败时原值原样返回给解释器。
-			// Return a status bit followed by locals. Allocation failure resumes with unchanged values.
+			// 返回栈由一个状态位和原顺序的局部值组成。回退时将下一轮所需的值交还解释器。
+			// Return a status bit followed by locals. Resume from the last completed iteration on fallback.
 			copy(stack[1:], values)
 			stack[0] = 0
-			if disabled {
+			if retry {
 				stack[0] = 1
 			}
 		})
@@ -104,8 +165,7 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 	if err = p.mod.Close(ctx); err != nil {
 		return err
 	}
-	p.mod = optimized
-	_, err = p.rt.InstantiateModule(ctx, p.mod, config)
+	_, err = rt.InstantiateModule(ctx, variant.mod, config)
 	if fault != nil {
 		return fault
 	}

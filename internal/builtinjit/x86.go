@@ -5,10 +5,8 @@ import (
 	"math"
 )
 
-// 机器码仅以 RDI 为基址访问槽，用 R8D 计量循环工作量。其余暂存寄存器为
-// RAX、RCX、RDX、XMM0 和 XMM1。所有直接跳转都指向编译器计算的指令边界。
-// Native code addresses slots only via RDI and charges loop work against R8D. Scratch
-// registers are RAX, RCX, RDX, XMM0 and XMM1. All direct targets are instruction boundaries.
+// 机器码仅以 RDI 为基址访问槽，用 R8D 计量循环工作量。跳转目标只由编译器生成。
+// Use RDI for slots and R8D for loop budgets. All targets are compiler-owned instruction boundaries.
 type event struct {
 	resume int
 	at     position
@@ -66,7 +64,19 @@ func generate(code []instruction, slots []uint64) *image {
 	offsets := make([]int, len(code)+1)
 	type fixup struct{ disp, target int }
 	var branches []fixup
-	for index, i := range code {
+	targets := make([]int, len(code)+1)
+	for _, i := range code {
+		switch i.op {
+		case "jump", "zero", "nonzero":
+			targets[i.target]++
+		case "literal":
+			// 字面量只初始化一次，包括将被合并进寄存器循环的指令。
+			// Initialize constants once, including those inside fused loops.
+			slots[i.dst.slot] = i.bits
+		}
+	}
+	for index := 0; index < len(code); index++ {
+		i := code[index]
 		offsets[index] = len(a.code)
 		switch i.op {
 		case "jump", "zero", "nonzero":
@@ -93,10 +103,10 @@ func generate(code []instruction, slots []uint64) *image {
 			}
 			branches = append(branches, fixup{len(a.code), i.target})
 			a.imm(0)
+			if i.loopGuard && a.scriptLoop(code, targets, index, slots) {
+				index = i.target - 1
+			}
 		case "literal":
-			// 常量只占用独立槽，在进入机器码前写一次，循环不再重复装载字面量。
-			// Initialize dedicated constant slots once, outside native loops.
-			slots[i.dst.slot] = i.bits
 		case "print", "echo", "endl":
 			a.signal(event{op: i.op, x: i.x, text: i.text, at: i.at})
 		case "missing":

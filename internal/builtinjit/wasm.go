@@ -8,16 +8,15 @@ import (
 	"slices"
 )
 
-// 只接受单条回边上的纯数值指令。每个循环有独立的局部槽和机器码，
-// 不持有 Wasm 线性内存、模块指针或任何宿主能力。
-// Accept only scalar instructions on a single back edge. Every loop owns its
-// slots and code, with no reference to guest memory, modules or host capabilities.
+// 每个循环有独立的局部槽和机器码，不持有 Wasm 线性内存、模块指针或宿主能力。
+// Each loop owns its slots and code. Never retain guest memory, module pointers or host capabilities.
 const maxLoopLocals = 8
 
 type WasmLoop struct {
 	indices []uint32
 	types   []byte
 	code    []instruction
+	stream  *readStream
 	slots   int
 	frame   []uint64
 	native  *image
@@ -27,6 +26,8 @@ type WasmLoop struct {
 
 func (l *WasmLoop) Indices() []uint32 { return l.indices }
 func (l *WasmLoop) Types() []byte     { return l.types }
+
+func (l *WasmLoop) ReadsArray() bool { return l.stream != nil }
 
 func scalarKind(t byte) kind {
 	switch t {
@@ -125,17 +126,19 @@ func signedConstant(data []byte, k kind) (uint64, int) {
 	return 0, 0
 }
 
-// PlanWasmLoop 接收已校验的 loop 与末尾 br_if 0 之间的指令。
+// PlanWasmLoop 接收 loop 与末尾 br_if 0 之间的指令。
 // 局部变量按当前值重命名，保留 local.tee 和较早压栈值的语义。此阶段不分配可执行页。
-// PlanWasmLoop lowers the validated span between loop and its final br_if 0.
+// PlanWasmLoop lowers the span between loop and its final br_if 0.
 // Rename local values so earlier stack entries survive local.tee. No executable allocation yet.
 func PlanWasmLoop(body, locals []byte) *WasmLoop {
 	if len(body) == 0 || len(body) > 1024 {
 		return nil
 	}
-	l := &WasmLoop{slots: maxLoopLocals}
+	l := &WasmLoop{slots: maxLoopLocals, code: make([]instruction, 0, min(64, len(body)/3+6))}
 	var current [maxLoopLocals]value
-	var stack []value
+	var values [64]value
+	stack := values[:0]
+	var loads []loadSite
 	emit := func(i instruction) value {
 		i.dst.slot = l.slots
 		l.slots++
@@ -175,6 +178,25 @@ func PlanWasmLoop(body, locals []byte) *WasmLoop {
 				continue
 			}
 			v = current[j]
+		case 0x28, 0x29, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35:
+			if len(stack) == 0 || stack[len(stack)-1].kind != integer || len(loads) >= maxLoads {
+				return nil
+			}
+			align, n := binary.Uvarint(body)
+			if n <= 0 || n > 5 || align > 3 {
+				return nil
+			}
+			body = body[n:]
+			offset, n := binary.Uvarint(body)
+			if n <= 0 || n > 5 || offset > 0xffffffff {
+				return nil
+			}
+			body = body[n:]
+			typ := loadTable[op-0x28]
+			addr := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			loads = append(loads, loadSite{index: len(l.code), width: typ.width})
+			v = emit(instruction{op: typ.op, x: addr, bits: offset, dst: value{kind: typ.result}})
 		case 0x41, 0x42, 0x44:
 			k := integer
 			if op == 0x42 {
@@ -220,12 +242,15 @@ func PlanWasmLoop(body, locals []byte) *WasmLoop {
 			}
 			v = emit(instruction{op: spec.op, dst: value{kind: spec.output}, x: x, y: y, wrap: spec.input != real})
 		}
-		if len(stack) >= 64 {
+		if len(stack) >= len(values) {
 			return nil
 		}
 		stack = append(stack, v)
 	}
 	if len(l.indices) == 0 || len(stack) != 1 || stack[0].kind != integer {
+		return nil
+	}
+	if len(loads) != 0 && !l.planReads(loads, stack[0], &current) {
 		return nil
 	}
 	// 回边是并行赋值。先保存引用入口槽的旧值，再一次性写回每个被修改的局部变量。
@@ -257,8 +282,21 @@ func (l *WasmLoop) Compile() error {
 	if l.entry != 0 {
 		return nil
 	}
-	l.frame = make([]uint64, l.slots)
-	l.native = generate(l.code, l.frame)
+	n := l.slots
+	if r := l.stream; r != nil {
+		// 单块同时受副本容量和原有取消预算限制。The block respects both copy and polling limits.
+		capacity := maxReadBytes / uint32(len(r.regions))
+		r.block = min(capacity/r.stride, uint32(65536/len(l.code))) * r.stride
+		n += 1 + maxReadBytes/8
+	}
+	l.frame = make([]uint64, n)
+	l.native = l.registerLoop()
+	if l.native == nil {
+		if l.stream != nil {
+			return errors.New("unsupported array loop")
+		}
+		l.native = generate(l.code, l.frame)
+	}
 	addr, release, err := mapCode(l.native.code)
 	if err != nil {
 		return err
@@ -267,11 +305,11 @@ func (l *WasmLoop) Compile() error {
 	return nil
 }
 
-// Run 使用独立帧，成功后才把局部变量交还 VM。i32 进出时分别做符号扩展和截断。
-// Run in a private frame. Commit locals only on success. Sign-extend i32 on input and truncate on output.
-func (l *WasmLoop) Run(ctx context.Context, values []uint64) error {
+// Run 只回写已完成的迭代。返回 false 且无错误时，解释器从下一轮继续。
+// Commit completed iterations only. A false result with no error resumes the guest at its next iteration.
+func (l *WasmLoop) Run(ctx context.Context, values []uint64, read func(uint32, uint32) ([]byte, bool)) (bool, error) {
 	if l.entry == 0 || len(values) != len(l.indices) {
-		return errors.New("invalid Wasm loop invocation")
+		return false, errors.New("invalid Wasm loop invocation")
 	}
 	for j, v := range values {
 		if l.types[j] == 0x7f {
@@ -279,8 +317,15 @@ func (l *WasmLoop) Run(ctx context.Context, values []uint64) error {
 		}
 		l.frame[j] = v
 	}
-	if err := l.native.execute(ctx, l.entry, l.frame, io.Discard); err != nil {
-		return err
+	complete := true
+	var err error
+	if l.stream != nil {
+		complete, err = l.runReads(ctx, read)
+	} else {
+		err = l.native.execute(ctx, l.entry, l.frame, io.Discard)
+	}
+	if err != nil {
+		return false, err
 	}
 	for j := range values {
 		v := l.frame[j]
@@ -289,7 +334,7 @@ func (l *WasmLoop) Run(ctx context.Context, values []uint64) error {
 		}
 		values[j] = v
 	}
-	return nil
+	return complete, nil
 }
 
 func (l *WasmLoop) Close() error {

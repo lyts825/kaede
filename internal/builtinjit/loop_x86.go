@@ -1,0 +1,341 @@
+package builtinjit
+
+// regOp 编码带 ModR/M 的指令。rm 只可能是寄存器或 DI 加编译期固定偏移。
+// regOp encodes a ModR/M instruction. The only memory form is DI plus a compiler-owned offset.
+func (a *image) regOp(k kind, r, rm location, ops ...byte) {
+	if k == real {
+		a.emit(0xf2)
+	}
+	rex := byte(0x40)
+	if k == wide {
+		rex |= 8
+	}
+	if r >= 8 {
+		rex |= 4
+	}
+	if rm >= 8 {
+		rex |= 1
+	}
+	if rex != 0x40 {
+		a.emit(rex)
+	}
+	a.emit(ops...)
+	field := byte(r&7) << 3
+	if rm >= 0 {
+		a.emit(0xc0 | field | byte(rm&7))
+		return
+	}
+	disp := int(^rm) * 8
+	if disp <= 127 {
+		a.emit(0x47|field, byte(disp))
+	} else {
+		a.emit(0x87 | field)
+		a.imm(disp)
+	}
+}
+
+func (a *image) regMove(k kind, d, x location) {
+	if d == x {
+		return
+	}
+	if k == real && x >= 0 {
+		// 寄存器间复制全部 128 位，消除 MOVSD 对目标高位的伪依赖。
+		// A full register copy avoids MOVSD's dependency on the old upper lane.
+		a.regOp(integer, d, x, 0x0f, 0x28) // movaps xmm,xmm
+	} else if k == real {
+		a.regOp(k, d, x, 0x0f, 0x10)
+	} else {
+		a.regOp(k, d, x, 0x8b)
+	}
+}
+
+func (a *image) regStore(k kind, src, dst location) {
+	if k == real {
+		a.regOp(k, src, dst, 0x0f, 0x11)
+	} else {
+		a.regOp(wide, src, dst, 0x89)
+	}
+}
+
+func (a *image) regTest(k kind, x location) {
+	if x < 0 {
+		a.regOp(k, 7, x, 0x83)
+		a.emit(0)
+		return
+	}
+	a.regOp(k, x, x, 0x85)
+}
+
+func (a *image) regCompare(i instruction, x, y location) byte {
+	k := i.x.kind
+	if k == real {
+		// UCOMISD 遇到 NaN 时同时置 CF 和 ZF，JA、JAE 均不成立。
+		// With unordered operands UCOMISD sets both CF and ZF, so JA and JAE both fail.
+		var cc byte
+		switch i.op {
+		case "<", ">":
+			cc = 0x97
+		case "<=", ">=":
+			cc = 0x93
+		default:
+			return 0
+		}
+		if i.op == "<" || i.op == "<=" {
+			x, y = y, x
+		}
+		if x < 0 {
+			a.regMove(real, 5, x)
+			x = 5
+		}
+		a.emit(0x66)
+		a.regOp(integer, x, y, 0x0f, 0x2e) // ucomisd
+		return cc
+	}
+	if i.op == "eqz" {
+		a.regTest(k, x)
+		return 0x94
+	}
+	cc := integerCC[i.op]
+	if cc != 0 {
+		if x < 0 {
+			a.regMove(k, 1, x)
+			x = 1
+		}
+		a.regOp(k, x, y, 0x3b)
+	}
+	return cc
+}
+
+// 寄存器耗尽时，Wasm 临时结果可以写进自己的帧槽。动态移位要留出 CL。
+// When registers run out, spill into the temporary's own slot. Variable shifts need CL.
+func (a *image) loopCompute(i instruction, d, x, y location, literalY bool, frame []uint64) bool {
+	if d >= 0 {
+		return a.regCompute(i, d, x, y, literalY, frame)
+	}
+	k := i.dst.kind
+	r := scratchReg(k)
+	if shift, ok := shiftCode[i.op]; ok && !literalY {
+		a.regMove(k, r, x)
+		a.regStore(k, r, d)
+		a.regMove(integer, 1, y)
+		a.regOp(k, location(shift>>3&7), d, 0xd3)
+		return true
+	}
+	if !a.regCompute(i, r, x, y, literalY, frame) {
+		return false
+	}
+	a.regStore(k, r, d)
+	return true
+}
+
+// 移位量只保留低 5 或 6 位。整型立即数须能由 x86 的符号扩展完整恢复。
+// Mask shift counts to 5 or 6 bits. Only use immediates that x86 can sign-extend exactly.
+func (a *image) regCompute(i instruction, d, x, y location, literalY bool, frame []uint64) bool {
+	k := i.x.kind
+	switch i.op {
+	case "move":
+		switch {
+		case k == i.dst.kind:
+			a.regMove(k, d, x)
+		case i.dst.kind == real:
+			a.emit(0xf2)
+			a.regOp(k, d, x, 0x0f, 0x2a) // cvtsi2sd
+		case i.dst.kind == wide:
+			a.regOp(wide, d, x, 0x63) // movsxd
+		default:
+			a.regOp(integer, d, x, 0x8b)
+		}
+		return true
+	case "extend_u":
+		a.regOp(integer, d, x, 0x8b) // 32 位写操作清空高位。A 32-bit write clears the upper half.
+		return true
+	}
+	if k == real {
+		if i.op == "abs" || i.op == "neg" {
+			// 只改动符号位，保留 NaN 载荷和负零。Change only the sign bit, preserving payloads.
+			if x < 0 {
+				a.regMove(wide, 1, x)
+			} else {
+				a.emit(0x66)
+				a.regOp(wide, x, 1, 0x0f, 0x7e) // movq rcx,xmm
+			}
+			if i.op == "abs" {
+				a.emit(0x48, 0x0f, 0xba, 0xf1, 63)
+			} else {
+				a.emit(0x48, 0x0f, 0xba, 0xf9, 63)
+			}
+			a.emit(0x66)
+			a.regOp(wide, d, 1, 0x0f, 0x6e) // movq xmm,rcx
+			return true
+		}
+		if pred, ok := floatCC[i.op]; ok {
+			if i.op == ">" || i.op == ">=" {
+				x, y = y, x
+			}
+			a.regMove(real, 5, x)
+			a.regOp(real, 5, y, 0x0f, 0xc2)
+			a.emit(pred)
+			a.emit(0x66)
+			a.regOp(integer, 5, d, 0x0f, 0x7e) // movd dst,xmm5
+			a.regOp(integer, 4, d, 0x83)
+			a.emit(1)
+			return true
+		}
+		if i.op == "sqrt" {
+			a.regOp(real, d, x, 0x0f, 0x51)
+			return true
+		}
+		var op byte
+		switch i.op {
+		case "+":
+			op = 0x58
+		case "-":
+			op = 0x5c
+		case "*":
+			op = 0x59
+		case "/":
+			op = 0x5e
+		default:
+			return false
+		}
+		a.regMove(real, d, x)
+		a.regOp(real, d, y, 0x0f, op)
+		return true
+	}
+	if i.op == "neg" || i.op == "abs" {
+		a.regMove(k, d, x)
+		if i.op == "abs" {
+			// TEST 清除 OF，非负分支也能共用后面的溢出检查。
+			// TEST clears OF. The nonnegative case can share the overflow guard.
+			a.regTest(k, d)
+			nonnegative := a.skip(0x79) // jns
+			a.regOp(k, 3, d, 0xf7)      // neg
+			a.bind(nonnegative)
+		} else {
+			a.regOp(k, 3, d, 0xf7)
+		}
+		return true
+	}
+	if cc := a.regCompare(i, x, y); cc != 0 {
+		a.regOp(integer, 0, d, 0x0f, cc)
+		a.regOp(integer, d, d, 0x0f, 0xb6)
+		return true
+	}
+	if shift, ok := shiftCode[i.op]; ok {
+		a.regMove(k, d, x)
+		group := location(shift >> 3 & 7)
+		if literalY {
+			mask := byte(31)
+			if k == wide {
+				mask = 63
+			}
+			a.regOp(k, group, d, 0xc1)
+			a.emit(byte(frame[^y]) & mask)
+		} else {
+			a.regMove(integer, 1, y)
+			a.regOp(k, group, d, 0xd3)
+		}
+		return true
+	}
+	var group location
+	switch i.op {
+	case "+":
+		group = 0
+	case "|":
+		group = 1
+	case "&":
+		group = 4
+	case "-":
+		group = 5
+	case "^":
+		group = 6
+	case "*": // IMUL 使用单独的操作码。IMUL has its own encodings.
+	default:
+		return false
+	}
+	if literalY && int64(int32(frame[^y])) == int64(frame[^y]) {
+		n := int32(frame[^y])
+		small := int32(int8(n)) == n
+		op := byte(0x81)
+		reg, rm := group, d
+		if i.op == "*" {
+			op, reg, rm = 0x69, d, x
+		} else {
+			a.regMove(k, d, x)
+		}
+		if small {
+			a.regOp(k, reg, rm, op+2)
+			a.emit(byte(n))
+		} else {
+			a.regOp(k, reg, rm, op)
+			a.imm(int(n))
+		}
+		return true
+	}
+	a.regMove(k, d, x)
+	if i.op == "*" {
+		a.regOp(k, d, y, 0x0f, 0xaf)
+	} else {
+		a.regOp(k, d, y, 0x03+byte(group)*8)
+	}
+	return true
+}
+
+func (a *image) backEdge(jcc byte, start int) {
+	if rel := start - len(a.code) - 2; rel >= -128 {
+		a.emit(jcc, byte(rel))
+	} else {
+		a.emit(0x0f, jcc+0x10)
+		a.imm(start - len(a.code) - 4)
+	}
+}
+
+// 固定 SIB 寻址 [DI+R8+disp32]。R8 只由分块循环的入口和回边更新，
+// disp32 只指向私有副本中的已验证字段，不编码客体指针。
+// Use [DI+R8+disp32] inside the copy. Only the block entry and latch write R8.
+// No guest address or index is ever used as a native address.
+func (a *image) arrayLoad(i instruction, d location, start int) bool {
+	reg := d
+	if reg < 0 {
+		reg = scratchReg(i.dst.kind)
+	}
+	rex := byte(0x42) // REX.X for R8
+	if reg >= 8 {
+		rex |= 4
+	}
+	op := byte(0x8b)
+	switch i.op {
+	case "load32":
+	case "load32s":
+		rex |= 8
+		op = 0x63
+	case "load64":
+		rex |= 8
+	case "loadF64":
+		a.emit(0xf2)
+		op = 0x10
+	case "load8s", "load8u", "load16s", "load16u":
+		op = 0xb6
+		if i.op == "load16s" || i.op == "load16u" {
+			op++
+		}
+		if i.op == "load8s" || i.op == "load16s" {
+			op += 8
+			if i.dst.kind == wide {
+				rex |= 8
+			}
+		}
+	default:
+		return false
+	}
+	a.emit(rex)
+	if op != 0x8b && op != 0x63 {
+		a.emit(0x0f)
+	}
+	a.emit(op, 0x84|byte(reg&7)<<3, 0x07)
+	a.imm(start + int(i.bits))
+	if d < 0 {
+		a.regStore(i.dst.kind, reg, d)
+	}
+	return true
+}

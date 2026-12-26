@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tetratelabs/wazero"
@@ -63,6 +64,12 @@ func permitted(name string) bool {
 // prepare 先用解释器校验原始字节并提取实际的模块声明，检查和构建阶段都无需申请可执行内存。
 // 成功后由调用方接管运行时，任何中途失败都会关闭已分配的资源。
 func prepare(ctx context.Context, data []byte, hash string) (*program, error) {
+	return prepareRuntime(ctx, data, hash, false)
+}
+
+// prepareRuntime 只允许本次执行专用的解释器并行校验副本。
+// Parallel preparation belongs to one invocation, never to a shared description.
+func prepareRuntime(ctx context.Context, data []byte, hash string, overlap bool) (*program, error) {
 	var shape moduleShape
 	if len(data) > MaxModuleSize {
 		return nil, fmt.Errorf("WASI_RESOURCE_LIMIT: maximum module size is %d bytes", MaxModuleSize)
@@ -82,6 +89,20 @@ func prepare(ctx context.Context, data []byte, hash string) (*program, error) {
 			_ = rt.Close(context.Background())
 		}
 	}()
+	// 结构和配额检查通过后，独立准备解释器副本。原始模块的全部检查仍决定能否执行。
+	// Prepare a separate interpreter copy after structural checks. Only the original can authorize execution.
+	var variant *hybridPlan
+	if overlap && shared.Maximum == 0 && shape.codeBytes >= 4<<10 && len(data) <= maxHybridBytes {
+		var wg sync.WaitGroup
+		variant = &hybridPlan{}
+		wg.Go(func() { variant.compile(ctx, data, nil) })
+		defer func() {
+			wg.Wait()
+			if !ok {
+				_ = variant.close()
+			}
+		}()
+	}
 	mod, err := rt.CompileModule(ctx, data)
 	if err != nil {
 		return nil, fmt.Errorf("WASI_MODULE_INVALID: %w", err)
@@ -146,7 +167,7 @@ func prepare(ctx context.Context, data []byte, hash string) (*program, error) {
 		mod = nil
 	}
 	ok = true
-	return &program{rt: rt, mod: mod, manifest: m, shape: shape}, nil
+	return &program{rt: rt, mod: mod, manifest: m, shape: shape, hybrid: variant}, nil
 }
 
 // Describe 从模块文件推导可用于打包的描述信息，固定原始字节摘要和导入列表。
@@ -248,7 +269,7 @@ func RunTarget(ctx context.Context, file string, opt Options) (string, error) {
 		p = opt.Prepared.take(hash)
 	}
 	if p == nil {
-		p, err = prepare(ctx, data, hash)
+		p, err = prepareRuntime(ctx, data, hash, opt.parallelHybrid())
 		if err != nil {
 			return target, err
 		}

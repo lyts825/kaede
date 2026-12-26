@@ -8,10 +8,9 @@ import (
 	"kaede/internal/builtinjit"
 )
 
-// 只改写已通过 prepare 和权限检查的单线程模块。所有偏移都相对原始字节，
-// 任何未覆盖的段格式都保留原解释器路径。
-// Rewrite only single-threaded modules after validation and authorization. Offsets
-// refer to the original bytes. Unknown section layouts stay on the interpreter.
+// 按原始字节偏移改写单线程模块，跳过未覆盖的段格式。只生成待校验的内存副本。
+// Rewrite single-threaded modules at original byte offsets. Skip unknown layouts.
+// This pass only produces an in-memory copy for validation.
 const (
 	loopModule     = "kaede.internal.loops"
 	hotBackEdges   = 32 // positive one-byte signed LEB128
@@ -29,6 +28,7 @@ type loopBody struct {
 	locals   int
 	ops      section
 	sites    []loopSite
+	refs     []uint32
 }
 
 // 局部变量编号先包含函数参数。按类型节取参数，防止把整数之外的引用值送入 JIT。
@@ -56,14 +56,18 @@ func parameters(types section) ([][]byte, error) {
 
 func (b *loopBody) scan(params []byte, limit int) error {
 	s := b.original
+	eligible := limit > 0 && len(params) <= 4096 && bytes.Contains(s, []byte{3, 0x40}) && bytes.Contains(s, []byte{0x0d, 0, 0x0b})
+	// 快速排除既没有候选循环也没有函数引用的函数体。命中后仍逐条解码。
+	// A byte search only rules out work. Always decode instructions on a possible hit.
+	if !eligible && bytes.IndexByte(s, 0x10) < 0 && bytes.IndexByte(s, 0xd2) < 0 {
+		return nil
+	}
 	groups, err := s.number()
 	if err != nil {
 		return err
 	}
-	// 始终定位首条指令。过大的局部变量表只跳过本函数的优化。
-	// Always locate the first opcode, skipping optimization for large local tables.
-	var locals []byte
-	eligible := limit > 0 && len(params) <= 4096 && bytes.Contains(s, []byte{0x03, 0x40})
+	var buf [64]byte
+	locals := buf[:0]
 	if eligible {
 		locals = append(locals, params...)
 	}
@@ -83,34 +87,53 @@ func (b *loopBody) scan(params []byte, limit int) error {
 		s = s[1:]
 	}
 	b.ops, b.locals = s, len(locals)
-	if !eligible {
-		return nil
-	}
 	var candidate section
 	for len(s) > 0 {
 		before := s
+		op := s[0]
+		// 高频数值指令没有立即数，短局部编号和小常量只占一个额外字节。
+		// Numeric operations have no immediates. Handle one-byte locals and constants inline.
+		switch {
+		case op >= 0x45 && op <= 0xc4:
+			s = s[1:]
+			continue
+		case (op >= 0x20 && op <= 0x22 || op == 0x41 || op == 0x42) && len(s) > 1 && s[1] < 0x80:
+			s = s[2:]
+			continue
+		case op >= 0x28 && op <= 0x3e && len(s) > 2 && s[1]|s[2] < 0x80:
+			if op >= 0x36 {
+				candidate = nil
+			}
+			s = s[3:]
+			continue
+		}
 		if _, err := s.instruction(); err != nil {
 			return err
 		}
-		switch before[0] {
-		case 0x03: // loop with no parameters or results
+		switch op {
+		case 0x10, 0xd2:
+			b.refs = append(b.refs, uint32(len(b.ops)-len(before)))
 			candidate = nil
-			if len(before)-len(s) == 2 && before[1] == 0x40 {
+		case 3:
+			candidate = nil
+			if eligible && len(before)-len(s) == 2 && before[1] == 0x40 {
 				candidate = s
 			}
-		case 0x0d: // br_if 0 immediately followed by end
+		case 0x0d:
 			if candidate != nil && len(before)-len(s) == 2 && before[1] == 0 && len(s) > 0 && s[0] == 0x0b {
 				span := candidate[:len(candidate)-len(before)]
 				if k := builtinjit.PlanWasmLoop(span, locals); k != nil {
 					b.sites = append(b.sites, loopSite{len(b.ops) - len(before), k})
-					if len(b.sites) == limit {
-						return nil
-					}
+					eligible = len(b.sites) < limit
 				}
 			}
 			candidate = nil
-		case 0x02, 0x04, 0x05, 0x0b, 0x0c, 0x0e, 0x0f:
-			candidate = nil
+		default:
+			// 控制流、全局访问和内存写入不能进数值循环，仍须处理后续函数引用。
+			// Reject control, global and store operations early, but keep recording references.
+			if op < 0x20 || op >= 0x23 && op <= 0x27 || op >= 0x36 && op <= 0x40 || op >= 0xd0 {
+				candidate = nil
+			}
 		}
 	}
 	return nil
@@ -144,40 +167,39 @@ func appendHotCall(out []byte, site loopSite, counter, index int) []byte {
 // 仅在解码器报告的指令边界操作，避免改动常量、SIMD 数据或跳转表。
 // Private functions precede all original functions. Relocate call and ref.func
 // only at decoded instruction boundaries, never inside constants, SIMD or tables.
-func (b *loopBody) rewrite(shift, first int) ([]byte, error) {
-	header := b.original
-	groups, err := header.number()
-	if err != nil {
-		return nil, err
-	}
-	out := binary.AppendUvarint(nil, uint64(groups)+uint64(len(b.sites)))
-	out = append(out, header[:len(header)-len(b.ops)]...)
-	for range b.sites {
-		out = append(out, 1, 0x7f)
-	}
-	next := 0
-	for s := b.ops; len(s) > 0; {
-		before := s
-		if _, err := s.instruction(); err != nil {
-			return nil, err
+func (b *loopBody) rewrite(out []byte, shift, first int) []byte {
+	if len(b.sites) == 0 {
+		out = append(out, b.original[:len(b.original)-len(b.ops)]...)
+	} else {
+		header := b.original
+		groups, _ := header.number() // 已在 scan 中解码。Already decoded by scan.
+		out = binary.AppendUvarint(out, uint64(groups)+uint64(len(b.sites)))
+		out = append(out, header[:len(header)-len(b.ops)]...)
+		for range b.sites {
+			out = append(out, 1, 0x7f)
 		}
-		if next < len(b.sites) && b.sites[next].offset == len(b.ops)-len(before) {
-			out = appendHotCall(out, b.sites[next], b.locals+next, first+next)
+	}
+	// 合并两个按字节偏移排序的列表。只复制变动点之间的连续区间。
+	// Merge the two sorted offset lists, copying untouched spans in bulk.
+	start, next := 0, 0
+	refs := b.refs
+	for len(refs) > 0 || next < len(b.sites) {
+		if next < len(b.sites) && (len(refs) == 0 || b.sites[next].offset < int(refs[0])) {
+			site := b.sites[next]
+			out = append(out, b.ops[start:site.offset]...)
+			out = appendHotCall(out, site, b.locals+next, first+next)
+			start = site.offset + 2 // br_if 0
 			next++
-		} else if before[0] == 0x10 || before[0] == 0xd2 {
-			idx, n := binary.Uvarint(before[1:])
-			if n <= 0 || n+1 != len(before)-len(s) {
-				return nil, malformed
-			}
-			out = binary.AppendUvarint(append(out, before[0]), idx+uint64(shift))
 		} else {
-			out = append(out, before[:len(before)-len(s)]...)
+			off := int(refs[0]) + 1
+			refs = refs[1:]
+			idx, n := binary.Uvarint(b.ops[off:]) // scan 已验证为 u32。Validated u32.
+			out = append(out, b.ops[start:off]...)
+			out = binary.AppendUvarint(out, idx+uint64(shift))
+			start = off + n
 		}
 	}
-	if next != len(b.sites) {
-		return nil, malformed
-	}
-	return out, nil
+	return append(out, b.ops[start:]...)
 }
 
 func extendVector(src section, extra int) ([]byte, section, uint32, error) {
@@ -314,7 +336,7 @@ func instrumentLoops(data []byte) ([]byte, []*builtinjit.WasmLoop) {
 			sections[id] = payload
 		}
 	}
-	if !bytes.Contains(sections[10], []byte{0x03, 0x40}) {
+	if !bytes.Contains(sections[10], []byte{0x03, 0x40}) || !bytes.Contains(sections[10], []byte{0x0d, 0, 0x0b}) {
 		return nil, nil
 	}
 	params, err := parameters(sections[1])
@@ -329,6 +351,9 @@ func instrumentLoops(data []byte) ([]byte, []*builtinjit.WasmLoop) {
 	}
 	bodies := make([]loopBody, count)
 	var loops []*builtinjit.WasmLoop
+	// 函数引用的偏移只追加一次，每个函数保留自己的一段。
+	// Keep disjoint spans of one append-only reference buffer.
+	refs := make([]uint32, 0, len(code)/64)
 	for i := range bodies {
 		idx, err := decl.number()
 		if err != nil || uint64(idx) >= uint64(len(params)) {
@@ -338,9 +363,11 @@ func instrumentLoops(data []byte) ([]byte, []*builtinjit.WasmLoop) {
 		if b.original, err = code.block(); err != nil {
 			return nil, nil
 		}
+		b.refs = refs
 		if b.scan(params[idx], maxLoopSites-len(loops)) != nil {
 			return nil, nil
 		}
+		refs = b.refs[len(b.refs):]
 		for _, site := range b.sites {
 			loops = append(loops, site.kernel)
 		}
@@ -377,24 +404,34 @@ func instrumentLoops(data []byte) ([]byte, []*builtinjit.WasmLoop) {
 			return nil, nil
 		}
 	}
-	rewritten := binary.AppendUvarint(nil, uint64(count))
-	first := 0
-	for i := range bodies {
-		body, err := bodies[i].rewrite(shift, first)
-		if err != nil {
-			return nil, nil
-		}
-		rewritten = appendBlock(rewritten, body)
-		first += len(bodies[i].sites)
-	}
-	sections[10] = rewritten
 	// 数据计数节在代码节之前。自定义调试节含原始偏移，不带入执行副本。
 	// Data-count precedes code. Drop custom debugging metadata tied to the old offsets.
-	out := append([]byte(nil), data[:8]...)
-	for _, id := range []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 10, 11} {
+	out := append(make([]byte, 0, len(data)+shift*192), data[:8]...)
+	for _, id := range []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 12} {
 		if payload := sections[id]; payload != nil {
 			out = appendBlock(append(out, id), payload)
 		}
+	}
+	// 直接在输出缓冲区内生成代码节。预留 u32 长度的最大编码宽度，最后原地回填。
+	// Emit into the final module. Reserve five bytes for the u32 size and compact it in place.
+	out = append(out, 10)
+	size := len(out)
+	out = binary.AppendUvarint(append(out, 0, 0, 0, 0, 0), uint64(count))
+	first := 0
+	var scratch []byte
+	for i := range bodies {
+		b := &bodies[i]
+		if len(b.sites) == 0 && len(b.refs) == 0 {
+			out = appendBlock(out, b.original)
+			continue
+		}
+		scratch = b.rewrite(scratch[:0], shift, first)
+		out = appendBlock(out, scratch)
+		first += len(b.sites)
+	}
+	out = appendBlock(out[:size], out[size+5:])
+	if sections[11] != nil {
+		out = appendBlock(append(out, 11), sections[11])
 	}
 	if err := checkSections(out, &moduleShape{}); err != nil {
 		return nil, nil

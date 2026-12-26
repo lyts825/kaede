@@ -12,6 +12,7 @@ import (
 // program 保存已验证但尚未运行的代码。
 // 此时没有挂载目录、应用环境、用户内存或打开的应用句柄。
 type program struct {
+	hybrid   *hybridPlan // 本次运行独占的并行校验副本。Private to this run.
 	rt       wazero.Runtime
 	mod      wazero.CompiledModule
 	shape    moduleShape
@@ -19,7 +20,13 @@ type program struct {
 }
 
 // close 用独立上下文释放整个运行时，即使原命令已取消也能执行清理。
-func (p *program) close() error { return p.rt.Close(context.Background()) }
+func (p *program) close() error {
+	err := p.rt.Close(context.Background())
+	if p.hybrid != nil {
+		return errors.Join(err, p.hybrid.close())
+	}
+	return err
+}
 
 // PreparedModules 在同一条命令的构建和运行或测试阶段间移交校验结果。
 // 每个运行时只有一个所有者，命令结束时统一关闭未取走的模块，包括跳过的测试。零值可用。

@@ -276,6 +276,7 @@ func (c *compiler) parseLoop(counted bool) {
 	c.loop = &loop{next: start}
 	if !counted || c.here().s != ";" {
 		exit := c.branch("zero", c.condition(), 0)
+		c.code[exit].loopGuard = true
 		c.loop.breaks = append(c.loop.breaks, exit)
 	}
 	if counted {
