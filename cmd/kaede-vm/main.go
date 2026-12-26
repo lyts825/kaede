@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -101,6 +102,17 @@ func run() int {
 			err = json.NewEncoder(os.Stdout).Encode(m)
 		}
 	} else {
+		// 混合引擎启动时要同时校验两份模块。仅在独立进程、未挂载目录时
+		// 放宽回收阈值，避免文件处理任务长期持有较大的堆。保留用户的内存设置。
+		// The standalone hybrid engine can validate two modules at once. Allow
+		// startup headroom without enlarging the heap for file processing.
+		// Leave explicit GOGC, GOMEMLIMIT, and embedded callers untouched.
+		g := opt.Grants
+		directories := len(g.Read) + len(g.Write) + len(g.Manage)
+		if _, set := os.LookupEnv("GOGC"); !set && opt.Engine == wasirun.Hybrid && directories == 0 {
+			previous := debug.SetGCPercent(200)
+			defer debug.SetGCPercent(previous)
+		}
 		err = wasirun.Run(ctx, file, opt)
 		if *stats {
 			_ = json.NewEncoder(os.Stderr).Encode(opt.HybridStats)

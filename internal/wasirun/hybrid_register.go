@@ -260,9 +260,10 @@ func registerCandidate(body section, sig funcSignature) *registerFunc {
 	if !memory || !exit || depth != 0 || len(f.code) < 7 {
 		return nil
 	}
-	result := f
-	result.code = append([]regOp(nil), f.code...)
-	return &result
+	return &registerFunc{
+		code: append([]regOp(nil), f.code...),
+		regs: f.regs, locals: locals, params: f.params, global: f.global,
+	}
 }
 
 type pendingStore struct {

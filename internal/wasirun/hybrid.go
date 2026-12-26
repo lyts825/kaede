@@ -27,8 +27,9 @@ type HybridStats struct {
 // 并行时两份校验各用一个解释器。此处不安装宿主函数，不实例化应用，也不分配可执行页。
 // Parallel validation uses independent interpreters. No host functions, guest instances or executable pages.
 type hybridPlan struct {
-	own wazero.Runtime
-	mod wazero.CompiledModule
+	own  wazero.Runtime
+	mod  wazero.CompiledModule
+	wasi wazero.CompiledModule
 	*hybridCode
 }
 
@@ -95,6 +96,11 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 		return ctx.Err()
 	}
 	original := func() error {
+		if variant.wasi != nil {
+			if _, e := wasi_snapshot_preview1.Instantiate(ctx, p.rt); e != nil {
+				return e
+			}
+		}
 		_, e := p.rt.InstantiateModule(ctx, p.mod, config)
 		return e
 	}
@@ -110,7 +116,9 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 	rt := p.rt
 	if variant.own != nil {
 		rt = variant.own
-		if _, e := wasi_snapshot_preview1.Instantiate(ctx, rt); e != nil {
+	}
+	if variant.wasi != nil {
+		if _, e := rt.InstantiateModule(ctx, variant.wasi, wazero.NewModuleConfig()); e != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -295,6 +303,17 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 	}
 	if err = p.mod.Close(ctx); err != nil {
 		return err
+	}
+	// 所有可能回退的步骤均已完成。释放原模块，若副本使用独立运行时，
+	// 则把它交给 program 统一关闭。应用入口只在选定的运行时执行一次。
+	// No fallback remains. Release the original module and hand the winning
+	// runtime to program.close before entering the guest exactly once.
+	p.mod = nil
+	if variant.own != nil {
+		if err = p.rt.Close(context.Background()); err != nil {
+			return err
+		}
+		p.rt, variant.own = rt, nil
 	}
 	_, err = rt.InstantiateModule(ctx, variant.mod, config)
 	if fault != nil {

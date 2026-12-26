@@ -365,7 +365,10 @@ func (f *functionSite) dispatch(out []byte, original uint64) []byte {
 // Private functions precede all original functions. Relocate call and ref.func
 // only at decoded instruction boundaries, never inside constants, SIMD or tables.
 func (b *loopBody) rewrite(out []byte, shift, first int) []byte {
-	count := len(b.sites)
+	// 数值循环互不嵌套。每次入口都从对应的全局热度重新载入计数器。
+	// Disjoint numeric loops reload their own heat and can share one temporary local.
+	count := min(len(b.sites), 1)
+	batchCounter := b.locals + count
 	if b.batch != nil {
 		count++
 	}
@@ -390,7 +393,7 @@ func (b *loopBody) rewrite(out []byte, shift, first int) []byte {
 		}
 		if c := b.batch; c != nil && copyFrom >= 0 && start <= c.offset && c.offset < end {
 			out = append(out, b.ops[start:c.offset]...)
-			out = c.latch(out, b.locals+len(b.sites), out[copyFrom:])
+			out = c.latch(out, batchCounter, out[copyFrom:])
 			start = c.offset + 2
 		}
 		return append(out, b.ops[start:end]...)
@@ -400,7 +403,7 @@ func (b *loopBody) rewrite(out []byte, shift, first int) []byte {
 		if next < len(b.sites) && (len(refs) == 0 || b.sites[next].start < int(refs[0])) {
 			site := b.sites[next]
 			out = span(out, site.start)
-			out = appendHotLoop(out, b.ops[site.start:site.offset], site, b.locals+next, first+next)
+			out = appendHotLoop(out, b.ops[site.start:site.offset], site, b.locals, first+next)
 			start = site.offset + 2 // br_if 0
 			next++
 		} else {
@@ -647,7 +650,7 @@ func instrumentLoops(data []byte) ([]byte, *hybridCode) {
 	var result hybridCode
 	// 函数引用的偏移只追加一次，每个函数保留自己的一段。
 	// Keep disjoint spans of one append-only reference buffer.
-	refs := make([]uint32, 0, len(code)/64)
+	refs := make([]uint32, 0, len(sections[10])/64)
 	for i := range bodies {
 		idx := pass.funcs[i].typeID
 		b := &bodies[i]
@@ -754,7 +757,6 @@ func instrumentLoops(data []byte) ([]byte, *hybridCode) {
 	size := len(out)
 	out = binary.AppendUvarint(append(out, 0, 0, 0, 0, 0), uint64(count))
 	first := 0
-	var scratch []byte
 	for i := range bodies {
 		b := &bodies[i]
 		if len(b.sites) == 0 && len(b.refs) == 0 {
@@ -767,8 +769,11 @@ func instrumentLoops(data []byte) ([]byte, *hybridCode) {
 		if len(result.functions) > 0 {
 			b.direct = &pass
 		}
-		scratch = b.rewrite(scratch[:0], shift, first)
-		out = appendBlock(out, scratch)
+		// 函数体和代码节一样直接写入最终缓冲区，避免为最大函数另留一份空间。
+		// Emit the function into the final buffer too, then compact its size prefix.
+		header := len(out)
+		out = b.rewrite(append(out, 0, 0, 0, 0, 0), shift, first)
+		out = appendBlock(out[:header], out[header+5:])
 		first += len(b.sites)
 	}
 	out = appendBlock(out[:size], out[size+5:])

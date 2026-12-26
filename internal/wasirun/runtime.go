@@ -92,8 +92,8 @@ func prepareRuntime(ctx context.Context, data []byte, hash string, overlap bool)
 	// 结构和配额检查通过后，独立准备解释器副本。原始模块的全部检查仍决定能否执行。
 	// Prepare a separate interpreter copy after structural checks. Only the original can authorize execution.
 	var variant *hybridPlan
+	var wg sync.WaitGroup
 	if overlap && shared.Maximum == 0 && shape.codeBytes >= 4<<10 && len(data) <= maxHybridBytes {
-		var wg sync.WaitGroup
 		variant = &hybridPlan{}
 		wg.Go(func() { variant.compile(ctx, data, nil) })
 		defer func() {
@@ -133,10 +133,28 @@ func prepareRuntime(ctx context.Context, data []byte, hash string, overlap bool)
 			shared.Entry = threadEntry
 		}
 	}
-	if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
-		return nil, fmt.Errorf("WASI_EXEC_FAILED: %w", err)
+	// 只在有导入或线程宿主时构造 WASI。并行副本可用时，仅编译一次宿主定义，
+	// 原模块仍逐项核对签名。副本在授权完成前不实例化任何宿主模块。
+	// For a usable parallel copy compile WASI once, checking the original imports
+	// against its definitions without installing a host in the speculative runtime.
+	var defs map[string]api.FunctionDefinition
+	if shape.functionImports != 0 || shared.Maximum != 0 {
+		wg.Wait()
+		if variant != nil && variant.mod != nil {
+			variant.wasi, err = wasi_snapshot_preview1.NewBuilder(variant.own).Compile(ctx)
+			if err == nil {
+				defs = variant.wasi.ExportedFunctions()
+			} else {
+				variant.mod = nil
+			}
+		}
+		if defs == nil {
+			if _, err := wasi_snapshot_preview1.Instantiate(ctx, rt); err != nil {
+				return nil, fmt.Errorf("WASI_EXEC_FAILED: %w", err)
+			}
+			defs = rt.Module(ABI).ExportedFunctionDefinitions()
+		}
 	}
-	defs := rt.Module(ABI).ExportedFunctionDefinitions()
 	// 逐项比对宿主定义的参数和返回类型。线程创建属于独立的 wasi 命名空间，
 	// 还要求模块提供配套的工作线程入口。
 	for _, fn := range mod.ImportedFunctions() {
