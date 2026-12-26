@@ -578,7 +578,7 @@ func parse(cmd command, args []string) (options, error) {
 		switch k {
 		case "engine":
 			if !wasirun.Engine(v).Valid() {
-				return o, usageError("--engine 仅接受 auto、interpreter 或 compiler")
+				return o, usageError("--engine 仅接受 auto、interpreter、compiler 或 hybrid")
 			}
 		case "max-threads":
 			n, err := strconv.Atoi(v)
@@ -717,6 +717,9 @@ func parse(cmd command, args []string) (options, error) {
 	}
 	if o.values["no-ide"] != "" && o.values["ide-only"] != "" {
 		return o, usageError("--no-ide 和 --ide-only 不能同时使用")
+	}
+	if o.values["engine"] == string(wasirun.Hybrid) && o.values["wasm-cache"] != "" {
+		return o, usageError("--engine hybrid 不支持 --wasm-cache")
 	}
 	if o.values["no-run"] != "" && (o.vmOptions() || o.values["fail-fast"] != "" || len(o.forward) > 0) {
 		return o, usageError("--no-run 只构建测试目标，不能同时指定运行参数、资源限制或 --fail-fast")

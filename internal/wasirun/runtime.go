@@ -21,7 +21,8 @@ import (
 // Options 描述一次运行的宿主设置。Prepared 可接收构建阶段的校验结果，
 // 权限、参数和标准流仍按本次调用重新配置。
 type Options struct {
-	PersistentCache bool // 显式启用本机机器码缓存与自动引擎计时。Opt in to local compiled code and engine timings.
+	HybridStats     *HybridStats // 可选的单次运行统计。Optional per-run hybrid counters.
+	PersistentCache bool         // 显式启用本机机器码缓存与自动引擎计时。Opt in to local compiled code and engine timings.
 	RequireManifest bool
 	Engine          Engine
 	CompilerWorkers int
@@ -200,9 +201,15 @@ func Run(ctx context.Context, file string, opt Options) error {
 // RunTarget 校验运行参数、解析授权并执行模块，同时返回识别出的目标平台。
 // 识别前以普通 WASI 为默认值，读取描述文件或验证模块后再更新目标。
 func RunTarget(ctx context.Context, file string, opt Options) (string, error) {
+	if opt.HybridStats != nil {
+		*opt.HybridStats = HybridStats{}
+	}
 	target := Target
 	if opt.Engine != "" && !opt.Engine.Valid() {
-		return target, fmt.Errorf("USAGE: engine must be auto, interpreter or compiler")
+		return target, fmt.Errorf("USAGE: engine must be auto, interpreter, compiler or hybrid")
+	}
+	if opt.Engine == Hybrid && opt.PersistentCache {
+		return target, fmt.Errorf("USAGE: --engine hybrid cannot be combined with --wasm-cache")
 	}
 	if opt.Timeout == 0 {
 		opt.Timeout = 30 * time.Second
@@ -251,7 +258,7 @@ func RunTarget(ctx context.Context, file string, opt Options) (string, error) {
 	if err := verifyImports(manifest, p.manifest); err != nil {
 		return target, err
 	}
-	if p.manifest.Threads != nil && opt.Engine == Interpreter {
+	if p.manifest.Threads != nil && (opt.Engine == Interpreter || opt.Engine == Hybrid) {
 		return target, fmt.Errorf("TARGET_UNSUPPORTED: WASI threads require the compiler engine")
 	}
 	// 策略可收紧用户请求的线程上限，不能借此增加可用线程数。
@@ -328,6 +335,8 @@ func (p *program) execute(parent context.Context, file string, data []byte, opt 
 		}
 		if group != nil {
 			err = group.run(p, config, data, plan)
+		} else if plan.engine == Hybrid {
+			err = p.runHybrid(ctx, config, data, opt.HybridStats)
 		} else {
 			err = p.runSingle(ctx, config, data, plan, opt.Engine)
 		}

@@ -25,7 +25,8 @@ func main() { os.Exit(run()) }
 func run() int {
 	opt := wasirun.Options{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, PolicyFile: os.Getenv("KAEDE_WASI_POLICY")}
 	inspect := flag.Bool("inspect", false, "print module requirements without invoking it")
-	engine := flag.String("engine", string(wasirun.Auto), "WASI execution engine: auto, interpreter or compiler")
+	engine := flag.String("engine", string(wasirun.Auto), "WASI execution engine: auto, interpreter, compiler or hybrid")
+	stats := flag.Bool("jit-stats", false, "print hybrid loop statistics as JSON to stderr")
 	flag.BoolVar(&opt.PersistentCache, "wasm-cache", false, "reuse compiled Wasm in the user cache and learn auto engine preferences")
 	showVersion := flag.Bool("version", false, "print version")
 	licenses := flag.Bool("licenses", false, "print third-party notices")
@@ -54,7 +55,18 @@ func run() int {
 	}
 	opt.Engine = wasirun.Engine(*engine)
 	if !opt.Engine.Valid() {
-		fmt.Fprintln(os.Stderr, "USAGE: engine must be auto, interpreter or compiler")
+		fmt.Fprintln(os.Stderr, "USAGE: engine must be auto, interpreter, compiler or hybrid")
+		return 2
+	}
+	if *stats {
+		if *inspect || opt.Engine != wasirun.Hybrid {
+			fmt.Fprintln(os.Stderr, "USAGE: --jit-stats requires execution with --engine hybrid")
+			return 2
+		}
+		opt.HybridStats = &wasirun.HybridStats{}
+	}
+	if opt.Engine == wasirun.Hybrid && opt.PersistentCache {
+		fmt.Fprintln(os.Stderr, "USAGE: --engine hybrid cannot be combined with --wasm-cache")
 		return 2
 	}
 	if opt.MaxThreads < 1 || opt.MaxThreads > wasirun.MaxThreads {
@@ -90,6 +102,9 @@ func run() int {
 		}
 	} else {
 		err = wasirun.Run(ctx, file, opt)
+		if *stats {
+			_ = json.NewEncoder(os.Stderr).Encode(opt.HybridStats)
+		}
 	}
 	if err == nil {
 		return 0

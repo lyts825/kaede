@@ -146,7 +146,7 @@ func (a *image) compute(i instruction) {
 		a.emit(0x48, 0x8b, 0x8f) // mov rcx,[rdi+disp32]
 		a.imm(i.y.slot * 8)
 	}
-	if cc, ok := signedCC[i.op]; ok {
+	if cc, ok := integerCC[i.op]; ok {
 		a.emit(0x48, 0x39, 0xc8) // cmp rax,rcx
 		a.set(cc)
 		return
@@ -162,7 +162,21 @@ func (a *image) compute(i instruction) {
 		case "*":
 			a.emit(0x0f, 0xaf, 0xc1)
 		}
-		a.guard(0x71, i.at, "有符号整数溢出") // jno
+		// Wasm 的整数按位宽回绕，C++ 脚本仍需检查有符号溢出。
+		// Wasm wraps at the operand width. Keep overflow guards for C++ scripts.
+		if !i.wrap {
+			a.guard(0x71, i.at, "有符号整数溢出") // jno
+		}
+	case "shl", "shr_s", "shr_u", "rotl", "rotr":
+		// x86 和 Wasm 都按操作数宽度对移位量取模。
+		// x86 masks the count to the operand width as Wasm requires.
+		a.width(i.x.kind)
+		a.emit(0xd3, shiftCode[i.op])
+	case "eqz":
+		a.emit(0x48, 0x85, 0xc0)
+		a.set(0x94)
+	case "extend_u":
+		a.emit(0x89, 0xc0) // mov eax,eax
 	case "/", "%":
 		a.divide(i)
 	case "abs", "neg":
@@ -202,7 +216,11 @@ func (a *image) width(k kind) {
 }
 func (a *image) set(cc byte) { a.emit(0x0f, cc, 0xc0, 0x0f, 0xb6, 0xc0) } // setcc al; movzx eax,al
 
-var signedCC = map[string]byte{"==": 0x94, "!=": 0x95, "<": 0x9c, "<=": 0x9e, ">": 0x9f, ">=": 0x9d}
+var integerCC = map[string]byte{
+	"==": 0x94, "!=": 0x95, "<": 0x9c, "<=": 0x9e, ">": 0x9f, ">=": 0x9d,
+	"<u": 0x92, "<=u": 0x96, ">u": 0x97, ">=u": 0x93,
+}
+var shiftCode = map[string]byte{"shl": 0xe0, "shr_s": 0xf8, "shr_u": 0xe8, "rotl": 0xc0, "rotr": 0xc8}
 
 // idiv 的两个硬件异常必须在执行前排除。余数也遵守相同的溢出规则。
 // Exclude both hardware division faults before idiv, including the remainder case.

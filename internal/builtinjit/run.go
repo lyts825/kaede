@@ -67,6 +67,12 @@ func (a *image) run(ctx context.Context, slots []uint64, out io.Writer) (err err
 			err = errors.Join(err, e)
 		}
 	}()
+	return a.execute(ctx, addr, slots, out)
+}
+
+// execute 执行已映射的代码。脚本和 Wasm 循环共用取消检查和受限的恢复入口。
+// Scripts and Wasm loops share cancellation checks and compiler-owned resumption points.
+func (a *image) execute(ctx context.Context, addr uintptr, slots []uint64, out io.Writer) (err error) {
 	// 合并连续的 << 写操作。std::endl 和所有退出路径都刷新已产生的输出。
 	// Coalesce insertions. Flush on std::endl and on all exits, including traps.
 	var buffer *bufio.Writer

@@ -23,12 +23,13 @@ type Engine string
 const (
 	Auto        Engine = "auto"
 	Interpreter Engine = "interpreter"
+	Hybrid      Engine = "hybrid" // 解释执行并即时编译热点数值循环。Interpret with native hot loops.
 	Compiler    Engine = "compiler"
 )
 
 // Valid 只接受显式列出的引擎名。选项未填写的情形由运行入口单独处理。
 func (e Engine) Valid() bool {
-	return e == Auto || e == Interpreter || e == Compiler
+	return e == Auto || e == Interpreter || e == Compiler || e == Hybrid
 }
 
 // executionPlan 将宿主编译并行度与应用线程配额分开。
@@ -43,6 +44,9 @@ type executionPlan struct {
 // planExecution 结合用户偏好、模块形态和剩余时间选择引擎，
 // 再按可用 CPU 和代码量估算编译并行度。
 func (p *program) planExecution(ctx context.Context, opt Options, a *access) executionPlan {
+	if opt.Engine == Hybrid && p.manifest.Threads == nil {
+		return executionPlan{engine: Hybrid}
+	}
 	// 共享内存指令依赖编译引擎，即使应用只允许使用一个线程也一样。
 	if p.manifest.Threads == nil && opt.Engine != Compiler &&
 		(opt.Engine == Interpreter || !p.worthCompiling(ctx, opt.Args, a)) {

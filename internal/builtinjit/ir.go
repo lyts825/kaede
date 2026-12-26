@@ -1,5 +1,5 @@
-// Package builtinjit 将数值型 C++ 子集编译为宿主机器码。每个值占用一个固定的 8 字节槽。
-// Package builtinjit compiles a numeric C++ subset to native code. Each value occupies a fixed 8-byte slot.
+// Package builtinjit 将数值型 C++ 子集和 Wasm 热点循环编译为宿主机器码。每个值占用一个固定的 8 字节槽。
+// Package builtinjit compiles a numeric C++ subset and hot Wasm loops to native code. Each value occupies a fixed 8-byte slot.
 package builtinjit
 
 import (
@@ -62,6 +62,7 @@ type instruction struct {
 	bits      uint64
 	target    int
 	text      string
+	wrap      bool // Wasm 整数按位宽回绕。Wasm integer arithmetic wraps at operand width.
 }
 
 type routine struct {
