@@ -16,12 +16,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/pelletier/go-toml/v2"
 	"kaede/internal/model"
 	"kaede/internal/platform"
 	"kaede/internal/registry"
 	"kaede/internal/resolve"
 	"kaede/internal/toolchain"
-	"github.com/pelletier/go-toml/v2"
 )
 
 // isScriptPath 根据扩展名识别单文件运行入口，命令分派时不需要先读取源码。
@@ -478,6 +478,20 @@ func runScriptCommand(ctx context.Context, scriptArg string, forwarded []string,
 	if err != nil {
 		return err
 	}
+	return runScriptWorkspace(ctx, scriptInput{path: absScript, source: srcBytes, meta: meta}, forwarded, executable, o, out, errOut)
+}
+
+// 交互会话只需解析依赖，不会在调用目录创建源文件。
+// A REPL resolves dependencies without creating a source file in the caller's directory.
+type scriptInput struct {
+	path   string
+	source []byte
+	meta   scriptMetadata
+	repl   bool
+}
+
+func runScriptWorkspace(ctx context.Context, in scriptInput, forwarded []string, executable string, o options, out, errOut io.Writer) (resultErr error) {
+	absScript, srcBytes, meta := in.path, in.source, in.meta
 	useC := scriptUsesC(absScript)
 	edition := meta.Edition
 	if o.values["edition"] != "" {
@@ -514,6 +528,17 @@ func runScriptCommand(ctx context.Context, scriptArg string, forwarded []string,
 		}
 	}
 
+	var backend string
+	if in.repl || o.values["jit"] != "" {
+		if len(meta.SystemLibraries) != 0 || len(meta.Profiles) != 0 {
+			return usageError("JIT 暂不支持 system-libraries 和自定义 profiles，请去掉 --jit 后运行")
+		}
+		var err error
+		backend, err = clangREPL(executable)
+		if err != nil {
+			return err
+		}
+	}
 	opt, err := environmentOptions(ctx, o)
 	if err != nil {
 		return err
@@ -539,7 +564,14 @@ func runScriptCommand(ctx context.Context, scriptArg string, forwarded []string,
 
 	// 使用脚本绝对路径确定缓存位置。同一脚本编辑后复用原工作区，
 	// 不同目录下的同名脚本可以分别维护锁与构建视图。
-	sum := sha256.Sum256([]byte(absScript))
+	key := absScript
+	if backend != "" {
+		key = "jit\x00" + absScript
+	}
+	if in.repl {
+		key = "repl\x00" + absScript + "\x00" + edition + "\x00" + strings.Join(o.with, "\x00")
+	}
+	sum := sha256.Sum256([]byte(key))
 	scripts := filepath.Join(cache, "scripts")
 	scriptKey := hex.EncodeToString(sum[:8])
 	scriptWorkDir := filepath.Join(scripts, scriptKey)
@@ -589,8 +621,10 @@ func runScriptCommand(ctx context.Context, scriptArg string, forwarded []string,
 
 	pkgName := initPackageName(strings.TrimSuffix(filepath.Base(absScript), filepath.Ext(absScript)))
 	srcFile := filepath.Join(srcDir, filepath.Base(absScript))
-	if err := writeFileIfChanged(srcFile, srcBytes, 0o644); err != nil {
-		return err
+	if backend == "" {
+		if err := writeFileIfChanged(srcFile, srcBytes, 0o644); err != nil {
+			return err
+		}
 	}
 	manifestBytes, err := buildScriptManifest(pkgName, filepath.Base(absScript), target, useC, edition, meta, deps)
 	if err != nil {
@@ -603,6 +637,9 @@ func runScriptCommand(ctx context.Context, scriptArg string, forwarded []string,
 
 	opt.Context, opt.Progress = ctx, o.downloadProgress(errOut)
 	o.positional, o.forward, o.releaseScript = nil, forwarded, releaseScript
+	if backend != "" {
+		return runJIT(ctx, backend, in, scriptWorkDir, executable, edition, o, opt, out, errOut)
+	}
 	// 编译器绑定仍从原脚本所在工程或目录查找，缓存工作区只承载构建输入，
 	// 不能决定用户选择的编译器。
 	o.compilerRoot = filepath.Dir(absScript)

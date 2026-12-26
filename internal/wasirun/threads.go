@@ -50,7 +50,7 @@ func newThreadGroup(ctx context.Context, stop context.CancelCauseFunc, limit int
 func (g *threadGroup) run(p *program, config wazero.ModuleConfig, data []byte, plan executionPlan) error {
 	ctx := g.ctx
 	// 即使只允许一个实例，共享内存也需要编译引擎提供的机器内存模型。
-	rt, err := compilerRuntime(ctx, true)
+	rt, err := compilerRuntime(ctx, true, plan.cacheDir)
 	if err != nil {
 		return err
 	}

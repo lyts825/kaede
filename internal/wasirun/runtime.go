@@ -21,6 +21,7 @@ import (
 // Options 描述一次运行的宿主设置。Prepared 可接收构建阶段的校验结果，
 // 权限、参数和标准流仍按本次调用重新配置。
 type Options struct {
+	PersistentCache bool // 显式启用本机机器码缓存与自动引擎计时。Opt in to local compiled code and engine timings.
 	RequireManifest bool
 	Engine          Engine
 	CompilerWorkers int
@@ -263,7 +264,7 @@ func RunTarget(ctx context.Context, file string, opt Options) (string, error) {
 
 // execute 为本次调用构造参数、标准流和文件系统，按模块类型启动单实例或线程组，
 // 最后把底层退出原因转换为命令可识别的错误。
-func (p *program) execute(parent context.Context, file string, data []byte, opt Options, a *access) error {
+func (p *program) execute(parent context.Context, file string, data []byte, opt Options, a *access) (resultErr error) {
 	if err := parent.Err(); err != nil {
 		return fmt.Errorf("WASI_RESOURCE_LIMIT: %w (timeout %s)", err, opt.Timeout)
 	}
@@ -314,7 +315,17 @@ func (p *program) execute(parent context.Context, file string, data []byte, opt 
 		return err
 	}
 	if ctx.Err() == nil {
-		plan := p.planExecution(ctx, opt, a)
+		plan, planErr := p.cachedPlan(ctx, opt, a, p.planExecution(ctx, opt, a))
+		if planErr != nil {
+			return planErr
+		}
+		if plan.history != nil {
+			defer func() {
+				if resultErr == nil {
+					plan.history.record(plan.engine)
+				}
+			}()
+		}
 		if group != nil {
 			err = group.run(p, config, data, plan)
 		} else {

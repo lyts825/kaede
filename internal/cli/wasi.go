@@ -18,7 +18,7 @@ func (o options) vmOptions() bool {
 // wasiOnlyOptions 识别只有 WASI 引擎才能处理的参数。超时另行判断，
 // 因为本机测试同样支持限时。
 func (o options) wasiOnlyOptions() bool {
-	return o.values["engine"] != "" || o.maxThreads > 0 || o.hasGrants()
+	return o.values["engine"] != "" || o.values["wasm-cache"] != "" || o.maxThreads > 0 || o.hasGrants()
 }
 
 // hasGrants 汇总环境变量和各级目录授权，任意一类非空就需要按显式权限请求处理。
@@ -30,8 +30,8 @@ func (o options) hasGrants() bool {
 // 失败时附上运行器识别的目标及文件名。
 func runWASI(ctx context.Context, file string, o options, out, errOut io.Writer) error {
 	target, err := wasirun.RunTarget(ctx, file, wasirun.Options{
-		Engine: wasirun.Engine(o.values["engine"]),
-		Args:   o.forward, Stdin: os.Stdin, Stdout: out, Stderr: errOut, Timeout: o.timeout, MaxThreads: o.maxThreads, Grants: o.grants, PolicyFile: os.Getenv("KAEDE_WASI_POLICY"),
+		Engine: wasirun.Engine(o.values["engine"]), PersistentCache: o.values["wasm-cache"] != "",
+		Args: o.forward, Stdin: os.Stdin, Stdout: out, Stderr: errOut, Timeout: o.timeout, MaxThreads: o.maxThreads, Grants: o.grants, PolicyFile: os.Getenv("KAEDE_WASI_POLICY"),
 	})
 	if err != nil {
 		return &TargetError{Triple: target, Subject: filepath.Base(file), cause: err}

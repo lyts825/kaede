@@ -34,8 +34,10 @@ func (e Engine) Valid() bool {
 // executionPlan 将宿主编译并行度与应用线程配额分开。
 // 并发测试可进一步限制每个程序的编译任务数。
 type executionPlan struct {
-	engine  Engine
-	workers int
+	cacheDir string
+	history  *engineHistory
+	engine   Engine
+	workers  int
 }
 
 // planExecution 结合用户偏好、模块形态和剩余时间选择引擎，
@@ -80,6 +82,11 @@ func (p *program) worthCompiling(ctx context.Context, args []string, a *access) 
 func (p *program) runSingle(ctx context.Context, config wazero.ModuleConfig, data []byte, plan executionPlan, requested Engine) error {
 	if plan.engine == Compiler {
 		err := p.translate(ctx, plan, data)
+		if err != nil {
+			// 回退路径不作为编译成功的计时样本。
+			// Never attribute an interpreter fallback to a successful compilation.
+			plan.history = nil
+		}
 		if err != nil && (requested == Compiler || !errors.Is(err, errCompilerUnavailable)) {
 			return err
 		}
@@ -95,6 +102,9 @@ func (p *program) runSingle(ctx context.Context, config wazero.ModuleConfig, dat
 		}
 		p.mod = mod
 	}
+	if plan.history != nil {
+		plan.history.entered = time.Now()
+	}
 	_, err := p.rt.InstantiateModule(ctx, p.mod, config)
 	return err
 }
@@ -102,7 +112,7 @@ func (p *program) runSingle(ctx context.Context, config wazero.ModuleConfig, dat
 // translate 保留原来的 WASI 宿主以便回退，先释放应用的解释器代码，再生成本机代码。
 // 编译成功后才整体切换运行时，避免两份大型应用代码同时驻留。
 func (p *program) translate(ctx context.Context, plan executionPlan, data []byte) error {
-	rt, err := compilerRuntime(ctx, false)
+	rt, err := compilerRuntime(ctx, false, plan.cacheDir)
 	if err != nil {
 		return err
 	}
@@ -134,7 +144,7 @@ var errCompilerUnavailable = errors.New("TARGET_UNSUPPORTED: WASI compiler unava
 
 // compilerRuntime 检查宿主架构并创建编译运行时。仅在创建和编译阶段捕获异常，
 // 应用开始执行后即使首条指令也可能产生外部影响，不能重启执行。
-func compilerRuntime(ctx context.Context, threads bool) (rt wazero.Runtime, err error) {
+func compilerRuntime(ctx context.Context, threads bool, cacheDir string) (rt wazero.Runtime, err error) {
 	if runtime.GOARCH != "amd64" || !cpu.X86.HasSSE41 {
 		return nil, fmt.Errorf("%w: x86-64 with SSE4.1 required", errCompilerUnavailable)
 	}
@@ -151,7 +161,16 @@ func compilerRuntime(ctx context.Context, threads bool) (rt wazero.Runtime, err 
 	if threads {
 		cfg = cfg.WithCoreFeatures(api.CoreFeaturesV2 | experimental.CoreFeaturesThreads)
 	}
-	rt = wazero.NewRuntimeWithConfig(ctx, cfg.WithMemoryLimitPages(maxMemoryPages).WithCloseOnContextDone(true))
+	cfg = cfg.WithMemoryLimitPages(maxMemoryPages).WithCloseOnContextDone(true)
+	if cacheDir != "" {
+		cache, e := wazero.NewCompilationCacheWithDir(cacheDir)
+		if e != nil {
+			return nil, fmt.Errorf("CACHE_FAILED: Wasm: %w", e)
+		}
+		rt = &cachedRuntime{Runtime: wazero.NewRuntimeWithConfig(ctx, cfg.WithCompilationCache(cache)), cache: cache}
+	} else {
+		rt = wazero.NewRuntimeWithConfig(ctx, cfg)
+	}
 	if !threads {
 		_, err = wasi_snapshot_preview1.Instantiate(ctx, rt)
 	}

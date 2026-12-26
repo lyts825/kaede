@@ -26,6 +26,7 @@ func run() int {
 	opt := wasirun.Options{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr, PolicyFile: os.Getenv("KAEDE_WASI_POLICY")}
 	inspect := flag.Bool("inspect", false, "print module requirements without invoking it")
 	engine := flag.String("engine", string(wasirun.Auto), "WASI execution engine: auto, interpreter or compiler")
+	flag.BoolVar(&opt.PersistentCache, "wasm-cache", false, "reuse compiled Wasm in the user cache and learn auto engine preferences")
 	showVersion := flag.Bool("version", false, "print version")
 	licenses := flag.Bool("licenses", false, "print third-party notices")
 	flag.DurationVar(&opt.Timeout, "timeout", 30*time.Second, "execution time limit")
@@ -78,6 +79,10 @@ func run() int {
 	defer cancel()
 	var err error
 	if *inspect {
+		if opt.PersistentCache {
+			fmt.Fprintln(os.Stderr, "USAGE: --inspect cannot be combined with --wasm-cache")
+			return 2
+		}
 		var m wasirun.Manifest
 		m, err = wasirun.Inspect(ctx, file)
 		if err == nil {

@@ -28,6 +28,7 @@ type productRunner struct {
 	grants          wasirun.Grants
 	maxThreads      int
 	engine          wasirun.Engine
+	wasmCache       bool // 仅显式请求时在本机复用机器码。Reuse local machine code only when requested.
 	prepared        *wasirun.PreparedModules
 	compilerWorkers int
 	root, target    string
@@ -54,7 +55,7 @@ func (r productRunner) execute(ctx context.Context, name string, p build.Product
 			Args: r.args, Stdin: stdin, Stdout: out, Stderr: errOut,
 			Grants: r.grants, Timeout: timeout, MaxThreads: r.maxThreads,
 			PolicyFile: os.Getenv("KAEDE_WASI_POLICY"), RequireManifest: true,
-			Engine: r.engine, Prepared: r.prepared, CompilerWorkers: r.compilerWorkers,
+			Engine: r.engine, PersistentCache: r.wasmCache, Prepared: r.prepared, CompilerWorkers: r.compilerWorkers,
 		})
 		return path, time.Since(started), err
 	}

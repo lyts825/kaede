@@ -277,6 +277,8 @@ func (inv Invocation) RunContext(ctx context.Context, out, errOut io.Writer) (re
 		return err
 	}
 	switch name {
+	case "repl":
+		return replCommand(ctx, inv.Executable, o, out, errOut)
 	case "venv":
 		return venvCommand(ctx, o, inv.Executable, out, errOut)
 	case "exec", "shell":
@@ -289,15 +291,20 @@ func (inv Invocation) RunContext(ctx context.Context, out, errOut io.Writer) (re
 		}
 		for key := range o.values {
 			switch key {
-			case "allow-env", "allow-dir", "allow-write-dir", "allow-manage-dir", "timeout", "engine", "max-threads", "quiet", "verbose":
+			case "allow-env", "allow-dir", "allow-write-dir", "allow-manage-dir", "timeout", "engine", "wasm-cache", "max-threads", "quiet", "verbose":
 			default:
 				return usageError("直接运行 .wasm 时不支持 --%s", key)
 			}
 		}
 		return runWASI(ctx, o.positional[0], o, out, errOut)
 	}
+	if name == "run" && o.values["jit"] != "" {
+		if err := validateJITOptions(o); err != nil {
+			return err
+		}
+	}
 	if name == "run" && o.vmOptions() && (o.values["script"] != "" || o.values["cmake"] != "" || len(o.positional) > 0 && isScriptPath(o.positional[0])) {
-		return usageError("执行引擎、运行权限、线程上限和运行超时仅适用于 WASI 应用")
+		return usageError("执行引擎、Wasm 缓存、运行权限、线程上限和运行超时仅适用于 WASI 应用")
 	}
 	// 脚本自带依赖声明。先分流脚本的编辑与运行命令，避免要求脚本所在目录必须有工程清单。
 	if (name == "add" || name == "remove") && o.values["script"] != "" {
@@ -453,7 +460,7 @@ func (inv Invocation) RunContext(ctx context.Context, out, errOut io.Writer) (re
 		}
 	}
 	if (name == "run" && o.vmOptions() || name == "test" && o.wasiOnlyOptions()) && !model.IsWASI(o.values["target"]) {
-		return usageError("执行引擎、运行权限、线程上限和运行超时仅适用于 WASI 应用")
+		return usageError("执行引擎、Wasm 缓存、运行权限、线程上限和运行超时仅适用于 WASI 应用")
 	}
 	// 仅在没有显式指定工程时从当前目录推断成员。编辑依赖与选择构建目标使用不同的成员参数。
 	if activeMember != "" && o.values["project"] == "" {
@@ -1202,7 +1209,7 @@ func buildCommand(ctx context.Context, name, mode, root, executable string, o op
 	}
 	runner := productRunner{
 		executable: executable, root: root, target: target, tools: tools, args: o.forward,
-		grants: o.grants, maxThreads: o.maxThreads, engine: wasirun.Engine(o.values["engine"]), prepared: buildOpt.PreparedWASI,
+		grants: o.grants, maxThreads: o.maxThreads, engine: wasirun.Engine(o.values["engine"]), wasmCache: o.values["wasm-cache"] != "", prepared: buildOpt.PreparedWASI,
 	}
 	if name == "test" {
 		subject, err := runTests(ctx, runner, products, opt.Profile, started, o, out, errOut)
