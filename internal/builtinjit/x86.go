@@ -211,6 +211,8 @@ func (a *image) compute(i instruction) {
 	case "eqz":
 		a.emit(0x48, 0x85, 0xc0)
 		a.set(0x94)
+	case "clz", "ctz", "popcnt", "extend8_s", "extend16_s", "extend32_s":
+		a.bitOp(i, 0, 0)
 	case "extend_u":
 		a.emit(0x89, 0xc0) // mov eax,eax
 	case "divConst", "remConst", "udivConst", "uremConst":

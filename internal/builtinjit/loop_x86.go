@@ -159,6 +159,9 @@ func (a *image) regCompute(i instruction, d, x, y location, literalY bool, frame
 			a.regOp(integer, d, x, 0x8b)
 		}
 		return true
+	case "clz", "ctz", "popcnt", "extend8_s", "extend16_s", "extend32_s":
+		a.bitOp(i, d, x)
+		return true
 	case "extend_u":
 		a.regOp(integer, d, x, 0x8b) // 32 位写操作清空高位。A 32-bit write clears the upper half.
 		return true

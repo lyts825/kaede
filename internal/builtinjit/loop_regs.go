@@ -97,9 +97,14 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 		// A literal bound must be initialized even when its comparison is dead.
 		use(value{limit, integer}, len(code)+1)
 	}
+	free := loopRegs{gp: 1<<0 | 1<<2 | 1<<9 | 1<<10 | 1<<11, fp: 0x1f}
 	for i := len(code) - 1; i >= 0; i-- {
 		v := code[i]
 		if live[v.dst.slot].last != 0 || v.dst.kind == invalid {
+			if v.dividesConstant() && v.divisionPlan().WideMultiply() {
+				// MUL/IMUL writes DX:AX even when its result goes to another register.
+				free.gp &^= 1<<0 | 1<<2
+			}
 			use(v.x, i+1)
 			use(v.y, i+1)
 			if v.op == "select" {
@@ -121,7 +126,6 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 		a.emit(0x45, 0x31, 0xc0)                // xor r8d,r8d
 		t.reducePrefix(a, live)
 	}
-	free := loopRegs{gp: 1<<0 | 1<<2 | 1<<9 | 1<<10 | 1<<11, fp: 0x1f}
 	var home [maxLoopLocals]location
 	for j, in := range t.inputs {
 		k := in.kind

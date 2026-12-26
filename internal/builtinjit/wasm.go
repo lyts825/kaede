@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"slices"
+
+	"golang.org/x/sys/cpu"
 )
 
 // 每个循环有独立的局部槽和机器码，不持有 Wasm 线性内存、模块指针或宿主能力。
@@ -76,6 +78,16 @@ func scalarOp(b byte) wasmOp {
 			k = wide
 		}
 		return wasmOp{[...]string{"==", "!=", "<", "<u", ">", ">u", "<=", "<=u", ">=", ">=u"}[b-0x46], k, integer, false}
+	case b >= 0x67 && b <= 0x69 || b >= 0x79 && b <= 0x7b:
+		k := integer
+		if b >= 0x79 {
+			b -= 0x79 - 0x67
+			k = wide
+		}
+		if b == 0x69 && !cpu.X86.HasPOPCNT {
+			return wasmOp{}
+		}
+		return wasmOp{[...]string{"clz", "ctz", "popcnt"}[b-0x67], k, k, true}
 	case b >= 0x6a && b <= 0x78 || b >= 0x7c && b <= 0x8a:
 		k := integer
 		if b >= 0x7c {
@@ -102,6 +114,13 @@ func scalarOp(b byte) wasmOp {
 		return wasmOp{"extend_u", integer, wide, true}
 	case b == 0xb7:
 		return wasmOp{"move", integer, real, true}
+	case b >= 0xc0 && b <= 0xc4:
+		k := integer
+		if b >= 0xc2 {
+			b -= 2
+			k = wide
+		}
+		return wasmOp{[...]string{"extend8_s", "extend16_s", "extend32_s"}[b-0xc0], k, k, true}
 	case b == 0xb9:
 		return wasmOp{"move", wide, real, true}
 	}
