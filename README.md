@@ -101,6 +101,57 @@ printf("size=%zu\n", a.size());
 
 Clang JIT 脚本和原生脚本分别保存依赖锁。会话再按工作目录、语言标准和临时依赖区分。首次运行可加 `--offline`，随后可用相同的参数和 `--frozen` 重放依赖。会话内的变量和定义只在当前进程有效。
 
+## 用内置 JIT 加速 Wasm 热点循环
+
+在 Windows x64 或 Linux x86-64 上，单线程 Wasm 应用可以显式选择 `--engine hybrid`。虚拟机先解释执行。在一次函数调用中，同一个候选循环累计跳回开头 32 次后，Kaede 用内置 JIT 编译后续迭代。该实例再次进入热点时可以复用机器码。退出实例后释放机器码。
+
+```sh
+kaede run ./guide.wasm --engine hybrid
+kaede test --env-name portable --frozen --engine hybrid
+kaede-vm --engine hybrid --jit-stats guide.wasm
+```
+
+只有独立运行器提供 `--jit-stats`。它把一行 JSON 写到标准错误，不改变应用的标准输出。下例表示找到 7 个候选循环，其中 1 个达到阈值并执行了 1 次原生调用。一次调用可完成多次迭代。`fallbacks` 记录安装或编译失败后继续解释执行的次数。
+
+```json
+{"candidates":7,"compiled":1,"calls":1,"fallbacks":0}
+```
+
+内置 JIT 只接收局部变量的副本，支持部分 `i32`、`i64` 和 `f64` 算术、比较与类型转换，以及整数移位和位运算。读写线性内存、调用函数或包含整数除法的循环仍由解释器执行。模块校验、权限检查、超时和输出限制照常生效。执行出错时不会重跑应用。
+
+短任务可能因扫描和校验多花时间。建议先比较同一输入下的总耗时。`auto` 仍在解释器和整模块编译器之间选择。`hybrid` 不能与 `--wasm-cache` 同用，多线程应用仍需编译器。
+
+### 从 C++ 工程观察热点编译
+
+将对应主机的 WASI SDK 35 归档路径写入环境变量 `KAEDE_WASI_SDK` 后，运行 `kaede init jithot --portable`，进入 `jithot` 目录。把 `src/main.cpp` 换成下面的代码。循环次数由命令行指定。
+
+```cpp
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+
+int main(int argc, char** argv) {
+    auto n = argc > 1 ? std::strtoul(argv[1], nullptr, 10) : 3000000UL;
+    std::uint32_t x = 0x9e3779b9u;
+    for (unsigned long i = 0; i < n; ++i) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+    }
+    std::printf("%u\n", x);
+}
+```
+
+```sh
+kaede lock --offline
+kaede fetch --all-targets --offline
+kaede run --env-name portable --frozen --engine hybrid -- 3000000
+kaede build --env-name portable --frozen --bundle
+kaede-vm --engine hybrid --jit-stats .kaede/dist/wasm32-wasip1/release/jithot/jithot.wasm 3000000
+```
+
+两个运行命令都输出 `4077156488`。将最后的参数改为 `3`，结果为 `2075758394`。观察两次统计中的 `compiled` 和 `calls`。编译器可能展开循环，因此源码中的迭代次数与 Wasm 中的回跳次数不一定相同。
+
 ## 复用 Wasm 机器码
 
 `--wasm-cache` 只用于 Wasm。首次编译会写入本机缓存，后续运行可复用机器码。省略这个选项或指定 `--engine interpreter` 时，运行器不读写机器码缓存。显式选择 `compiler` 时只复用机器码，`auto` 还会参考同一模块以相同参数成功运行的耗时。
@@ -114,6 +165,10 @@ kaede-vm --wasm-cache guide.wasm
 每次运行仍会检查模块、导入和权限。引擎选择只在启动前发生，每次调用只执行一次应用。多线程模块始终使用编译器。
 
 缓存位于 Windows 的 `%LOCALAPPDATA%\kaede-wasm-v1` 或 Linux 的 `$XDG_CACHE_HOME/kaede-wasm-v1`。Linux 未设置 `XDG_CACHE_HOME` 时使用 `~/.cache/kaede-wasm-v1`。这个目录与工程的 `--cache-dir` 分开。**请保持缓存私有，禁止向应用挂载缓存目录、其父目录或子目录。** 清理前先退出使用缓存的进程，移除 `kaede-wasm-v1` 后可重新生成缓存。
+
+## 3.0.0-dev.23 变更记录
+
+2026-12-26，提交 `db69179` 增加 Wasm 混合执行引擎和 `kaede-vm --jit-stats`。原有引擎、清单、锁文件和 C++ JIT 用法保持兼容。Windows x64 和 WSL Ubuntu x86-64 各通过 79 次命令行检查。对同一个执行 300 万次移位和异或的模块，混合引擎的进程耗时中位数分别为 21.78 ms 和 15.59 ms，解释器分别为 197.66 ms 和 185.69 ms。仅执行 3 次时，两端均以解释器最快。
 
 ## 3.0.0-dev.22 变更记录
 
