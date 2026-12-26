@@ -26,6 +26,16 @@ kaede export --help
 
 已有工程迁移时，先备份原清单、锁文件和本地配置，再使用 **kaede.toml** 与 **kaede.lock**。环境变量使用 **KAEDE_*** 前缀，构建状态保存在 **.kaede/**。C++ 包标识与头文件仍可使用 **cpx/**。
 
+## 用 KCC 和原生工具链混合编译
+
+从仓库根目录运行[示例工程](examples/kcc/kaede.toml)。KCC 将 C 函数直接编译成 x86-64 目标文件。原生工具链编译使用标准库的 C++ 入口，再链接两个文件。输出的最后一行应为 `100 -> 338350`。
+
+```sh
+kaede run --project examples/kcc --release --kcc --frozen -v
+```
+
+在 `build`、`run` 和 `test` 中，`--kcc` 按源文件启用内置编译器。省略该选项时，工程沿用原来的构建方式。要单独生成目标文件，请用 `kaede compile`。可用参数、回退条件和链接要求见 [KCC 设计与使用说明](internal/kcc/README.md)。
+
 ## 内置 C++ 即时编译
 
 在 Windows x64 或 Linux x86-64 上，`--jit=builtin` 可直接运行数值型 C++ 脚本。Kaede 解析源码并生成中间指令，再把指令编译成 x86-64 机器码，在当前进程中执行。内置后端不查找 Clang，也不创建依赖锁或磁盘代码缓存。请只运行可信代码。
@@ -175,6 +185,12 @@ kaede-vm --wasm-cache guide.wasm
 每次运行仍会检查模块、导入和权限。引擎选择只在启动前发生，每次调用只执行一次应用。多线程模块始终使用编译器。
 
 缓存位于 Windows 的 `%LOCALAPPDATA%\kaede-wasm-v1` 或 Linux 的 `$XDG_CACHE_HOME/kaede-wasm-v1`。Linux 未设置 `XDG_CACHE_HOME` 时使用 `~/.cache/kaede-wasm-v1`。这个目录与工程的 `--cache-dir` 分开。**请保持缓存私有，禁止向应用挂载缓存目录、其父目录或子目录。** 清理前先退出使用缓存的进程，移除 `kaede-wasm-v1` 后可重新生成缓存。
+
+## 3.0.0-dev.25.kcc.1 项目内置编译器
+
+2026-12-27，提交 `59b9dbc` 在 `dev.25` 的基础上增加 KCC。它支持一部分 C 和 C++ 整数函数，能写出 ELF 和 COFF 目标文件。含头文件、模板、指针或函数调用的源码仍由原生工具链处理。现有工程的默认编译器、清单和锁文件格式保持不变。
+
+混合示例通过了 LLVM-MinGW、MSVC、Clang（MSVC ABI）、GCC/G++ 和 Zig 的 Clang 驱动验证。Windows x64 和 WSL Ubuntu x86-64 各完成 2,170,880 次结果对照，均与对应平台的原生编译结果一致。本地开发包包含原生工具链，不含离线库注册表。
 
 ## 3.0.0-dev.25 JIT 与虚拟机联合优化
 
