@@ -302,8 +302,7 @@ func (inv Invocation) RunContext(ctx context.Context, out, errOut io.Writer) (re
 		if err := validateJITOptions(o); err != nil {
 			return err
 		}
-	}
-	if name == "run" && o.vmOptions() && (o.values["script"] != "" || o.values["cmake"] != "" || len(o.positional) > 0 && isScriptPath(o.positional[0])) {
+	} else if name == "run" && o.vmOptions() && (o.values["script"] != "" || o.values["cmake"] != "" || len(o.positional) > 0 && isScriptPath(o.positional[0])) {
 		return usageError("执行引擎、Wasm 缓存、运行权限、线程上限和运行超时仅适用于 WASI 应用")
 	}
 	// 脚本自带依赖声明。先分流脚本的编辑与运行命令，避免要求脚本所在目录必须有工程清单。

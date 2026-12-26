@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
+	"kaede/internal/builtinjit"
 	"kaede/internal/model"
 	"kaede/internal/platform"
 	"kaede/internal/registry"
@@ -470,6 +471,9 @@ func runScriptCommand(ctx context.Context, scriptArg string, forwarded []string,
 	if !info.Mode().IsRegular() {
 		return usageError("脚本路径 %q 应指向普通源文件", scriptArg)
 	}
+	if o.values["jit"] == "builtin" && info.Size() > builtinjit.MaxSource {
+		return usageError("内置 JIT 脚本不能超过 %d 字节", builtinjit.MaxSource)
+	}
 	srcBytes, err := os.ReadFile(absScript)
 	if err != nil {
 		return err
@@ -510,6 +514,9 @@ func runScriptWorkspace(ctx context.Context, in scriptInput, forwarded []string,
 		}
 	} else if model.CXXLevel(edition) == 0 {
 		return usageError("C++ 脚本不支持标准 %q", edition)
+	}
+	if o.values["jit"] == "builtin" {
+		return runBuiltin(ctx, in, forwarded, edition, o, out, errOut)
 	}
 
 	// 临时依赖覆盖同名内联声明，沿用原名称的大小写。这里修改的是副本，

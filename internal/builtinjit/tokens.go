@@ -1,0 +1,97 @@
+package builtinjit
+
+import (
+	"strings"
+	"text/scanner"
+)
+
+type token struct {
+	position
+	s   string
+	tag rune
+}
+
+// 复用标准库的注释、字符串和位置处理。只合并源码中相邻的运算符。
+// Reuse comment, literal and position handling. Combine operators only when contiguous.
+func tokenize(source string) []token {
+	if len(source) > MaxSource {
+		position{1, 1}.fail("源码超过 %d 字节", MaxSource)
+	}
+	var lex scanner.Scanner
+	lex.Init(strings.NewReader(source))
+	lex.Mode = scanner.ScanIdents | scanner.ScanInts | scanner.ScanFloats | scanner.ScanStrings | scanner.ScanChars | scanner.ScanComments | scanner.SkipComments
+	lex.Error = func(s *scanner.Scanner, msg string) {
+		p := s.Pos()
+		position{p.Line, p.Column}.fail("%s", msg)
+	}
+	var tokens []token
+	for {
+		tag := lex.Scan()
+		t := token{position{lex.Line, lex.Column}, lex.TokenText(), tag}
+		if len(tokens) >= maxOps*4 {
+			t.fail("词法单元过多")
+		}
+		if tag == scanner.EOF {
+			return append(tokens, t)
+		}
+		if tag > 0 {
+			switch t.s + string(lex.Peek()) {
+			case "++", "--", "+=", "-=", "*=", "/=", "%=", "<=", ">=", "==", "!=", "&&", "||", "::", "<<", ">>", "&=", "|=", "^=":
+				t.s += string(lex.Next())
+			}
+		} else if tag == scanner.Int && (lex.Peek() == 'l' || lex.Peek() == 'L') {
+			suffix := lex.Next()
+			if lex.Peek() != suffix {
+				t.fail("长整数请使用 LL 后缀")
+			}
+			lex.Next()
+			t.s += "LL"
+		}
+		tokens = append(tokens, t)
+	}
+}
+
+func (c *compiler) here() token { return c.tokens[0] }
+func (c *compiler) pop() token {
+	t := c.here()
+	if t.tag == scanner.EOF {
+		t.fail("源码意外结束")
+	}
+	c.tokens = c.tokens[1:]
+	return t
+}
+
+func (c *compiler) accept(s string) bool {
+	if c.here().s != s {
+		return false
+	}
+	c.pop()
+	return true
+}
+
+func (c *compiler) expect(s string) {
+	if !c.accept(s) {
+		c.here().fail("需要 %q，读到 %q", s, c.here().s)
+	}
+}
+
+func (c *compiler) name() token {
+	t := c.pop()
+	if t.tag != scanner.Ident || isType(t.s) {
+		t.fail("需要标识符，读到 %q", t.s)
+	}
+	switch t.s {
+	case "true", "false", "if", "else", "while", "for", "return", "break", "continue", "const", "void", "std", "using", "namespace", "static", "unsigned", "float", "char", "short", "switch", "case", "default", "do", "class", "struct", "new", "delete", "nullptr", "this", "sizeof", "template", "enum", "union", "goto", "typedef", "constexpr", "typename", "extern", "inline", "volatile", "signed", "static_cast":
+		t.fail("不能将 %q 用作变量或函数名", t.s)
+	}
+	return t
+}
+
+func (c *compiler) enter() {
+	c.depth++
+	if c.depth > maxDepth {
+		c.here().fail("语法嵌套超过 %d 层", maxDepth)
+	}
+}
+
+func (c *compiler) leave() { c.depth-- }

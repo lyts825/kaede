@@ -1,0 +1,334 @@
+package builtinjit
+
+import (
+	"strconv"
+	"strings"
+	"text/scanner"
+)
+
+func isType(s string) bool {
+	switch s {
+	case "int", "long", "double", "bool", "auto":
+		return true
+	}
+	return false
+}
+
+func (c *compiler) scalar() kind {
+	t := c.pop()
+	switch t.s {
+	case "int":
+		return integer
+	case "double":
+		return real
+	case "bool":
+		return boolean
+	case "long":
+		c.expect("long")
+		c.accept("int")
+		return wide
+	}
+	t.fail("需要 int、long long、bool 或 double，读到 %q", t.s)
+	return invalid
+}
+
+func (c *compiler) unit() {
+	for c.here().tag != scanner.EOF {
+		if c.accept("#") {
+			// 只识别内置名称，不打开任何头文件或执行宏。
+			// Recognize built-ins without opening headers or expanding macros.
+			c.expect("include")
+			c.expect("<")
+			h := c.pop()
+			if h.s != "iostream" && h.s != "cmath" {
+				h.fail("内置 JIT 不支持头文件 %q", h.s)
+			}
+			c.expect(">")
+			if c.here().tag != scanner.EOF && c.here().line == h.line {
+				c.here().fail("include 行存在多余内容")
+			}
+			continue
+		}
+		if !c.interactive || c.startsFunction() {
+			result := c.scalar()
+			name := c.name()
+			if name.s == "main" {
+				if c.interactive || result != integer {
+					name.fail("脚本入口必须是 int main()")
+				}
+				c.expect("(")
+				c.accept("void")
+				c.expect(")")
+				c.result = c.literal(integer, 0)
+				c.body(true)
+				if c.here().tag != scanner.EOF {
+					c.here().fail("请把 main 放在文件末尾")
+				}
+				return
+			}
+			c.function(name, result)
+		} else {
+			c.statement(true)
+		}
+	}
+	if !c.interactive {
+		c.here().fail("缺少 int main() 入口")
+	}
+}
+
+func (c *compiler) startsFunction() bool {
+	if !isType(c.here().s) {
+		return false
+	}
+	i := 1
+	if c.here().s == "long" {
+		i++
+		if len(c.tokens) > i && c.tokens[i].s == "int" {
+			i++
+		}
+	}
+	return len(c.tokens) > i+1 && c.tokens[i+1].s == "("
+}
+
+func (c *compiler) function(name token, result kind) {
+	if c.functions[name.s] != nil {
+		name.fail("函数 %s 重复定义", name.s)
+	}
+	if _, ok := c.scopes[0][name.s]; ok {
+		name.fail("%s 已是变量", name.s)
+	}
+	// 参数从槽 0 开始分配，每次调用时由 inline 重定位。
+	// Parameter slots start at zero and are relocated by inline at each call site.
+	fn := &compiler{routine: &routine{}, tokens: c.tokens, scopes: []scope{{}}, functions: c.functions}
+	fn.expect("(")
+	if !fn.accept(")") {
+		for {
+			constant := fn.accept("const")
+			k := fn.scalar()
+			param := fn.name()
+			v := fn.allocate(k)
+			fn.declare(param, binding{v, constant})
+			fn.params = append(fn.params, v)
+			if fn.accept(")") {
+				break
+			}
+			fn.expect(",")
+		}
+	}
+	fn.result = fn.allocate(result)
+	fn.body(false)
+	c.tokens = fn.tokens
+	c.retained += len(fn.code) + len(fn.params)
+	if c.retained > maxOps {
+		name.fail("函数总大小超过 %d 条指令", maxOps)
+	}
+	c.functions[name.s] = fn.routine
+}
+
+func (c *compiler) body(main bool) {
+	c.expect("{")
+	for c.here().s != "}" {
+		c.statement(false)
+	}
+	closeBrace := c.pop()
+	// main 隐式返回 0。其他函数若执行到末尾则停止，避免读到上一次调用的结果。
+	// main implicitly returns zero. Trap fallthrough in helpers instead of reusing a stale result.
+	if !main {
+		c.emit(instruction{op: "missing", at: closeBrace.position})
+	}
+	for i, ins := range c.code {
+		if ins.op == "return" {
+			c.code[i].op = "jump"
+			c.patch(i)
+		}
+	}
+}
+
+func (c *compiler) declare(name token, b binding) {
+	local := c.scopes[len(c.scopes)-1]
+	if _, ok := local[name.s]; ok || c.functions[name.s] != nil || name.s == "main" {
+		name.fail("名称 %s 已使用", name.s)
+	}
+	local[name.s] = b
+}
+
+func (c *compiler) declaration() {
+	constant := c.accept("const")
+	k := invalid
+	if !c.accept("auto") {
+		k = c.scalar()
+	}
+	for {
+		name := c.name()
+		// 先占用变量名，让自引用初始化报错，不误读外层的同名变量。
+		// Reserve the name to catch self-initialization even when shadowing another variable.
+		c.declare(name, binding{})
+		c.expect("=")
+		v := c.expression(1)
+		typ := k
+		if typ == invalid {
+			typ = v.kind
+		}
+		dst := c.allocate(typ)
+		c.assign(name.position, dst, v)
+		c.scopes[len(c.scopes)-1][name.s] = binding{dst, constant}
+		if !c.accept(",") {
+			return
+		}
+		if k == invalid {
+			name.fail("auto 每次只能声明一个变量")
+		}
+	}
+}
+
+func (c *compiler) condition() value {
+	t := c.here()
+	return c.convert(t.position, c.expression(1), boolean)
+}
+
+func (c *compiler) scoped() {
+	c.scopes = append(c.scopes, scope{})
+	c.statement(false)
+	c.scopes = c.scopes[:len(c.scopes)-1]
+}
+
+func (c *compiler) statement(top bool) {
+	c.enter()
+	defer c.leave()
+	t := c.here()
+	switch t.s {
+	case ";":
+		c.pop()
+		return
+	case "{":
+		c.pop()
+		c.scopes = append(c.scopes, scope{})
+		for !c.accept("}") {
+			c.statement(false)
+		}
+		c.scopes = c.scopes[:len(c.scopes)-1]
+		return
+	case "if":
+		c.pop()
+		c.expect("(")
+		skip := c.branch("zero", c.condition(), 0)
+		c.expect(")")
+		c.scoped()
+		if c.accept("else") {
+			end := c.branch("jump", value{}, 0)
+			c.patch(skip)
+			c.scoped()
+			c.patch(end)
+		} else {
+			c.patch(skip)
+		}
+		return
+	case "for", "while":
+		c.parseLoop(c.pop().s == "for")
+		return
+	case "break", "continue":
+		c.pop()
+		if c.loop == nil {
+			t.fail("%s 只能用于循环内", t.s)
+		}
+		if t.s == "break" {
+			c.loop.breaks = append(c.loop.breaks, c.branch("jump", value{}, 0))
+		} else {
+			c.branch("jump", value{}, c.loop.next)
+		}
+	case "return":
+		c.pop()
+		if c.result.kind == invalid {
+			t.fail("return 只能用于函数内")
+		}
+		c.assign(t.position, c.result, c.expression(1))
+		c.branch("return", value{}, 0)
+	default:
+		switch {
+		case isType(t.s) || t.s == "const":
+			c.declaration()
+		case t.s == "std" && len(c.tokens) > 2 && c.tokens[2].s == "cout":
+			c.output()
+		default:
+			c.action(top)
+		}
+	}
+	if !top || c.here().tag != scanner.EOF {
+		c.expect(";")
+	}
+}
+
+// for 的增量段放在条件与循环体之间。首次进入跳过增量，continue 直接回到增量段。
+// Place the update before the body. Skip it on first entry, and target it directly on continue.
+func (c *compiler) parseLoop(counted bool) {
+	c.scopes = append(c.scopes, scope{})
+	c.expect("(")
+	if counted && !c.accept(";") {
+		if isType(c.here().s) || c.here().s == "const" {
+			c.declaration()
+		} else {
+			c.action(false)
+		}
+		c.expect(";")
+	}
+	outer := c.loop
+	start := len(c.code)
+	c.loop = &loop{next: start}
+	if !counted || c.here().s != ";" {
+		exit := c.branch("zero", c.condition(), 0)
+		c.loop.breaks = append(c.loop.breaks, exit)
+	}
+	if counted {
+		c.expect(";")
+		if c.here().s != ")" {
+			first := c.branch("jump", value{}, 0)
+			c.loop.next = len(c.code)
+			c.action(false)
+			c.branch("jump", value{}, start)
+			c.patch(first)
+		}
+	}
+	c.expect(")")
+	c.scoped()
+	c.branch("jump", value{}, c.loop.next)
+	for _, j := range c.loop.breaks {
+		c.patch(j)
+	}
+	c.loop = outer
+	c.scopes = c.scopes[:len(c.scopes)-1]
+}
+
+// 输出指令交回 Go 写入，机器码无需持有字符串指针或调用宿主库。
+// Hand output back to Go so generated code needs no string pointers or host calls.
+func (c *compiler) output() {
+	c.expect("std")
+	c.expect("::")
+	c.expect("cout")
+	for {
+		c.expect("<<")
+		t := c.here()
+		i := instruction{op: "print", at: t.position}
+		switch {
+		case t.tag == scanner.String || t.tag == scanner.Char:
+			c.pop()
+			s, err := strconv.Unquote(t.s)
+			if err != nil || strings.ContainsRune(s, 0) || t.tag == scanner.Char && len(s) != 1 {
+				t.fail("不支持的输出字面量")
+			}
+			i.text = s
+		case t.s == "std" && len(c.tokens) > 2 && c.tokens[2].s == "endl":
+			c.expect("std")
+			c.expect("::")
+			c.expect("endl")
+			i.op, i.text = "endl", "\n"
+		default:
+			// << 的优先级高于比较运算。输出比较结果时要加括号。
+			// << binds tighter than comparisons. Parenthesize comparisons in output.
+			i.x = c.expression(8)
+		}
+		c.emit(i)
+		if c.here().s != "<<" {
+			return
+		}
+	}
+}

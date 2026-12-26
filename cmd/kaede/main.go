@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"kaede/internal/builtinjit"
 	"kaede/internal/cli"
 	"kaede/internal/envshim"
 	"kaede/internal/model"
@@ -56,6 +57,11 @@ func main() {
 			// 保留子程序自己的退出信息。原生进程因信号终止时没有普通退出码，
 			// 额外记录系统状态，便于调用方区分程序失败和外部终止。
 			var child *exec.ExitError
+			var jit *builtinjit.ExitError
+			if errors.As(err, &jit) {
+				exit := int(jit.Code)
+				failure.ChildExit = &exit
+			}
 			var guest *wasirun.ExitError
 			if errors.As(err, &guest) {
 				exit := int(guest.Code)

@@ -1,0 +1,198 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"text/scanner"
+	"time"
+
+	"kaede/internal/builtinjit"
+	"kaede/internal/model"
+)
+
+// 内置后端不创建脚本工作区，也不读取外部工具、注册表或依赖锁。
+// The built-in backend needs no script workspace, external tools, registries or dependency locks.
+func validateBuiltinOptions(o options) error {
+	for _, key := range slices.Sorted(maps.Keys(o.values)) {
+		switch key {
+		case "jit", "script", "edition", "timeout", "quiet", "offline":
+		default:
+			return usageError("--jit=builtin 不支持 --%s", key)
+		}
+	}
+	if !builtinjit.Supported {
+		return phase("TARGET_UNSUPPORTED", builtinjit.ErrUnsupported)
+	}
+	return nil
+}
+
+func runBuiltin(ctx context.Context, in scriptInput, args []string, edition string, o options, out, errOut io.Writer) error {
+	if model.CXXLevel(edition) < 2011 {
+		return usageError("内置 JIT 需要 C++11 或更高标准")
+	}
+	if len(args) != 0 {
+		return usageError("--jit=builtin 只支持无参数的 int main()")
+	}
+	m := in.meta
+	if len(m.Dependencies)+len(m.Defines)+len(m.SystemLibraries)+len(m.Profiles)+len(m.Registries)+len(m.Mirrors) != 0 {
+		return usageError("--jit=builtin 的脚本元数据只支持 edition，含依赖或宏时请用 --jit 或原生编译")
+	}
+	if in.repl {
+		return builtinREPL(ctx, os.Stdin, out, errOut, o, isTerminalWriter(os.Stdin))
+	}
+	return builtinEval(ctx, nil, in.path, string(in.source), out, o.timeout)
+}
+
+func builtinEval(ctx context.Context, s *builtinjit.Session, path, source string, out io.Writer, timeout time.Duration) error {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	var err error
+	if s == nil {
+		err = builtinjit.Run(ctx, source, out)
+	} else {
+		err = s.Eval(ctx, source, out)
+	}
+	if err == nil {
+		return nil
+	}
+	var syntax *builtinjit.CompileError
+	if errors.As(err, &syntax) {
+		return phase("BUILD_FAILED", fmt.Errorf("%s:%w", path, err))
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return phase("RUN_FAILED", fmt.Errorf("内置 JIT 执行超时（%s）: %w", timeout, err))
+	}
+	return phase("RUN_FAILED", fmt.Errorf("%s:%w", path, err))
+}
+
+// 按行累计未闭合的括号，忽略字面量和注释中的括号。语法错误由编译器统一定位。
+// Track open delimiters across lines, ignoring literals and comments. Leave diagnostics to the compiler.
+type continuation struct {
+	depth   int
+	comment bool
+}
+
+func (p *continuation) more(line string) bool {
+	if p.comment {
+		_, rest, ok := strings.Cut(line, "*/")
+		if !ok {
+			return true
+		}
+		p.comment = false
+		line = rest
+	}
+	var scan scanner.Scanner
+	scan.Init(strings.NewReader(line))
+	scan.Mode = scanner.ScanStrings | scanner.ScanChars | scanner.ScanComments
+	scan.Error = func(*scanner.Scanner, string) {}
+	for tag := scan.Scan(); tag != scanner.EOF; tag = scan.Scan() {
+		switch tag {
+		case '{', '(':
+			p.depth++
+		case '}', ')':
+			p.depth--
+		case scanner.Comment:
+			text := scan.TokenText()
+			p.comment = strings.HasPrefix(text, "/*") && !strings.HasSuffix(text, "*/")
+		}
+	}
+	return p.comment || p.depth > 0
+}
+
+func builtinREPL(ctx context.Context, in io.Reader, out, errOut io.Writer, o options, terminal bool) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// 等待终端输入时也能响应 Ctrl+C。扫描器只在输入协程中使用。
+	// Keep Ctrl+C responsive while waiting for input. Only the reader goroutine owns the scanner.
+	type input struct {
+		line string
+		err  error
+	}
+	lines := make(chan input)
+	go func() {
+		defer close(lines)
+		scan := bufio.NewScanner(in)
+		scan.Buffer(nil, builtinjit.MaxSource+2)
+		for {
+			ok := scan.Scan()
+			var v input
+			if ok {
+				v.line = scan.Text()
+			} else if scan.Err() != nil {
+				v.err = scan.Err()
+			} else {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case lines <- v:
+			}
+			if !ok || strings.TrimSpace(v.line) == "%quit" {
+				return
+			}
+		}
+	}()
+	var session builtinjit.Session
+	var source strings.Builder
+	var state continuation
+	for {
+		if terminal && o.values["quiet"] == "" {
+			if source.Len() == 0 {
+				fmt.Fprint(errOut, ">>> ")
+			} else {
+				fmt.Fprint(errOut, "... ")
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return phase("RUN_FAILED", ctx.Err())
+		case v, ok := <-lines:
+			if !ok {
+				if source.Len() != 0 {
+					return phase("BUILD_FAILED", errors.New("会话输入结束时仍有未闭合的括号或注释"))
+				}
+				return nil
+			}
+			if v.err != nil {
+				return phase("RUN_FAILED", v.err)
+			}
+			switch strings.TrimSpace(v.line) {
+			case "%quit":
+				return nil
+			case "%reset":
+				session = builtinjit.Session{}
+				source.Reset()
+				state = continuation{}
+				continue
+			}
+			if source.Len()+len(v.line)+1 > builtinjit.MaxSource {
+				return usageError("单次输入不能超过 %d 字节", builtinjit.MaxSource)
+			}
+			source.WriteString(v.line)
+			source.WriteByte('\n')
+			if state.more(v.line) {
+				continue
+			}
+			err := builtinEval(ctx, &session, "<repl>", source.String(), out, o.timeout)
+			source.Reset()
+			state = continuation{}
+			if err != nil {
+				if !terminal || o.structured || ctx.Err() != nil {
+					return err
+				}
+				FormatDiagnostic(errOut, err, o.color)
+			}
+		}
+	}
+}
