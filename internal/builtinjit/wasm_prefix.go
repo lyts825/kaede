@@ -262,9 +262,12 @@ func (f *WasmFunction) runPrefix(ctx context.Context, stack []uint64) (uint64, b
 		if p.count == n && p.args[0] == seed {
 			return p.value, true, nil
 		}
+		// The first change of seed has no prior state to look up or evict.
+		// Fill its new history directly and link it only on success.
+		if p.count != 0 && p.older == nil && p.args[0] != seed {
+			p = &loopPrefix{index: p.index, state: p.state, older: p}
+		}
 		if p.count == 0 {
-			// The first call has no history to preserve. Fill the empty
-			// instance directly and discard partial samples on cancellation.
 			p.shift = uint(max(0, bits.Len32(n)-sampleBits))
 			v, err := m.run(ctx, p, checkpoint{}, n, stack)
 			if err != nil {
@@ -273,6 +276,7 @@ func (f *WasmFunction) runPrefix(ctx context.Context, stack []uint64) (uint64, b
 			}
 			p.args[0] = seed
 			p.save(n, v)
+			f.prefix = p
 			return v, true, nil
 		}
 		return f.resumePrefix(ctx, stack, n, [3]uint64{seed}, checkpoint{})
