@@ -29,6 +29,7 @@ type proofType struct {
 	k                      kind
 	readonly, fixed, slice bool
 	logical                bool // bool is supported by value only.
+	nativeLong             bool // long may have the same width as int or long long.
 	extent                 int64
 	staticExtent           bool // std::span<T, 0> differs from std::span<T>.
 	ownerRef               bool // non-owning std::unique_ptr<T>& parameter
@@ -92,6 +93,7 @@ type proofParser struct {
 	unit            *proofUnit
 	fn              *procedure
 	size            kind
+	lp64            bool
 	namesInScope    []map[string]*variable
 	blocks          []*statement
 	loopDepth, vars int
@@ -99,7 +101,7 @@ type proofParser struct {
 
 func parseProof(src Source, target string) *proofUnit {
 	u := &proofUnit{name: src.Name, cpp: src.CPP, headers: make(map[string]bool), funcs: make(map[string]*procedure)}
-	p := &proofParser{unit: u, size: u64}
+	p := &proofParser{unit: u, size: u64, lp64: target == platform.LinuxTarget}
 	if target == platform.WASITarget {
 		p.size = u32
 	}
@@ -200,7 +202,8 @@ func (p *proofParser) stdTypeAhead() bool {
 
 func (p *proofParser) uniqueType() proofType {
 	p.expect("<")
-	t := proofType{mode: uniqueForm, k: p.elemKind()}
+	t := p.elemType()
+	t.mode = uniqueForm
 	if p.accept("[") {
 		p.expect("]")
 		t.slice = true
@@ -220,7 +223,7 @@ func (p *proofParser) readType() proofType {
 	if (p.cpp || p.unit.headers["stdbool.h"]) && p.accept("bool") {
 		return proofType{mode: numberForm, k: i32, logical: true, readonly: p.accept("const") || ro}
 	}
-	var k kind
+	var t proofType
 	if p.cpp && p.accept("std") {
 		p.expect("::")
 		if p.here().s == "vector" || p.here().s == "span" {
@@ -230,7 +233,8 @@ func (p *proofParser) readType() proofType {
 			}
 			p.expect("<")
 			elemConst := name.s == "span" && p.accept("const")
-			t := proofType{mode: vectorForm, k: p.elemKind(), readonly: ro}
+			t := p.elemType()
+			t.mode, t.readonly = vectorForm, ro
 			if name.s == "span" {
 				t.mode = spanForm
 				t.readonly = p.accept("const") || elemConst
@@ -258,11 +262,11 @@ func (p *proofParser) readType() proofType {
 			}
 			return t
 		}
-		k = p.fixedKind()
+		t = p.fixedType()
 	} else {
-		k = p.elemKind()
+		t = p.elemType()
 	}
-	t := proofType{k: k, readonly: p.accept("const") || ro}
+	t.readonly = p.accept("const") || ro
 	if p.accept("*") {
 		t.mode = pointerForm
 		t.fixed = p.accept("const")
@@ -658,7 +662,7 @@ func (p *proofParser) declarator(t proofType) *statement {
 			v.typ = pointee(s.x.x.v.typ)
 			v.typ.mode = pointerForm
 		case "size":
-			v.typ = proofType{k: p.size}
+			v.typ = p.sizeType()
 		case "call":
 			v.typ = s.x.callee.result
 			if v.typ.mode == referenceForm {
@@ -807,7 +811,8 @@ func (p *proofParser) readUnary() *expression {
 		if !p.cpp {
 			at.fail("new 仅适用于 C++")
 		}
-		e.typ = proofType{k: p.elemKind(), mode: pointerForm}
+		e.typ = p.elemType()
+		e.typ.mode = pointerForm
 		e.effects = true
 		if p.accept("[") {
 			e.typ.slice = true

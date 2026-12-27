@@ -375,6 +375,11 @@ func runOnce(root string, opt Options, action projectAction, mutation dependency
 	}
 	if consume {
 		graphs = makeGraphs(activeResults, patches, sources, prepareSources, holdPatchSource != nil, fresh, useLock)
+		if project := w.manifest.Project; project != nil && project.MemorySafe {
+			for i := range graphs {
+				graphs[i].MemorySafe = true
+			}
+		}
 	}
 	if m := mutation.migration; m != nil {
 		body, err := marshalLock(fresh)
@@ -798,6 +803,10 @@ func makeGraphs(resolvedJobs []resolved, patches map[string]appliedPatch, source
 					Context: edge.child.context, Public: edge.public, Dev: edge.dev, BuildOnly: edge.buildOnly, Features: edge.features, Components: edge.components,
 					Request: edge.original, Override: edge.override,
 				})
+			}
+			// 成员可为包含自己的构建计划开启检查，不能关闭工作区的检查。
+			if node.WorkspaceMember && node.Manifest.Project != nil && node.Manifest.Project.MemorySafe {
+				graph.MemorySafe = true
 			}
 			graph.Nodes[id] = node
 		}

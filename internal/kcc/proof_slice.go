@@ -22,7 +22,7 @@ func (p *proofParser) sliceArguments(base *expression, op token) (proofType, []*
 	if t.mode != spanForm {
 		op.fail("切片操作需要 std::span")
 	}
-	result := proofType{mode: spanForm, k: t.k, readonly: t.readonly}
+	result := proofType{mode: spanForm, k: t.k, nativeLong: t.nativeLong, readonly: t.readonly}
 	if !p.accept("<") {
 		return result, p.arguments()
 	}
@@ -91,7 +91,7 @@ func (s *proofState) pointerOffset(at token, x, y value) value {
 		at.unsafe("偏移临时指针会丢失堆对象的所有权")
 	}
 	p := s.suffix(at, x.ref, y.integer(at))
-	return value{typ: proofType{mode: pointerForm, k: p.obj.k, readonly: p.ro}, ref: p}
+	return value{typ: p.pointerType(), ref: p}
 }
 
 func (s *proofState) sliceMethod(e *expression) []outcome {

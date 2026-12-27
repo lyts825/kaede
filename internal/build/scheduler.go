@@ -48,7 +48,7 @@ type nativeArtifact struct {
 // executePlans 先跨计划合并相同配置的编译、预编译头和链接任务，再并发执行。
 // 一个动作可服务多个根目标，但每个目的路径必须只对应一种配置。
 func (b executor) executePlans(ctx context.Context, plans []*plan, products string) ([]stagedProduct, bool, error) {
-	if b.opt.MemorySafe {
+	if slices.ContainsFunc(plans, b.checksMemory) {
 		if err := b.checkPlans(ctx, plans); err != nil {
 			return nil, false, err
 		}
@@ -141,6 +141,10 @@ func (b executor) executePlans(ctx context.Context, plans []*plan, products stri
 					command = append(command, p.moduleProducts[module.provides].input.Path)
 				}
 				signature := fmt.Sprintf("%q\n%q", command, u.compileFeatures)
+				// 严格检查的编译动作还要核验联合检查所见的源码摘要。
+				if b.mustCheckMemory(p, u) {
+					signature += "\nkcc-memory-safe"
+				}
 				if u.platformLinkage != "" {
 					signature += fmt.Sprintf("\nlinkage %q", u.platformLinkage)
 				}

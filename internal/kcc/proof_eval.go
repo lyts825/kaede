@@ -9,7 +9,7 @@ type paths []*proofState
 func (s *proofState) single(v value) []outcome { return []outcome{{s, v}} }
 
 func pointee(t proofType) proofType {
-	return proofType{k: t.k, readonly: t.readonly}
+	return proofType{k: t.k, nativeLong: t.nativeLong, readonly: t.readonly}
 }
 
 // Infer the type of an unevaluated operand. sizeof never dereferences a
@@ -18,14 +18,16 @@ func (s *proofState) typeOf(e *expression) proofType {
 	switch e.op {
 	case "name":
 		return e.v.typ
-	case "literal", "cast", "new", "make_unique", "move", "jitCall":
+	case "literal", "cast", "new", "make_unique", "move", "jitCall", "first", "last", "subspan":
 		return e.typ
 	case "null":
 		return proofType{mode: pointerForm}
 	case "call":
 		return e.callee.result
 	case "get", "release", "unary&", "data":
-		return proofType{mode: pointerForm, k: s.typeOf(e.x).k}
+		t := pointee(s.typeOf(e.x))
+		t.mode = pointerForm
+		return t
 	case "index", "unary*", "front", "back", "at":
 		t := s.typeOf(e.x)
 		if t.mode != pointerForm && t.mode != arrayForm && t.mode != uniqueForm && !containerType(t.mode) {
@@ -40,7 +42,7 @@ func (s *proofState) typeOf(e *expression) proofType {
 		return proofType{k: i32}
 	case "?:":
 		a, b := s.typeOf(e.y), s.typeOf(e.z)
-		if a.mode == numberForm && b.mode == numberForm {
+		if (a.mode == numberForm || a.mode == referenceForm) && (b.mode == numberForm || b.mode == referenceForm) {
 			return proofType{k: max(promoted(a.k), promoted(b.k))}
 		}
 		if a == b {
@@ -138,6 +140,32 @@ func (s *proofState) place(e *expression) view {
 	return view{}
 }
 
+// Both operands determine the value category of a C++ conditional, even
+// with a constant condition. Mixing an lvalue with a value or a different
+// integer type can materialize a temporary on the selected path.
+func (s *proofState) checkLoanArms(e *expression, want proofType) {
+	s.c.charge(e.at, 1)
+	if e.op == "?:" {
+		s.checkLoanArms(e.y, want)
+		s.checkLoanArms(e.z, want)
+		return
+	}
+	t := s.typeOf(e)
+	lvalue := false
+	switch e.op {
+	case "name":
+		lvalue = want.mode == referenceForm && (t.mode == numberForm || t.mode == referenceForm) ||
+			want.mode == vectorRefForm && (t.mode == vectorForm || t.mode == vectorRefForm)
+	case "call":
+		lvalue = t.mode == want.mode
+	case "index", "unary*", "front", "back", "at":
+		lvalue = want.mode == referenceForm
+	}
+	if !lvalue || t.logical || t.k != want.k || t.nativeLong != want.nativeLong {
+		e.at.unsafe("条件表达式可能产生临时对象，引用的两个分支必须是同类型的左值")
+	}
+}
+
 func (s *proofState) reference(e *expression) []outcome {
 	if e.op == "call" && e.callee.result.mode == referenceForm {
 		return s.runCall(e)
@@ -157,7 +185,9 @@ func (s *proofState) reference(e *expression) []outcome {
 	if p.obj.logical {
 		e.at.fail("bool 只能按值传递")
 	}
-	return s.single(value{typ: proofType{mode: referenceForm, k: p.obj.k, readonly: p.ro}, ref: p})
+	t := p.pointerType()
+	t.mode = referenceForm
+	return s.single(value{typ: t, ref: p})
 }
 
 func temporaryOwner(e *expression) bool {
@@ -208,6 +238,9 @@ func (s *proofState) eval(e *expression, want proofType) []outcome {
 // branches instead yield the complete set of possible outcomes.
 func (s *proofState) evaluate(e *expression, want proofType) (outcome, []outcome) {
 	s.c.charge(e.at, 1)
+	if e.op == "?:" && (want.mode == referenceForm || want.mode == vectorRefForm) {
+		s.checkLoanArms(e, want)
+	}
 	if want.mode == referenceForm {
 		return outcome{}, s.reference(e)
 	}
@@ -238,7 +271,7 @@ func (s *proofState) evaluate(e *expression, want proofType) (outcome, []outcome
 		if p.obj.logical {
 			e.at.fail("bool 只能按值传递")
 		}
-		return one(value{typ: proofType{mode: pointerForm, k: p.obj.k, readonly: p.ro}, ref: p})
+		return one(value{typ: p.pointerType(), ref: p})
 	case "index", "unary*", "front", "back", "at":
 		if (e.op == "index" || e.op == "unary*") && (e.x.effects || e.x.op == "?:") {
 			return outcome{}, s.indirectRead(e)
@@ -262,7 +295,7 @@ func (s *proofState) evalPaths(e *expression, want proofType) []outcome {
 				vals[i].v = numeric(o.s.typedNumber(o.v.integer(e.at), e.typ))
 			case pointerForm:
 				p := o.v.address(e.at)
-				if p.obj != nil && (p.obj.k != e.typ.k || p.ro && !e.typ.readonly || o.v.typ.mode == uniqueForm) {
+				if p.obj != nil && (!p.obj.matches(e.typ) || p.ro && !e.typ.readonly || o.v.typ.mode == uniqueForm) {
 					e.at.fail("禁止改变指针的元素类型、独占性或只读约束")
 				}
 				vals[i].v.typ = e.typ
