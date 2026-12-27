@@ -75,6 +75,9 @@ type Action struct {
 	StagingRoot string
 	// 要求所有输入都能核验。无法完整跟踪时必须报错，不允许转为无缓存执行。
 	RequireTracked bool
+	// 仅用于输出与文件名无关的单源码编译。实际输入仍须与 ExpectedSHA256 一致。
+	// Normalized content identifies the object only after raw snapshot verification.
+	NormalizedSourceSHA256 string
 	// 标记 Clang 的 -M -MG 探测。其相对条目可能对应查找失败，
 	// 这类结果依赖搜索目录的快照。
 	MissingDepfileTarget string
@@ -180,7 +183,7 @@ func runAction(ctx context.Context, a Action) (Result, error) {
 		}
 		defer release()
 	}
-	staged := actionStage{destinations: a.Outputs, prepare: a.PrepareStage}
+	staged := actionStage{destinations: a.cacheOutputs(), prepare: a.PrepareStage}
 	defer staged.cleanup()
 	if a.UncachedReason != "" {
 		return executeUncached(ctx, a, &staged, false, a.UncachedReason)
@@ -229,6 +232,13 @@ func prepare(a *Action) error {
 	if a.StagingRoot != "" {
 		a.StagingRoot = actionPath(a.Workspace, a.StagingRoot)
 	}
+	if a.NormalizedSourceSHA256 != "" {
+		if a.Kind != "compile" || !a.RequireTracked || a.Scan != nil || len(a.Outputs) != 1 ||
+			len(a.Inputs) != 1 || a.Inputs[0].Kind != "source" || a.Inputs[0].Artifact != nil ||
+			!validDigest(digestPrefix+a.Inputs[0].ExpectedSHA256) || !validDigest(digestPrefix+a.NormalizedSourceSHA256) {
+			return errors.New("normalized compilation needs one audited source and one path-independent output")
+		}
+	}
 	a.Inputs = slices.Clone(a.Inputs)
 	for i := range a.Inputs {
 		input := &a.Inputs[i]
@@ -263,6 +273,15 @@ func prepare(a *Action) error {
 	a.paths = pathMappings(*a)
 	a.inputState = &inputValidation{}
 	return nil
+}
+
+// Only private staging and the cache manifest use the stable name. Install
+// and downstream consumers still use the caller's actual output path.
+func (a Action) cacheOutputs() []string {
+	if a.NormalizedSourceSHA256 != "" {
+		return []string{filepath.Join(filepath.Dir(a.Outputs[0]), "unit.o")}
+	}
+	return a.Outputs
 }
 
 // effectiveEnvironment 从后向前保留每个变量最后一次赋值，再排序得到稳定的环境表示。
@@ -355,7 +374,7 @@ func run(ctx context.Context, a Action, staged *actionStage, fresh bool) (Result
 		return executeUncached(ctx, a, staged, result.Scanned, errConflictingOutputs.Error())
 	}
 	readDone = timings.Start(ctx, timings.CacheRead)
-	manifest, hit := s.matchOutputs(result.Key, a.Outputs)
+	manifest, hit := s.matchOutputs(result.Key, staged.destinations)
 	// 延迟输出模式也必须验证所有内容对象，不能仅凭清单存在就报告命中。
 	if hit && a.DeferOutputs {
 		hit = s.verifyOutputs(manifest)

@@ -34,6 +34,16 @@ type PreparedModules struct {
 	mu       sync.Mutex
 	programs map[string]*program
 	bytes    int
+	pending  map[string]*prepareCall
+}
+
+// Only immutable metadata crosses the wait boundary. The runtime is
+// handed to one consumer by take, never to the waiting callers.
+type prepareCall struct {
+	done     chan struct{}
+	manifest Manifest
+	err      error
+	retry    bool
 }
 
 const maxPreparedBytes = 2 << 20
@@ -60,18 +70,13 @@ func (s *PreparedModules) Close() error {
 		err = errors.Join(err, p.close())
 	}
 	s.programs = nil
+	s.pending = nil // Older calls must close their own runtimes after a reset.
 	s.bytes = 0
 	return err
 }
 
-// retain 在数量和字节预算内保留摘要唯一的模块。预算与工作区测试数量无关，
-// 未保留的模块下次执行时走与独立 kaede-vm 相同的校验路径。
-func (s *PreparedModules) retain(p *program, size int) bool {
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// retainLocked 在数量和字节预算内保留摘要唯一的模块。调用方持有 mu。
+func (s *PreparedModules) retainLocked(p *program, size int) bool {
 	key := p.manifest.SHA256
 	if len(s.programs) >= 4 || s.bytes+size > maxPreparedBytes || s.programs[key] != nil {
 		return false
@@ -101,34 +106,83 @@ func (s *PreparedModules) DescribeBytes(ctx context.Context, data []byte) (Manif
 
 // describe 接收可选的已核实摘要。未移交给缓存的运行时立即关闭，关闭失败也随描述信息返回。
 func (s *PreparedModules) describe(ctx context.Context, data []byte, hash string) (Manifest, error) {
-	// 同一命令的多个产物可能具有相同内容。只复用仍在等待移交的校验结果，
-	// 按当前字节重新计算摘要，不依赖路径或构建器提供的标识。
-	if s != nil && len(data) <= maxPreparedBytes {
-		hash = digest(data)
-		s.mu.Lock()
-		prior := s.programs[hash]
-		s.mu.Unlock()
+	if s == nil || len(data) > MaxModuleSize {
+		p, err := prepare(ctx, data, hash)
+		if err != nil {
+			return Manifest{}, err
+		}
+		return p.manifest, p.close()
+	}
+	if err := ctx.Err(); err != nil {
+		return Manifest{}, err
+	}
+	// A caller-provided name or digest cannot certify these bytes.
+	hash = digest(data)
+	for {
 		if err := ctx.Err(); err != nil {
 			return Manifest{}, err
 		}
-		if prior != nil {
-			return prior.description(), nil
+		s.mu.Lock()
+		if prior := s.programs[hash]; prior != nil {
+			s.mu.Unlock()
+			return cloneDescription(prior.manifest), nil
+		}
+		if call := s.pending[hash]; call != nil {
+			s.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return Manifest{}, ctx.Err()
+			case <-call.done:
+				if err := ctx.Err(); err != nil {
+					return Manifest{}, err
+				}
+				if call.retry {
+					continue
+				}
+				return cloneDescription(call.manifest), call.err
+			}
+		}
+		if s.pending == nil {
+			s.pending = make(map[string]*prepareCall)
+		}
+		call := &prepareCall{done: make(chan struct{})}
+		s.pending[hash] = call
+		s.mu.Unlock()
+		return s.prepareOnce(ctx, data, hash, call)
+	}
+}
+
+func (s *PreparedModules) prepareOnce(ctx context.Context, data []byte, hash string, call *prepareCall) (Manifest, error) {
+	defer close(call.done)
+	p, err := prepare(ctx, data, hash)
+	if err == nil {
+		err = ctx.Err()
+	}
+	s.mu.Lock()
+	retained := false
+	if s.pending[hash] == call {
+		delete(s.pending, hash)
+		if err == nil {
+			retained = s.retainLocked(p, len(data))
 		}
 	}
-	p, err := prepare(ctx, data, hash)
+	s.mu.Unlock()
+	if p != nil && !retained {
+		err = errors.Join(err, p.close())
+	}
+	call.err = err
 	if err != nil {
+		// A canceled owner does not cancel other callers.
+		call.retry = ctx.Err() != nil
 		return Manifest{}, err
 	}
-	if !s.retain(p, len(data)) {
-		return p.manifest, p.close()
-	}
-	return p.description(), nil
+	call.manifest = p.manifest
+	return cloneDescription(call.manifest), nil
 }
 
 // 校验得到的 manifest 在移交和关闭时保持不变。调用方可能补写构建信息，
 // 因此每次返回都要复制可变的导入表和线程约束。
-func (p *program) description() Manifest {
-	m := p.manifest
+func cloneDescription(m Manifest) Manifest {
 	m.Imports = slices.Clone(m.Imports)
 	if m.Threads != nil {
 		threads := *m.Threads

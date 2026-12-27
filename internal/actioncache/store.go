@@ -346,7 +346,9 @@ func (s store) publish(key string, outputs []string) (outputManifest, error) {
 		}
 		object := s.objectPath(digest)
 		if !verifiedFile(object, digest) {
-			if err := copyFile(out, object, 0o644, digest); err != nil {
+			// Different actions can race to publish identical bytes. Windows
+			// may refuse replacement while a reader has the winner open.
+			if err := copyFile(out, object, 0o644, digest); err != nil && !publishedConcurrently(err, object, digest) {
 				return outputManifest{}, fmt.Errorf("publish action content %s: %w", digest, err)
 			}
 		}
@@ -421,7 +423,17 @@ func (s store) writeObject(value any) (string, error) {
 	if verifiedFile(path, digest) {
 		return digest, nil
 	}
-	return digest, platform.WriteFile(path, data, 0o644)
+	if err := platform.WriteFile(path, data, 0o644); err != nil && !publishedConcurrently(err, path, digest) {
+		return digest, err
+	}
+	return digest, nil
+}
+
+// Limit recovery to a failed rename. Read, copy and sync failures must
+// still reach the caller even when the destination exists.
+func publishedConcurrently(err error, path, digest string) bool {
+	var op *os.LinkError
+	return errors.As(err, &op) && op.Op == "rename" && op.New == path && verifiedFile(path, digest)
 }
 
 // verifiedFile 拒绝链接和特殊文件，并通过重新读取内容确认摘要，不能只依赖文件名。

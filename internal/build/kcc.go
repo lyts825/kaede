@@ -113,13 +113,18 @@ func (b executor) runKCC(ctx context.Context, a actioncache.Action, source strin
 	// KCC receives only these inputs. The external compiler, its search
 	// paths, link settings and environment cannot affect the object.
 	// Keep the caller's native action intact for an unsupported source.
+	tokens, err := kcc.TokenDigest(data)
+	if err != nil {
+		return actioncache.Result{}, err
+	}
 	lang, target := sourceLanguage(source), b.opt.Target
-	a.ToolID = "kaede/" + kcc.ABI
-	a.Args = []string{"kcc", "--target", target, "-x", lang, "-c", source}
+	a.ToolID = "kaede/" + kcc.ABI + "/tokens-v1"
+	a.NormalizedSourceSHA256 = fmt.Sprintf("%x", tokens)
+	a.Args = []string{"kcc", "--target", target, "-x", lang, "-c", "unit"}
 	a.Environment, a.Features, a.Settings, a.ImmutableRoots = nil, nil, nil, nil
 	a.StagingRoot = b.stage
 	a.RequireTracked = true
-	a.Inputs = []actioncache.Input{{Path: source, Kind: "source", ExpectedSHA256: fmt.Sprintf("%x", sha256.Sum256(data))}}
+	a.Inputs = []actioncache.Input{{Path: source, Kind: "source", LogicalPath: "unit", ExpectedSHA256: fmt.Sprintf("%x", sha256.Sum256(data))}}
 	a.Execute = func(ctx context.Context, outputs []string, _ string) error {
 		object, err := kcc.CompileUnit(data, cxxLanguage(lang), target)
 		if err != nil {

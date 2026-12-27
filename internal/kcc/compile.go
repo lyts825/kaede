@@ -90,7 +90,10 @@ func bodyOrigins(funcs []function) (origins [maxFunctions]uint8) {
 	if len(funcs) < 2 {
 		return origins
 	}
-	var recent [maxFunctions]uint16
+	// At most 256 functions per unit. Keep all distinct candidates even
+	// if several bodies map to the same bucket, without heap allocation.
+	var heads, next [maxFunctions]uint16
+functions:
 	for n := range funcs {
 		f := &funcs[n]
 		h := uint64(len(f.code)*31 + len(f.slots))
@@ -98,15 +101,17 @@ func bodyOrigins(funcs []function) (origins [maxFunctions]uint8) {
 			i := &f.code[pc]
 			h = h*33 + uint64(i.op) + uint64(i.value)
 		}
-		key := (h ^ (h >> 32)) % uint64(len(recent))
-		if j := int(recent[key]) - 1; j >= 0 {
+		key := (h ^ (h >> 32)) % uint64(len(heads))
+		for link := heads[key]; link != 0; link = next[link-1] {
+			j := link - 1
 			prev := &funcs[j]
 			if prev.params == f.params && prev.result == f.result && slices.Equal(prev.slots, f.slots) && slices.Equal(prev.code, f.code) {
 				origins[n] = uint8(j)
-				continue
+				continue functions
 			}
 		}
-		origins[n], recent[key] = uint8(n), uint16(n+1)
+		origins[n] = uint8(n)
+		next[n], heads[key] = heads[key], uint16(n+1)
 	}
 	return origins
 }

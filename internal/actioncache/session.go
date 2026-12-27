@@ -219,6 +219,9 @@ func (a Action) attachArtifacts(result *Result, manifest outputManifest) {
 	}
 	result.Artifacts = make([]*Artifact, len(manifest.Outputs))
 	for i, entry := range manifest.Outputs {
+		if a.NormalizedSourceSHA256 != "" {
+			entry.Name = filepath.Base(a.Outputs[i])
+		}
 		result.Artifacts[i] = &Artifact{session: a.session, entry: entry}
 	}
 }

@@ -218,7 +218,7 @@ func declaredBase(a Action) baseKey {
 	for _, root := range a.ImmutableRoots {
 		base.ImmutableRoots = append(base.ImmutableRoots, rootInput{Path: a.logicalPath(root.Path), Digest: root.Digest})
 	}
-	for _, out := range a.Outputs {
+	for _, out := range a.cacheOutputs() {
 		base.OutputNames = append(base.OutputNames, filepath.Base(out))
 	}
 	return base
@@ -246,6 +246,11 @@ func readBase(a Action, fresh bool) (baseKey, error) {
 		}
 		if input.ExpectedSHA256 != "" && digest != digestPrefix+input.ExpectedSHA256 {
 			return base, fmt.Errorf("%w: audited input %s changed", errUntracked, input.Path)
+		}
+		if a.NormalizedSourceSHA256 != "" {
+			// Keep the expected raw hash check above on every read, including
+			// deferred verification, even when the token stream is unchanged.
+			digest = digestPrefix + a.NormalizedSourceSHA256
 		}
 		base.Inputs = append(base.Inputs, fileInput{Path: path, Kind: input.Kind, Digest: digest})
 	}

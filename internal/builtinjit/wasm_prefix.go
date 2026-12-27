@@ -7,7 +7,11 @@ type checkpoint struct {
 	value uint64
 }
 
-// Per compiled instance, for one set of non-bound arguments. The latest
+// Keep the four most recently used sets of non-bound arguments per
+// instance. Allocate extra histories only after successful calls.
+const maxPrefixVariants = 4
+
+// Each history belongs to one set of arguments. The latest
 // result serves identical and growing requests. A bounded history of
 // poll frames also lets a smaller request start below its own bound.
 type loopPrefix struct {
@@ -16,6 +20,41 @@ type loopPrefix struct {
 	checkpoint
 	history [16]checkpoint
 	cursor  int
+	older   *loopPrefix
+}
+
+// Keep only the endpoint of an evicted history. This avoids thrashing
+// when callers cycle through more arguments than fit in the four full
+// histories. Allocate the ring on the first eviction, per instance.
+type prefixResult struct {
+	args [3]uint64
+	checkpoint
+}
+
+type prefixResults struct {
+	entries [12]prefixResult
+	cursor  int
+}
+
+func (r *prefixResults) before(args [3]uint64, n uint32) checkpoint {
+	var best checkpoint
+	if r != nil {
+		for _, c := range r.entries {
+			if c.args == args && c.count <= n && c.count > best.count {
+				best = c.checkpoint
+			}
+		}
+	}
+	return best
+}
+
+func (f *WasmFunction) remember(p *loopPrefix) {
+	if f.evicted == nil {
+		f.evicted = new(prefixResults)
+	}
+	r := f.evicted
+	r.entries[r.cursor] = prefixResult{p.args, p.checkpoint}
+	r.cursor = (r.cursor + 1) % len(r.entries)
 }
 
 func (p *loopPrefix) before(n uint32) checkpoint {
@@ -51,27 +90,63 @@ func (p *loopPrefix) save(n uint32, v uint64) {
 	p.checkpoint = checkpoint{n, v}
 }
 
+// Promote only completed or exact hits. A canceled run must not evict
+// another argument set or publish intermediate poll frames.
+func (f *WasmFunction) promote(p, prev *loopPrefix) {
+	if prev != nil {
+		prev.older = p.older
+		p.older = f.prefix
+		f.prefix = p
+	}
+}
+
 func (f *WasmFunction) runPrefix(ctx context.Context, stack []uint64) (uint64, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, false, err
 	}
-	p := f.prefix
 	n := uint32(stack[0])
 	var args [3]uint64
-	copy(args[:], stack[1:f.params])
-	// Keep speculative samples private until the call has succeeded.
-	next := loopPrefix{index: p.index, state: p.state, args: args}
-	var resume *event
-	if p.args == args {
-		base := p.before(n)
-		if base.count != 0 && base.count == n {
-			return base.value, true, nil
+	for j := 1; j < f.params; j++ {
+		args[j-1] = stack[j]
+		if f.loops[0].inputs[j].kind == integer {
+			args[j-1] = uint64(uint32(stack[j]))
 		}
+	}
+	var prev *loopPrefix
+	p := f.prefix
+	for depth := 1; depth < maxPrefixVariants && p != nil && p.count != 0 && p.args != args; depth++ {
+		prev, p = p, p.older
+	}
+
+	// A miss selects either an empty history or the least recent one.
+	next := loopPrefix{index: f.prefix.index, state: f.prefix.state, args: args}
+	var base checkpoint
+	active := p != nil && p.args == args
+	if active {
+		base = p.before(n)
+	}
+	// A compact endpoint may still cover a larger bound after the same
+	// arguments re-entered the full history with a smaller request.
+	if base.count != n && f.evicted != nil {
+		if c := f.evicted.before(args, n); c.count > base.count {
+			base = c
+		}
+	}
+	if base.count == n {
+		if active {
+			f.promote(p, prev)
+		}
+		return base.value, true, nil
+	}
+	if active {
 		next = *p
-		if base.count != 0 {
-			f.frame[p.index], f.frame[p.state] = uint64(base.count), base.value
-			resume = &f.native.events[0]
-		}
+	} else {
+		next.checkpoint = base
+	}
+	var resume *event
+	if base.count != 0 {
+		f.frame[next.index], f.frame[next.state] = uint64(base.count), base.value
+		resume = &f.native.events[0]
 	}
 	if done, err := f.executeFrom(ctx, nil, nil, resume, &next); !done || err != nil {
 		return 0, false, err
@@ -81,7 +156,14 @@ func (f *WasmFunction) runPrefix(ctx context.Context, stack []uint64) (uint64, b
 		v = uint64(uint32(v))
 	}
 	next.save(n, v)
+	if p == nil {
+		p = new(loopPrefix)
+	} else if p.count != 0 && p.args != args {
+		f.remember(p)
+	}
+	next.older = p.older
 	*p = next
+	f.promote(p, prev)
 	return v, true, nil
 }
 

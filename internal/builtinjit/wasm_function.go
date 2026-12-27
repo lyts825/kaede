@@ -23,6 +23,7 @@ type WasmFunction struct {
 	arrays                []*WasmLoop
 	tail                  []scalarAccess
 	prefix                *loopPrefix
+	evicted               *prefixResults
 	wasmExecutable
 }
 
@@ -329,6 +330,7 @@ func (f *WasmFunction) Compile() error {
 		return errors.New("unsupported numeric function")
 	}
 	f.prefix = f.planPrefix()
+	f.evicted = nil
 	return f.publish()
 }
 
@@ -350,7 +352,7 @@ func (f *WasmFunction) Run(ctx context.Context, stack []uint64, read func(uint32
 		}
 		return 0, true, nil
 	}
-	if f.prefix != nil {
+	if f.prefix != nil && uint32(stack[0]) != 0 {
 		return f.runPrefix(ctx, stack)
 	}
 	if done, err := f.execute(ctx, read, nil); !done || err != nil {
