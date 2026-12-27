@@ -34,6 +34,11 @@ func (l *regionCompiler) argument(e *expression, t proofType) jitPlace {
 			}
 			return jitPlace{k: t.k, ptr: true}
 		}
+		// std::move itself is a cast. Only a consuming initialization,
+		// assignment, argument or return transfers the source descriptor.
+		if t.mode == uniqueForm && !t.ownerRef && e.op == "move" {
+			l.rebind(e.args[0].v, e.at, jitPlace{ptr: true, k: t.k})
+		}
 	case referenceForm:
 		if p.ptr || p.size == 0 {
 			e.at.fail("引用需要整数左值")
@@ -103,7 +108,9 @@ func (l *regionCompiler) expr(e *expression, want proofType) jitPlace {
 		return l.scalarSlot(dst)
 	case "new", "malloc", "realloc", "calloc", "make_unique":
 		return l.alloc(e, want)
-	case "get", "free", "move", "release", "reset":
+	case "move":
+		return l.expr(e.args[0], want)
+	case "get", "free", "release", "reset":
 		return l.method(e)
 	case "unary&":
 		v := l.expr(e.x, proofType{})
@@ -117,10 +124,18 @@ func (l *regionCompiler) expr(e *expression, want proofType) jitPlace {
 		if !v.ptr {
 			at.fail("下标或解引用需要已验证的地址")
 		}
+		owner := v
 		if e.op == "index" {
 			v = l.indexAt(at, v, l.number(e.y))
 		}
 		v.ptr = false
+		// Only an immediate value read can use an unnamed owner. Capture
+		// the element before destroying the temporary, even inside a loop.
+		if owner.size == jitHeap && temporaryOwner(e.x) {
+			value := l.scalarSlot(l.read(at, v))
+			l.free(at, owner)
+			return value
+		}
 		return v
 	case "unary!":
 		x := l.truth(e.x)

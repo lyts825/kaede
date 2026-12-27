@@ -89,6 +89,12 @@ func (i interval) fits(k kind) bool {
 	r := fullRange[k]
 	return i.lo.Cmp(r.lo) >= 0 && i.hi.Cmp(r.hi) <= 0
 }
+func (r *rangeProof) bounds(id *origin) interval {
+	if b, ok := r.limits[id]; ok {
+		return b
+	}
+	return id.initial
+}
 func (r *rangeProof) span(x number) interval {
 	if x.id == nil {
 		// Constant bounds occur on almost every scalar load and store.
@@ -102,10 +108,7 @@ func (r *rangeProof) span(x number) interval {
 		v := big.NewInt(x.off)
 		return interval{v, v}
 	}
-	b, ok := r.limits[x.id]
-	if !ok {
-		b = x.id.initial
-	}
+	b := r.bounds(x.id)
 	return interval{addInt(b.lo, x.off), addInt(b.hi, x.off)}
 }
 func (r *rangeProof) exact(x number) (int64, bool) {
@@ -169,10 +172,17 @@ func (r *rangeProof) convertNumber(x number, k kind) number {
 const maxOffset = 1 << 45
 
 func (r *rangeProof) less(x, y number, strict bool) bool {
-	if x.id == nil && y.id == nil {
+	// Compare just the upper and lower endpoints that can decide the
+	// ordering. A literal used only by Cmp need not escape to the heap.
+	var c int
+	switch {
+	case x.id == nil && y.id == nil:
 		return x.off < y.off || !strict && x.off == y.off
-	}
-	if x.id != nil && y.id != nil {
+	case x.id == nil:
+		c = big.NewInt(x.off).Cmp(addInt(r.bounds(y.id).lo, y.off))
+	case y.id == nil:
+		c = addInt(r.bounds(x.id).hi, x.off).Cmp(big.NewInt(y.off))
+	default:
 		d, ok := r.edges[difference{x.id, y.id}]
 		if x.id == y.id {
 			d, ok = 0, true
@@ -180,8 +190,10 @@ func (r *rangeProof) less(x, y number, strict bool) bool {
 		if ok && (d+x.off < y.off || !strict && d+x.off == y.off) {
 			return true
 		}
+		// Only symbolic offsets are bounded by maxOffset. Subtracting
+		// them here keeps the arbitrary-precision endpoints intact.
+		c = addInt(r.bounds(x.id).hi, x.off-y.off).Cmp(r.bounds(y.id).lo)
 	}
-	c := r.span(x).hi.Cmp(r.span(y).lo)
 	return c < 0 || !strict && c == 0
 }
 func (r *rangeProof) equal(x, y number) bool { return r.less(x, y, false) && r.less(y, x, false) }
@@ -261,7 +273,10 @@ func (r *rangeProof) assumeOrder(x, y number, strict bool) bool {
 	if strict {
 		step = 1
 	}
-	if !r.restrict(x, interval{a.lo, addInt(b.hi, -step)}) || !r.restrict(y, interval{addInt(a.lo, step), b.hi}) {
+	// The inverse-order check above already rules out a contradiction
+	// against a constant. Only a symbolic operand can be narrowed.
+	if x.id != nil && !r.restrict(x, interval{a.lo, addInt(b.hi, -step)}) ||
+		y.id != nil && !r.restrict(y, interval{addInt(a.lo, step), b.hi}) {
 		return false
 	}
 	if x.id != nil && y.id != nil && x.id != y.id {

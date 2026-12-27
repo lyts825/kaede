@@ -160,6 +160,10 @@ func (s *proofState) reference(e *expression) []outcome {
 	return s.single(value{typ: proofType{mode: referenceForm, k: p.obj.k, readonly: p.ro}, ref: p})
 }
 
+func temporaryOwner(e *expression) bool {
+	return e.op == "make_unique" || e.op == "call" && e.callee.result.mode == uniqueForm
+}
+
 // A returned pointer can itself be the operand of a dereference or subscript.
 // Carry each return path forward separately, including a possible null result.
 func (s *proofState) indirectRead(e *expression) []outcome {
@@ -172,6 +176,9 @@ func (s *proofState) indirectRead(e *expression) []outcome {
 		if v.owns && v.from == nil && v.typ.mode != uniqueForm {
 			e.at.unsafe("直接读取临时堆对象会丢失所有权，请先保存返回的指针")
 		}
+		if v.typ.mode == uniqueForm && v.typ.slice != (e.op == "index") {
+			e.at.fail("独占指针的数组类型与访问方式不符")
+		}
 		if v.typ.mode != pointerForm && v.typ.mode != uniqueForm && v.typ.mode != arrayForm && !(e.op == "index" && containerType(v.typ.mode)) {
 			e.at.fail("解引用需要指针或数组")
 		}
@@ -181,6 +188,10 @@ func (s *proofState) indirectRead(e *expression) []outcome {
 		}
 		p := q.elementAt(e.at, v.ref, i)
 		out = append(out, outcome{q, numeric(q.load(e.at, p))})
+		if temporaryOwner(e.x) {
+			q.access(e.at, v.ref, true)
+			delete(q.mem, v.ref.obj)
+		}
 	}
 	return out
 }

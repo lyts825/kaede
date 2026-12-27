@@ -173,20 +173,14 @@ func (l *regionCompiler) method(e *expression) jitPlace {
 		l.free(e.at, l.expr(e.args[0], proofType{}))
 		return jitPlace{}
 	}
-	var v *variable
-	if e.op == "move" {
-		argCount(e, 1)
-		v = e.args[0].v
-	} else {
-		v = e.x.v
-	}
+	v := e.x.v
 	if v == nil || v.typ.mode != uniqueForm {
 		e.at.fail("需要具名的独占指针")
 	}
 	old := l.vars[v]
 	empty := jitPlace{ptr: true, k: v.typ.k}
 	switch e.op {
-	case "move", "release":
+	case "release":
 		l.rebind(v, e.at, empty)
 	case "reset":
 		next := empty
