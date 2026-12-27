@@ -37,30 +37,41 @@ type prefixResult struct {
 	checkpoint
 }
 
-type prefixResults struct {
-	entries [12]prefixResult
-	cursor  int
-}
+type prefixResults []prefixResult
 
-func (r *prefixResults) before(args [3]uint64, n uint32) checkpoint {
+func (r prefixResults) before(args [3]uint64, n uint32) checkpoint {
 	var best checkpoint
-	if r != nil {
-		for _, c := range r.entries {
-			if c.args == args && c.count <= n && c.count > best.count {
-				best = c.checkpoint
+	for _, c := range r {
+		if c.args == args && c.count <= n && c.count > best.count {
+			if c.count == n {
+				return c.checkpoint
 			}
+			best = c.checkpoint
 		}
 	}
 	return best
 }
 
 func (f *WasmFunction) remember(p *loopPrefix) {
-	if f.evicted == nil {
-		f.evicted = new(prefixResults)
-	}
 	r := f.evicted
-	r.entries[r.cursor] = prefixResult{p.args, p.checkpoint}
-	r.cursor = (r.cursor + 1) % len(r.entries)
+	const small = 16 - maxPrefixVariants
+	if r == nil {
+		r = make(prefixResults, 0, small)
+	} else if len(r) == small && f.mix != nil && f.mix.window != nil {
+		// A caller streaming independent groups can rotate through more
+		// seeds. Grow only after the small ring fills, keeping FIFO order.
+		large := make(prefixResults, 0, 64-maxPrefixVariants)
+		large = append(large, r[f.evictCursor:]...)
+		r = append(large, r[:f.evictCursor]...)
+		f.evictCursor = 0
+	}
+	c := prefixResult{p.args, p.checkpoint}
+	if len(r) < cap(r) {
+		f.evicted = append(r, c)
+		return
+	}
+	r[f.evictCursor] = c
+	f.evictCursor = (f.evictCursor + 1) % len(r)
 }
 
 func (p *loopPrefix) before(n uint32) checkpoint {
@@ -406,11 +417,20 @@ func (f *WasmFunction) planPrefix(index, state int) *loopPrefix {
 	return &loopPrefix{index: index, state: state}
 }
 
-// PrefixState identifies the one mutable accumulator for the VM's
-// interpreter-to-native transition. Execution still requires Compile.
-func (f *WasmFunction) PrefixState() int {
-	_, state := f.prefixSlots()
-	return state
+// PrefixPlan reports the mutable accumulator for the interpreter-to-native
+// transition and whether two-argument calls can share a mix traversal.
+// Execution still requires Compile, including for proven hot direct calls.
+func (f *WasmFunction) PrefixPlan() (state int, groupable bool) {
+	index, state := f.prefixSlots()
+	if !Supported || state < 0 || f.params != 2 || f.result != wide {
+		return state, false
+	}
+	// Keep the decoded shape for Compile. No execution history exists
+	// until the first actual hot call.
+	if f.mix == nil && !f.ready() {
+		f.mix = f.planMultiplyMix(index, state)
+	}
+	return state, f.mix != nil && f.mix.seedParam == 1
 }
 
 // Recognize a pure integer reduction with a zero-based unsigned counter.

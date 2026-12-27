@@ -65,6 +65,7 @@ func inlineCandidate(body section, params []byte) inlineFunc {
 }
 
 type inlinePass struct {
+	hasMix bool
 	calls  int
 	first  uint32
 	funcs  []inlineFunc

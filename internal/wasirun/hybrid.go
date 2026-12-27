@@ -214,8 +214,9 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 		})
 		host.NewFunctionBuilder().WithGoModuleFunction(fn, f.loopParams(abi.Params), results).Export(strconv.Itoa(i))
 	}
-	// 只有函数的首个循环已达阈值，后续调用才会进入这里。整体编译复用该热点的统计。
-	// The first loop must already be hot. Its fused entry counts as a call to the same site.
+	// 直接入口和首个循环共享同一热点。已知会达到阈值的递推可以在这里首次编译。
+	// A direct entry shares its loop's statistics. A proven hot mix may
+	// also take this path on the first call.
 	for _, f := range variant.functions {
 		// 连续失败时暂时走原函数。参数分布变化后，下一次成功会恢复正常频率。
 		// Back off on repeated misses. A later success restores the normal trial rate.
@@ -248,6 +249,9 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 				stack[status] = 0
 				return
 			}
+			if f.mix && !f.ready {
+				f.prepare(stats)
+			}
 			stats.Calls++
 			var read func(uint32, uint32) ([]byte, bool)
 			if f.kernel.UsesMemory() {
@@ -255,7 +259,14 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 					read = memory.Read
 				}
 			}
-			v, done, e := f.kernel.Run(ctx, stack, read)
+			var v uint64
+			var done bool
+			var e error
+			if f.grouped && stack[2] != 0 {
+				v, done, e = f.kernel.RunMixGroup(ctx, stack, mixFollowers(stack))
+			} else {
+				v, done, e = f.kernel.Run(ctx, stack, read)
+			}
 			if e != nil {
 				fault = e
 				_ = mod.CloseWithExitCode(ctx, 1)
@@ -275,7 +286,7 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 				stack[0] = v
 			}
 		})
-		host.NewFunctionBuilder().WithGoModuleFunction(fn, f.sig.params, f.sig.results).Export(strconv.Itoa(f.index))
+		host.NewFunctionBuilder().WithGoModuleFunction(fn, f.hostParams(), f.sig.results).Export(strconv.Itoa(f.index))
 	}
 	for _, c := range variant.batches {
 		fn := api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {

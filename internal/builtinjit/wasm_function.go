@@ -27,7 +27,8 @@ type WasmFunction struct {
 	seedOp                string
 	keyMask               uint8
 	xorStep               uint32
-	evicted               *prefixResults
+	evicted               prefixResults
+	evictCursor           int
 	wasmExecutable
 }
 
@@ -320,10 +321,10 @@ func (f *WasmFunction) UsesMemory() bool { return len(f.arrays) > 0 }
 
 func (f *WasmFunction) precompiled() bool { return f.mix != nil || f.xorStep != 0 }
 
-func (f *WasmFunction) ready() bool { return f.entry != 0 || f.precompiled() }
+func (f *WasmFunction) ready() bool { return f.entry != 0 || f.prefix != nil && f.precompiled() }
 
 func (f *WasmFunction) Close() error {
-	f.mix, f.prefix, f.evicted = nil, nil, nil
+	f.mix, f.prefix, f.evicted, f.evictCursor = nil, nil, nil, 0
 	f.seedOp, f.keyMask, f.xorStep = "", 0, 0
 	return f.wasmExecutable.Close()
 }
@@ -337,7 +338,7 @@ func (f *WasmFunction) Compile() error {
 		f.seedOp = f.separableSeed(state)
 		if f.seedOp == "^" {
 			f.xorStep = f.xorStride(index, state)
-		} else if f.seedOp == "" {
+		} else if f.seedOp == "" && f.mix == nil {
 			f.mix = f.planMultiplyMix(index, state)
 		}
 		if f.mix == nil {
@@ -360,7 +361,7 @@ func (f *WasmFunction) Compile() error {
 		return errors.New("unsupported numeric function")
 	}
 	f.prefix = f.planPrefix(index, state)
-	f.evicted = nil
+	f.evicted, f.evictCursor = nil, 0
 	return f.publish()
 }
 

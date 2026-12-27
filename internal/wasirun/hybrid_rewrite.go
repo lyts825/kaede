@@ -22,12 +22,16 @@ type funcSignature struct {
 	params, results section
 }
 
-// 只有首个循环触发并成功编译后，调用点才启用同签名的整体入口。
-// Enable a same-signature direct entry only after the first loop has compiled successfully.
+// 普通调用通过首个循环启用整体入口。已知次数的纯递推还可以在调用点判断热度。
+// Most direct entries become available at the first hot loop. A pure mix
+// can also prove from its arguments that this call will reach the threshold.
 type functionSite struct {
 	reg            *registerFunc
 	kernel         *builtinjit.WasmFunction
 	index, enabled int
+	mix            bool
+	heat           int
+	grouped        bool
 	prefixState    int // accumulator local, or -1 for the ordinary loop ABI
 	uses           int
 	tried, ready   bool
@@ -49,6 +53,7 @@ type loopSite struct {
 }
 
 type loopBody struct {
+	mixes                  map[int]mixCall
 	repeated               bool
 	original               section
 	locals                 int
@@ -269,7 +274,8 @@ func (b *loopBody) planFunction(sig funcSignature) *functionSite {
 		// 地址预检失败时保留原始参数。Preserve arguments for a rejected memory range.
 		sig.results = append(append(append(section(nil), sig.params...), sig.results...), 0x7f)
 	}
-	return &functionSite{kernel: k, sig: sig, prefixState: k.PrefixState()}
+	state, mix := k.PrefixPlan()
+	return &functionSite{kernel: k, sig: sig, prefixState: state, mix: mix}
 }
 
 // Both the rewritten import and the host must use the same live
@@ -351,7 +357,23 @@ func (f *functionSite) block(out []byte, op byte) []byte {
 	return out
 }
 
-func (f *functionSite) dispatch(out []byte, original uint64) []byte {
+func (f *functionSite) dispatch(out []byte, original uint64, mix mixCall) []byte {
+	if len(mix.bound) > 0 {
+		// Match the loop's unsigned heat test. A constant above the
+		// threshold needs no guard. Short calls with a local bound must
+		// still accumulate heat through the original loop.
+		local := mix.bound[0] == 0x20
+		if local {
+			out = append(out, mix.bound...)
+			out = append(out, 0x41, hotBackEdges, 0x4b, 0x04, 0x40)
+		}
+		out = binary.AppendUvarint(append(out, 0x41, 0, 0x24), uint64(f.heat))
+		out = binary.AppendUvarint(append(out, 0x41, 1, 0x24), uint64(f.enabled))
+		if !local {
+			return f.callHost(out, mix)
+		}
+		out = append(out, 0x0b)
+	}
 	if f.reg != nil {
 		out = f.block(out, 2)
 		if f.reg.global {
@@ -371,7 +393,7 @@ func (f *functionSite) dispatch(out []byte, original uint64) []byte {
 	}
 	out = binary.AppendUvarint(append(out, 0x23), uint64(f.enabled))
 	out = f.block(out, 4)
-	out = binary.AppendUvarint(append(out, 0x10), uint64(f.index))
+	out = f.callHost(out, mix)
 	if retry {
 		// 成功时分支只带回结果，失败时丢弃占位值，按原实参执行原函数。
 		// On success branch with just the result. Otherwise keep the original arguments.
@@ -461,7 +483,7 @@ func (b *loopBody) rewrite(out []byte, shift, first int) []byte {
 			}
 			if f != nil {
 				out = span(out, off-1)
-				out = f.dispatch(out, idx+uint64(shift))
+				out = f.dispatch(out, idx+uint64(shift), b.mixes[off-1])
 			} else {
 				out = span(out, off)
 				out = binary.AppendUvarint(out, idx+uint64(shift))
@@ -604,6 +626,7 @@ func (p *inlinePass) planEntries(code *hybridCode, bodies []loopBody, types []fu
 		if fn.called && len(code.functions) < capacity {
 			if f := b.planFunction(types[fn.typeID]); f != nil {
 				f.typeID = fn.typeID
+				p.hasMix = p.hasMix || f.mix
 				b.sites[0].function = f
 				code.entries[first] = f
 				fn.target = f
@@ -728,6 +751,9 @@ func instrumentLoops(data []byte) ([]byte, *hybridCode) {
 	}
 	native := pass.planEntries(&result, bodies, params, sections[6])
 	if native > 0 {
+		if pass.hasMix {
+			pass.planMixCalls(bodies)
+		}
 		pass.planBatches(&result, bodies, params)
 	}
 	shift := len(result.loops) + len(result.functions) + len(result.batches)
@@ -752,6 +778,7 @@ func instrumentLoops(data []byte) ([]byte, *hybridCode) {
 			f := result.functions[i-len(result.loops)]
 			f.index = i
 			sig = f.sig
+			sig.params = f.hostParams()
 		} else {
 			c := result.batches[i-len(result.loops)-len(result.functions)]
 			c.index = i
@@ -780,7 +807,10 @@ func instrumentLoops(data []byte) ([]byte, *hybridCode) {
 		return nil, nil
 	}
 	globals = append(globals, prior...)
-	for range result.loops {
+	for j := range result.loops {
+		if f := result.entries[j]; f != nil && f.mix {
+			f.heat = int(globalBase) + j
+		}
 		globals = append(globals, 0x7f, 1, 0x41, 0x80-hotBackEdges, 0x0b)
 	}
 	for _, f := range result.functions[:native] {

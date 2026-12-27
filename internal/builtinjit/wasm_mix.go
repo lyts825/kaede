@@ -26,6 +26,8 @@ type multiplyMix struct {
 	seedParam int
 	block     uint32
 	narrow    bool
+	group     mixGroup
+	window    *mixWindow
 }
 
 func (f *WasmFunction) planMultiplyMix(index, state int) *multiplyMix {
@@ -113,6 +115,19 @@ func (m *multiplyMix) run(ctx context.Context, p *loopPrefix, base checkpoint, n
 	x := base.value
 	if base.count == 0 {
 		x = m.initial(stack)
+		if w := m.window; w != nil && w.bound == n {
+			for j, seed := range w.seeds[:w.count] {
+				if seed == x {
+					if p.count == 0 {
+						p.samples = w.samples[j]
+					}
+					return w.values[j], nil
+				}
+			}
+		}
+		if m.group.count != 0 {
+			return m.runGroup(ctx, p)
+		}
 	}
 	i, limit := uint64(base.count), uint64(n)
 	for i < limit {
