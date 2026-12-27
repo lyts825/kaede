@@ -65,8 +65,16 @@ func tokenize(source string, checked, interactive bool) ([]token, bool) {
 				regions = true
 			}
 		} else if checked && tag == scanner.Int {
-			for n := 0; n < 3 && strings.ContainsRune("uUlL", lex.Peek()); n++ {
-				t.s += string(lex.Next())
+			n := 0
+			for n < 3 && strings.ContainsRune("uUlL", lex.Peek()) {
+				lex.Next()
+				n++
+			}
+			if n > 0 {
+				t.s = source[lex.Offset:lex.Pos().Offset]
+				if interactive {
+					t.s = strings.Clone(t.s)
+				}
 			}
 			// A shared token stream may later be read by the legacy parser.
 			if strings.HasSuffix(t.s, "ll") {
@@ -78,7 +86,11 @@ func tokenize(source string, checked, interactive bool) ([]token, bool) {
 				t.fail("长整数请使用 LL 后缀")
 			}
 			lex.Next()
-			t.s += "LL"
+			if interactive || suffix == 'l' {
+				t.s += "LL"
+			} else {
+				t.s = source[lex.Offset:lex.Pos().Offset]
+			}
 		}
 		tokens = append(tokens, t)
 	}

@@ -1,6 +1,7 @@
 package kcc
 
 import (
+	"cmp"
 	"maps"
 	"math"
 	"math/big"
@@ -84,6 +85,27 @@ func addInt(a *big.Int, d int64) *big.Int {
 	}
 	return new(big.Int).Add(a, big.NewInt(d))
 }
+
+// Compare a+d with b without constructing a new interval. Bounds outside
+// int64 (in particular SIZE_MAX) retain the full precision of the proof.
+func compareShifted(a *big.Int, d int64, b *big.Int) int {
+	if d == 0 {
+		return a.Cmp(b)
+	}
+	if a.IsInt64() && b.IsInt64() {
+		x := a.Int64()
+		y := x + d
+		if d > 0 && y < x {
+			return 1
+		}
+		if d < 0 && y > x {
+			return -1
+		}
+		return cmp.Compare(y, b.Int64())
+	}
+	return addInt(a, d).Cmp(b)
+}
+
 func (i interval) fixed() bool { return i.lo.Cmp(i.hi) == 0 }
 func (i interval) fits(k kind) bool {
 	r := fullRange[k]
@@ -179,9 +201,9 @@ func (r *rangeProof) less(x, y number, strict bool) bool {
 	case x.id == nil && y.id == nil:
 		return x.off < y.off || !strict && x.off == y.off
 	case x.id == nil:
-		c = big.NewInt(x.off).Cmp(addInt(r.bounds(y.id).lo, y.off))
+		c = -compareShifted(r.bounds(y.id).lo, y.off, big.NewInt(x.off))
 	case y.id == nil:
-		c = addInt(r.bounds(x.id).hi, x.off).Cmp(big.NewInt(y.off))
+		c = compareShifted(r.bounds(x.id).hi, x.off, big.NewInt(y.off))
 	default:
 		d, ok := r.edges[difference{x.id, y.id}]
 		if x.id == y.id {
@@ -192,7 +214,7 @@ func (r *rangeProof) less(x, y number, strict bool) bool {
 		}
 		// Only symbolic offsets are bounded by maxOffset. Subtracting
 		// them here keeps the arbitrary-precision endpoints intact.
-		c = addInt(r.bounds(x.id).hi, x.off-y.off).Cmp(r.bounds(y.id).lo)
+		c = compareShifted(r.bounds(x.id).hi, x.off-y.off, r.bounds(y.id).lo)
 	}
 	return c < 0 || !strict && c == 0
 }
@@ -357,16 +379,20 @@ func (r *rangeProof) common(x, y number) (number, number) {
 }
 
 func (r *rangeProof) shiftNumber(x number, delta *big.Int, k kind) number {
+	if x.id != nil && delta.IsInt64() && delta.Int64() >= -maxOffset && delta.Int64() <= maxOffset {
+		d := x.off + delta.Int64()
+		if d >= -maxOffset && d <= maxOffset {
+			b, target := r.bounds(x.id), fullRange[k]
+			if compareShifted(b.lo, d, target.lo) < 0 || compareShifted(b.hi, d, target.hi) > 0 {
+				return unknownNumber(k)
+			}
+			return number{k: k, id: x.id, off: d}
+		}
+	}
 	b := r.span(x)
 	lo, hi := new(big.Int).Add(b.lo, delta), new(big.Int).Add(b.hi, delta)
 	if !(interval{lo, hi}).fits(k) {
 		return unknownNumber(k)
-	}
-	if x.id != nil && delta.IsInt64() && delta.Int64() >= -maxOffset && delta.Int64() <= maxOffset {
-		d := x.off + delta.Int64()
-		if d >= -maxOffset && d <= maxOffset {
-			return number{k: k, id: x.id, off: d}
-		}
 	}
 	return bounded(k, lo, hi)
 }

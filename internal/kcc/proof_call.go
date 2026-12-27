@@ -128,7 +128,7 @@ func (s *proofState) returned(stmt *statement) paths {
 		s.result = value{typ: t}
 		s.flow = "return"
 		s.exitAt = stmt.at
-		return paths{s}
+		return s.path()
 	}
 	var out paths
 	for _, o := range s.eval(stmt.x, t) {
@@ -179,7 +179,7 @@ func (s *proofState) returned(stmt *statement) paths {
 		q.result = v
 		q.flow = "return"
 		q.exitAt = stmt.at
-		out = append(out, q)
+		out = out.add(q)
 	}
 	return out
 }

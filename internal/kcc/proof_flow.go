@@ -4,15 +4,15 @@ import "strings"
 
 func (s *proofState) execute(stmt *statement) paths {
 	if stmt == nil || s.flow != "" {
-		return paths{s}
+		return s.path()
 	}
 	s.c.charge(stmt.at, 1+len(s.vars))
 	s.retire(stmt.live)
 	switch stmt.op {
 	case ";":
-		return paths{s}
+		return s.path()
 	case "block":
-		states := paths{s}
+		states := s.path()
 		for _, child := range stmt.list {
 			if len(states) == 1 {
 				states = states[0].execute(child)
@@ -54,7 +54,7 @@ func (s *proofState) execute(stmt *statement) paths {
 	case "break", "continue":
 		s.flow = stmt.op
 		s.exitAt = stmt.at
-		return paths{s}
+		return s.path()
 	case "return":
 		return s.returned(stmt)
 	case "decl":
@@ -65,10 +65,10 @@ func (s *proofState) execute(stmt *statement) paths {
 			family = "new[]"
 		}
 		s.release(stmt.at, s.plain(stmt.x), family)
-		return paths{s}
+		return s.path()
 	case "eval", "print", "endl", "echo":
 		if stmt.x == nil {
-			return paths{s}
+			return s.path()
 		}
 		var out paths
 		for _, o := range s.eval(stmt.x, proofType{}) {
@@ -78,7 +78,7 @@ func (s *proofState) execute(stmt *statement) paths {
 			if o.v.ref.obj != nil {
 				o.s.object(stmt.at, o.v.ref)
 			}
-			out = append(out, o.s)
+			out = out.add(o.s)
 		}
 		return out
 	default:
@@ -111,13 +111,13 @@ func (s *proofState) declareLocal(stmt *statement) paths {
 			if t.readonly {
 				v.at.fail("只读整数必须初始化")
 			}
-			return paths{s}
+			return s.path()
 		}
 		p.ro = false
 		var out paths
 		for _, o := range s.eval(e, t) {
 			o.s.store(v.at, p, o.v.integer(e.at))
-			out = append(out, o.s)
+			out = out.add(o.s)
 		}
 		return out
 	}
@@ -126,12 +126,12 @@ func (s *proofState) declareLocal(stmt *statement) paths {
 			v.at.fail("引用或常量指针必须初始化")
 		}
 		s.mutableVars()[v] = cell{ready: t.mode == uniqueForm}
-		return paths{s}
+		return s.path()
 	}
 	var out paths
 	for _, o := range s.eval(e, t) {
 		o.s.bind(v.at, v, o.v, false)
-		out = append(out, o.s)
+		out = out.add(o.s)
 	}
 	return out
 }
@@ -170,7 +170,7 @@ func (s *proofState) declareArray(stmt *statement) paths {
 		m.all = true
 		s.mem[p.obj] = m
 	}
-	return paths{s}
+	return s.path()
 }
 
 func (s *proofState) assign(stmt *statement) paths {
@@ -195,7 +195,7 @@ func (s *proofState) assign(stmt *statement) paths {
 			}
 			q.dropOwner(at, v, old)
 			q.bind(at, v, o.v, false)
-			out = append(out, q)
+			out = out.add(q)
 		}
 		return out
 	}
@@ -221,7 +221,7 @@ func (s *proofState) assign(stmt *statement) paths {
 			n = q.arithmetic(at, op, q.load(at, p), n)
 		}
 		q.store(at, p, n)
-		out = append(out, q)
+		out = out.add(q)
 	}
 	return out
 }

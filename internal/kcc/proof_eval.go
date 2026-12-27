@@ -405,7 +405,7 @@ var opposite = map[string]string{"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==
 
 func (s *proofState) condition(e *expression) (yes, no paths) {
 	if e == nil {
-		return paths{s}, nil
+		return s.path(), nil
 	}
 	switch e.op {
 	case "unary!":
@@ -448,9 +448,9 @@ func (s *proofState) condition(e *expression) (yes, no paths) {
 				}
 			}
 			if (a.obj == b.obj) == (op == "==") {
-				yes = append(yes, q)
+				yes = yes.add(q)
 			} else {
-				no = append(no, q)
+				no = no.add(q)
 			}
 			return
 		}
@@ -460,9 +460,9 @@ func (s *proofState) condition(e *expression) (yes, no paths) {
 		// this avoids cloning the entire state on each unrolled iteration.
 		if a.id == nil && b.id == nil {
 			if q.assume(a, b, op) {
-				yes = append(yes, q)
+				yes = yes.add(q)
 			} else {
-				no = append(no, q)
+				no = no.add(q)
 			}
 			return
 		}
@@ -471,7 +471,7 @@ func (s *proofState) condition(e *expression) (yes, no paths) {
 		other := q.rangeProof.copy()
 		taken := q.assume(a, b, op)
 		if taken {
-			yes = append(yes, q)
+			yes = yes.add(q)
 		}
 		if other.assume(a, b, opposite[op]) {
 			if taken {
@@ -479,7 +479,7 @@ func (s *proofState) condition(e *expression) (yes, no paths) {
 			} else {
 				q.rangeProof = other
 			}
-			no = append(no, q)
+			no = no.add(q)
 		}
 	}
 	if opposite[op] != "" {

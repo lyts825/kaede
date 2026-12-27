@@ -115,6 +115,22 @@ type proofState struct {
 	result     value
 	hasLoans   bool
 	sharedVars bool
+	singlePath [1]*proofState
+}
+
+// Most statements produce one successor. Each state can supply that
+// immutable one-element slice. Its capacity is one, so appending any
+// other successor allocates independent storage for the alternatives.
+func (s *proofState) path() paths {
+	s.singlePath[0] = s
+	return s.singlePath[:]
+}
+
+func (p paths) add(s *proofState) paths {
+	if p == nil {
+		return s.path()
+	}
+	return append(p, s)
 }
 
 func newProofState(c *checker) *proofState {
@@ -134,6 +150,7 @@ func (s *proofState) chargeFork(at token) {
 func (s *proofState) forkRanges(ranges rangeProof) *proofState {
 	s.sharedVars = true
 	d := *s
+	d.singlePath[0] = nil
 	d.rangeProof = ranges
 	d.mem = maps.Clone(s.mem)
 	return &d
