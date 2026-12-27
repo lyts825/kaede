@@ -165,7 +165,9 @@ func PublishDirectoryAnd(stage, dest, backup string, hasDest bool, commit func()
 		return err
 	}
 	if hasDest {
-		if err := rename(dest, backup); err != nil {
+		// A freshly executed cached binary can still hold the old tree.
+		// Like the stage, the backup must move to an absent destination.
+		if err := publishDirectoryStage(dest, backup); err != nil {
 			return err
 		}
 		if err := syncRename(dest, backup); err != nil {
@@ -211,6 +213,8 @@ func DirectoryExists(path string) (bool, error) {
 	return true, nil
 }
 
+const fileRetryDelay = 15 * time.Millisecond
+
 // retryFileOperation 只对平台识别为暂时性的错误重试，等待时间从 15 毫秒开始逐次翻倍，
 // 首次调用之外最多再试六次。
 func retryFileOperation(operation func() error) error {
@@ -220,6 +224,6 @@ func retryFileOperation(operation func() error) error {
 		if err == nil || attempt == maxRetries || !retryableFileError(err) {
 			return err
 		}
-		time.Sleep(15 * time.Millisecond << attempt)
+		time.Sleep(fileRetryDelay << attempt)
 	}
 }

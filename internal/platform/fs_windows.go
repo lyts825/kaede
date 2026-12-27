@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -34,8 +35,8 @@ func retryDirectoryPublication(from, to string, move func(string, string) error)
 	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		return err
 	}
-	// 引发共享冲突的句柄可能已在探测前关闭。这次额外重试只适用于最终发布，
-	// 仍然不能覆盖现有目标。
+	// 引发共享冲突的句柄可能已在探测前关闭。移走旧目录和移入新目录时，
+	// 额外重试都不能覆盖现有目标。
 	if _, statErr := fileAttributes(to); !errors.Is(statErr, windows.ERROR_FILE_NOT_FOUND) {
 		return err
 	}
@@ -47,6 +48,9 @@ func retryDirectoryPublication(from, to string, move func(string, string) error)
 	if !ok || volume != destinationVolume {
 		return err
 	}
+	// Allow a short-lived directory lock to clear before the one
+	// additional attempt. The move still rejects an existing target.
+	time.Sleep(fileRetryDelay)
 	return move(from, to)
 }
 
