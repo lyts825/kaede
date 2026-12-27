@@ -28,9 +28,30 @@ func (j *jitInput) advance() token {
 	return j.peek(0)
 }
 
+// ErrJITProof distinguishes unavailable evidence from both an established
+// memory violation and ordinary grammar that the legacy frontend can parse.
+var ErrJITProof = errors.New("KCC_UNPROVEN")
+
 // ParseJIT consumes one definition or a sequence of top-level statements.
 // Only unsupported grammar can be retried by the other in-process frontend.
 func ParseJIT(src jitir.Source) (body *jitir.Body, err error) {
+	body, err = parseJIT(src, false)
+	if errors.Is(err, errDynamicIndex) {
+		if src.Block {
+			return nil, fmt.Errorf("%v: %w，请把动态下标访问放在完整函数中", err, ErrJITProof)
+		}
+		body, err = parseJIT(src, true)
+		if err != nil && !errors.Is(err, ErrMemorySafety) {
+			return nil, fmt.Errorf("%v: %w", err, ErrJITProof)
+		}
+	}
+	if err != nil && !errors.Is(err, ErrMemorySafety) {
+		err = fmt.Errorf("%v: %w", err, ErrUnsupported)
+	}
+	return
+}
+
+func parseJIT(src jitir.Source, dynamic bool) (body *jitir.Body, err error) {
 	defer func() {
 		if v := recover(); v != nil {
 			e, ok := v.(parseError)
@@ -38,13 +59,16 @@ func ParseJIT(src jitir.Source) (body *jitir.Body, err error) {
 				panic(v)
 			}
 			body, err = nil, e.error
-			if !errors.Is(err, ErrMemorySafety) {
-				err = fmt.Errorf("%v: %w", err, ErrUnsupported)
-			}
 		}
 	}()
 	j := &jitInput{Source: &src}
+	end := 0
+	if dynamic {
+		end = j.proveIndices()
+		j.index = 0
+	}
 	p := parser{cpp: true, jit: j, current: j.peek(0), locals: make([]local, 0, 4)}
+	p.proved = dynamic
 	body = &jitir.Body{}
 	if src.Block {
 		p.jitBlock(body)
@@ -54,12 +78,59 @@ func ParseJIT(src jitir.Source) (body *jitir.Body, err error) {
 			p.expect("\"C\"")
 		}
 		f := p.definition(external)
+		if dynamic && end != j.index {
+			return nil, errors.New("KCC 动态下标分析与即时编译的函数边界不一致")
+		}
 		body.Name, body.Result, body.Params = f.name, jitir.Type(f.result), f.params
 	}
 	j.slots, j.code = p.slots, p.code
 	j.Source = nil
 	body.Consumed, body.Slots, body.Code = j.index, len(p.slots), j
 	return body, nil
+}
+
+// Analyze the exact same immutable token stream as the lowering pass.
+// No caller assumptions can leak into another REPL input or call site.
+func (j *jitInput) proveIndices() int {
+	unit := &proofUnit{cpp: true, funcs: make(map[string]*procedure)}
+	p := proofParser{parser: parser{cpp: true, jit: j, current: j.peek(0)}, unit: unit, size: u64}
+	external := p.accept("extern")
+	if external {
+		p.expect("\"C\"")
+	}
+	p.functionDecl(external, false)
+	if len(unit.definitions) != 1 {
+		p.here().fail("动态下标检查需要完整的函数定义")
+	}
+	f := unit.definitions[0]
+	if len(f.calls) != 0 {
+		f.at.fail("动态下标检查只允许按值传递整数的脚本调用")
+	}
+	c := checker{size: u64, budget: proofBudget}
+	c.charge(f.at, j.index*4)
+	c.liveness(f.body, nil, nil, nil)
+	c.checkRoot(f)
+	return j.index
+}
+
+// Script helpers receive only integer values. They cannot mutate any slot
+// in the caller. The proof reads every argument and assumes no result range.
+func (p *proofParser) jitCallValue(e *expression, qualified bool) {
+	t := e.at
+	if qualified {
+		if t.s != "abs" {
+			t.fail("动态下标检查不支持 std::%s", t.s)
+		}
+		p.expect("(")
+		e.op, e.x = "jitAbs", p.readExpr(1)
+		p.expect(")")
+		return
+	}
+	k, ok := p.jit.Lookup(identifier(t))
+	if !ok {
+		t.fail("动态下标检查只接受已定义的按值整数函数 %s", t.s)
+	}
+	e.op, e.typ.k, e.args = "jitCall", kind(k), p.arguments()
 }
 
 const opJITEvent = opAccess + 1
@@ -144,6 +215,10 @@ func (p *parser) jitCall(t token) int {
 // Keep output in the same control-flow graph as integer reads. In particular
 // a borrow read by cout must stay live until that insertion.
 func (p *parser) jitOutput() {
+	p.jitInsertions(nil)
+}
+
+func (p *parser) jitInsertions(read func(token)) {
 	p.expect("std")
 	p.expect("::")
 	p.expect("cout")
@@ -165,9 +240,15 @@ func (p *parser) jitOutput() {
 			p.expect("endl")
 			i.Op, i.Text = "endl", "\n"
 		default:
-			i.X = p.expression(9) // Stop before the next <<.
+			if read == nil {
+				i.X = p.expression(9) // Stop before the next <<.
+			} else {
+				read(t)
+			}
 		}
-		p.jitEvent(t, i)
+		if read == nil {
+			p.jitEvent(t, i)
+		}
 		if p.here().s != "<<" {
 			return
 		}

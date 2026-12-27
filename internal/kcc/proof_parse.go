@@ -398,6 +398,15 @@ func (p *proofParser) readStatement(decl bool) *statement {
 	p.enter()
 	defer func() { p.depth-- }()
 	s := &statement{at: p.here(), op: p.here().s}
+	if p.jit != nil && s.op == "std" && p.jit.peek(2).s == "cout" {
+		// Every insertion reads its expression in source order.
+		s.op = "block"
+		p.jitInsertions(func(t token) {
+			s.list = append(s.list, &statement{op: "eval", at: t, x: p.readExpr(9)})
+		})
+		p.expect(";")
+		return s
+	}
 	switch s.op {
 	case "{":
 		return p.readBlock(false)
@@ -849,6 +858,10 @@ func (p *proofParser) arguments() []*expression {
 }
 
 func (p *proofParser) readCall(e *expression, qualified bool) {
+	if p.jit != nil {
+		p.jitCallValue(e, qualified)
+		return
+	}
 	t := e.at
 	e.op = t.s
 	e.effects = true

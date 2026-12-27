@@ -86,7 +86,7 @@ func builtinEval(ctx context.Context, s *builtinjit.Session, path, source string
 		return nil
 	}
 	var syntax *builtinjit.CompileError
-	if errors.As(err, &syntax) || errors.Is(err, kcc.ErrUnsupported) || errors.Is(err, kcc.ErrMemorySafety) {
+	if errors.As(err, &syntax) || errors.Is(err, kcc.ErrUnsupported) || errors.Is(err, kcc.ErrMemorySafety) || errors.Is(err, kcc.ErrJITProof) {
 		return phase("BUILD_FAILED", fmt.Errorf("%s:%w", path, err))
 	}
 	if errors.Is(err, context.DeadlineExceeded) {

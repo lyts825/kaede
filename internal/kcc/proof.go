@@ -10,6 +10,7 @@ import (
 const (
 	MaxProgramBytes   = 16 << 20
 	MaxProgramSources = 1024
+	proofBudget       = 8_000_000
 )
 
 // Source is one complete translation unit. Name is used only for diagnostics.
@@ -53,7 +54,7 @@ func CheckProgram(sources []Source, target string) error {
 }
 
 func checkExtended(sources []Source, target string) error {
-	c := checker{size: u64, budget: 8_000_000}
+	c := checker{size: u64, budget: proofBudget}
 	if target == platform.WASITarget {
 		c.size = u32
 	}
@@ -154,17 +155,22 @@ func (c *checker) check(sources []Source, target string) (err error) {
 		if f.checked {
 			continue
 		}
-		c.file = f.unit.name
-		var args []value
-		for _, v := range f.params {
-			if v.typ.mode != numberForm {
-				v.at.fail("无法证明外部参数 %s 的生命周期与容量，请提供可检查的调用方", v.at.s)
-			}
-			args = append(args, numeric(unknownNumber(v.typ.k)))
-		}
-		c.invoke(newProofState(c), f, token{}, args)
+		c.checkRoot(f)
 	}
 	return nil
+}
+
+// Check a callable entry for all possible values of its integer arguments.
+func (c *checker) checkRoot(f *procedure) {
+	c.file = f.unit.name
+	var args []value
+	for _, v := range f.params {
+		if v.typ.mode != numberForm {
+			v.at.fail("无法证明外部参数 %s 的生命周期与容量，请提供可检查的调用方", v.at.s)
+		}
+		args = append(args, numeric(unknownNumber(v.typ.k)))
+	}
+	c.invoke(newProofState(c), f, token{}, args)
 }
 
 func (c *checker) acyclic(f *procedure, depth int) {

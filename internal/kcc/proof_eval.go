@@ -18,7 +18,7 @@ func (s *proofState) typeOf(e *expression) proofType {
 	switch e.op {
 	case "name":
 		return e.v.typ
-	case "literal", "cast", "new", "make_unique", "move":
+	case "literal", "cast", "new", "make_unique", "move", "jitCall":
 		return e.typ
 	case "null":
 		return proofType{mode: pointerForm}
@@ -34,7 +34,7 @@ func (s *proofState) typeOf(e *expression) proofType {
 		return pointee(t)
 	case "sizeof", "size":
 		return proofType{k: s.c.size}
-	case "unary+", "unary-", "unary~":
+	case "unary+", "unary-", "unary~", "jitAbs":
 		return proofType{k: promoted(s.typeOf(e.x).k)}
 	case "unary!", "==", "!=", "<", ">", "<=", ">=", "&&", "||", "empty":
 		return proofType{k: i32}
@@ -190,6 +190,13 @@ func (s *proofState) eval(e *expression, want proofType) []outcome {
 	switch e.op {
 	case "literal":
 		return s.single(numeric(constantNumber(e.typ.k, e.literal)))
+	case "jitCall":
+		for _, arg := range e.args {
+			s.integer(arg)
+		}
+		return s.single(numeric(unknownNumber(e.typ.k)))
+	case "jitAbs":
+		return s.single(numeric(unknownNumber(s.integer(e.x).k)))
 	case "sizeof":
 		return s.single(numeric(s.sizeof(e)))
 	case "null":
