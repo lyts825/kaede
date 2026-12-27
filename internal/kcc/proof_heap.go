@@ -167,6 +167,15 @@ func (s *proofState) allocateHeap(e *expression, want proofType) []outcome {
 					m.entries = append(m.entries, el)
 				}
 			}
+			// Keep only the intersection with the surviving storage. Bytes
+			// lost when shrinking cannot reappear on a subsequent growth.
+			for _, part := range old.written {
+				if s.less(part.end, count, false) {
+					s.recordInitialized(at, &m, part.begin, part.end)
+				} else if s.less(part.begin, count, true) && s.less(count, part.end, true) {
+					s.recordInitialized(at, &m, part.begin, count)
+				}
+			}
 		}
 	}
 	if init != nil {
@@ -181,7 +190,7 @@ func (s *proofState) allocateHeap(e *expression, want proofType) []outcome {
 			m.entries = []element{{num(0), constantNumber(t.k, 0)}}
 		}
 	}
-	obj := &region{at: at, label: fmt.Sprintf("%s(%d:%d)", family, at.line, at.column), family: family, k: t.k, array: array}
+	obj := &region{at: s.site(at), label: fmt.Sprintf("%s(%s)", e.op, s.site(at)), family: family, k: t.k, array: array}
 	s.mem[obj] = m
 	p := view{obj: obj, one: !array}
 	out := s.single(value{typ: t, ref: p, owns: true, canFree: true})
@@ -198,7 +207,7 @@ func (s *proofState) releasable(at token, v value, family string) {
 	}
 	m, ok := s.mem[p.obj]
 	if ok && m.freed.s != "" {
-		at.unsafe("重复释放 %s，上次释放于 %d:%d", p.obj.label, m.freed.line, m.freed.column)
+		at.unsafe("重复释放 %s，上次释放于 %s", p.obj.label, m.freed)
 	}
 	if p.obj.family == "" {
 		at.unsafe("不能释放栈对象 %s", p.obj.label)
@@ -216,7 +225,7 @@ func (s *proofState) release(at token, v value, family string) {
 	s.releasable(at, v, family)
 	if obj := v.ref.obj; obj != nil {
 		m := s.mem[obj]
-		m.freed = at
+		m.freed = s.site(at)
 		s.mem[obj] = m
 	}
 }
@@ -237,6 +246,9 @@ func (s *proofState) heapMethod(e *expression) []outcome {
 		e.at.fail("方法 %s 需要具名 std::unique_ptr", e.op)
 	}
 	v := e.x.v
+	if e.op != "get" && v.typ.ownerRef {
+		e.at.unsafe("不能对借用的独占指针 %s 调用 %s", v.at.s, e.op)
+	}
 	if e.op != "get" && v.typ.fixed {
 		e.at.unsafe("不能修改只读独占指针 %s", v.at.s)
 	}

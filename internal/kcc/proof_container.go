@@ -56,6 +56,9 @@ func (s *proofState) containerView(at token, t proofType, v value) view {
 	m := s.access(at, p, !t.readonly)
 	if t.mode == spanForm {
 		p.limit, p.limited = p.extent(m), true
+		if t.staticExtent && !s.equal(p.limit, num(t.extent)) {
+			at.unsafe("无法证明视图长度与 span 的静态长度 %d 一致", t.extent)
+		}
 	}
 	p.ro = t.readonly
 	return p
@@ -72,13 +75,23 @@ func (s *proofState) bindContainer(at token, dst *variable, v value) {
 		return
 	}
 	p := s.containerView(at, t, v)
-	p.via = &loan{parent: p.via, at: at}
+	p.via = &loan{parent: p.via, at: s.site(at)}
 	s.vars[dst] = cell{ref: p, ready: true, active: true}
 }
 
 func (s *proofState) declareContainer(stmt *statement) paths {
 	v, e := stmt.v, stmt.x
 	t := v.typ
+	if t.mode == spanForm && (e == nil || e.op == "list" && len(e.args) == 0) {
+		if t.staticExtent && t.extent != 0 {
+			v.at.unsafe("非空的定长 span 需要绑定到有效的存储区域")
+		}
+		// A default-constructed span has no dependency on a local owner.
+		obj := &region{at: s.site(v.at), label: v.at.s, k: t.k, array: true}
+		s.mem[obj] = contents{all: true}
+		s.vars[v] = cell{ready: true, ref: view{obj: obj, ro: t.readonly, limited: true}}
+		return paths{s}
+	}
 	if t.mode == vectorForm && (e == nil || e.op == "list" || e.op == "construct" && (len(e.args) != 1 || e.args[0].v == nil || !containerType(e.args[0].v.typ.mode))) {
 		m := contents{all: true, length: num(0)}
 		if e != nil && e.op == "list" {
@@ -104,7 +117,14 @@ func (s *proofState) declareContainer(stmt *statement) paths {
 	}
 	if e.op == "construct" || e.op == "list" {
 		if t.mode == spanForm && len(e.args) == 2 {
-			source := s.plain(e.args[0])
+			if e.args[0].effects {
+				e.at.fail("请先保存指针，再构造 span")
+			}
+			sources := s.sliceSource(e.args[0], proofType{})
+			if len(sources) != 1 || sources[0].s != s {
+				e.at.fail("请先保存多路径指针，再构造 span")
+			}
+			source := sources[0].v
 			if source.typ.mode != arrayForm && source.typ.mode != pointerForm {
 				e.at.fail("span 的初始值需要指针或数组和元素数")
 			}
@@ -137,12 +157,16 @@ func (s *proofState) returnContainer(at token, t proofType, v value) value {
 		at.fail("vector 返回值类型不一致")
 	}
 	m := s.access(at, v.ref, false)
-	obj := &region{at: at, label: "vector", k: t.k, array: true}
+	obj := &region{at: s.site(at), label: "vector", k: t.k, array: true}
 	s.mem[obj] = m
 	return value{typ: t, ref: view{obj: obj, ro: t.readonly}}
 }
 
 func (s *proofState) container(e *expression) (view, contents) {
+	if e.x.op == "first" || e.x.op == "last" || e.x.op == "subspan" {
+		p := s.plain(e.x).ref
+		return p, s.object(e.at, p)
+	}
 	if e.x.op != "name" || !containerType(e.x.v.typ.mode) {
 		e.at.fail("%s 需要具名 vector 或 span", e.op)
 	}
@@ -196,7 +220,7 @@ func (s *proofState) containerMethod(e *expression) []outcome {
 		}
 		return s.single(value{typ: proofType{mode: pointerForm, k: p.obj.k, readonly: p.ro}, ref: p})
 	}
-	if e.x.v.typ.mode == spanForm {
+	if e.x.v == nil || e.x.v.typ.mode == spanForm {
 		at.fail("span 不拥有底层元素，不能改变长度")
 	}
 	// Structural changes require exclusive access to the complete allocation,

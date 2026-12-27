@@ -1,18 +1,44 @@
 package kcc
 
+// Moving an owner alongside other arguments is independent of evaluation
+// order only when none of them refers to the source binding. Ordinary loan
+// checks still apply if a different binding aliases the same allocation.
+func independentMove(args []*expression, pos int) bool {
+	if args[pos].op != "move" {
+		return false
+	}
+	uses := make(liveSet)
+	for i, e := range args {
+		if i != pos {
+			addUses(uses, e)
+		}
+	}
+	return !uses[args[pos].args[0].v]
+}
+
 // Check actual arguments before entering the callee. Scalar arguments get
 // independent stack cells. References and pointer parameters retain the
 // caller's region, extent and loan chain. No pointer effect is guessed from
 // the name of a function or from the const qualifier of its result.
 func (s *proofState) runCall(e *expression) []outcome {
 	f := e.callee
+	decl := s.c.stack[len(s.c.stack)-1].unit.funcs[e.at.s]
 	args := make([]value, len(e.args))
 	for i, arg := range e.args {
 		want := f.params[i].typ
-		if arg.effects && len(e.args) > 1 {
+		if arg.effects && len(e.args) > 1 && !independentMove(e.args, i) {
 			arg.at.fail("请将嵌套调用拆开，避免实参求值顺序影响借用")
 		}
-		vals := s.eval(arg, want)
+		bound := f.params[i].bound
+		if bound == (arrayBound{}) && decl != nil {
+			bound = decl.params[i].bound
+		}
+		var vals []outcome
+		if bound != (arrayBound{}) {
+			vals = s.arrayArgument(arg, want, bound, f, args)
+		} else {
+			vals = s.eval(arg, want)
+		}
 		if len(e.args) == 1 && (len(vals) != 1 || vals[0].s != s) {
 			var out []outcome
 			for _, o := range vals {
@@ -98,6 +124,9 @@ func (s *proofState) returned(stmt *statement) paths {
 			v = numeric(q.typedNumber(v.integer(stmt.at), t))
 		case pointerForm, referenceForm, uniqueForm:
 			p := v.address(stmt.at)
+			if t.mode == uniqueForm && v.typ.ownerRef {
+				stmt.at.unsafe("不能通过返回值移交借用的独占指针")
+			}
 			if t.mode == referenceForm && p.obj == nil {
 				stmt.at.unsafe("不能返回空引用")
 			}

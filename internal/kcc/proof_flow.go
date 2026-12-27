@@ -65,6 +65,9 @@ func (s *proofState) execute(stmt *statement) paths {
 			if o.v.owns && o.v.from == nil {
 				stmt.at.unsafe("忽略了需要释放的堆对象，返回值没有所有者")
 			}
+			if o.v.ref.obj != nil {
+				o.s.object(stmt.at, o.v.ref)
+			}
 			out = append(out, o.s)
 		}
 		return out
@@ -163,12 +166,15 @@ func (s *proofState) declareArray(stmt *statement) paths {
 func (s *proofState) assign(stmt *statement) paths {
 	lhs, rhs := stmt.x, stmt.y
 	at := stmt.at
-	if v := lhs.v; v != nil && (v.typ.mode == pointerForm || v.typ.mode == uniqueForm) {
+	if v := lhs.v; v != nil && (v.typ.mode == pointerForm || v.typ.mode == uniqueForm || v.typ.mode == spanForm) {
 		if stmt.op != "=" {
 			at.fail("不支持指针算术")
 		}
+		if v.typ.ownerRef {
+			at.unsafe("不能给借用的独占指针 %s 重新赋值", v.at.s)
+		}
 		if v.typ.fixed {
-			at.unsafe("不能给常量指针 %s 重新赋值", v.at.s)
+			at.unsafe("不能给常量指针或视图 %s 重新赋值", v.at.s)
 		}
 		var out paths
 		for _, o := range s.eval(rhs, v.typ) {
