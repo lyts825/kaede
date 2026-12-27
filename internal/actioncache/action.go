@@ -43,6 +43,14 @@ type Setting struct {
 // PrebuiltDependencySetting 是消费方动作中记录 SDK 身份的设置名前缀。
 const PrebuiltDependencySetting = "dependencies.prebuilt."
 
+// OutputTransform finalizes a single output after the tool succeeds. ID
+// identifies the transformation in the cache key. A non-nil result transfers
+// ownership of the final bytes to this attempt. Nil keeps the staged file.
+type OutputTransform struct {
+	ID    string
+	Apply func(context.Context, string) ([]byte, error)
+}
+
 // Action 描述一次实际构建动作。Args 用稳定的逻辑路径描述暂存输入输出，
 // Execute 必须写入调用方给出的路径。带扫描步骤的编译还要用 -MD 记录完整依赖，
 // 供执行后与扫描结果交叉核对。
@@ -86,6 +94,7 @@ type Action struct {
 	// 延迟把已缓存的输出复制到工程目录，改由当前会话返回 Artifact。
 	// 仅 Session.Run 可使用此选项，无缓存执行仍须立即安装输出。
 	DeferOutputs bool
+	Transform    *OutputTransform
 	// 在首次需要真实输入或输出之前初始化调用方持有的暂存目录，完整命中时可能无需调用。
 	PrepareStage func() error
 	// 确认在本次语言、平台和配置下，编译器内置及命令行均未定义某个宏。
@@ -257,6 +266,12 @@ func prepare(a *Action) error {
 	a.Environment = effectiveEnvironment(a.Environment)
 	a.Features = slices.Compact(slices.Sorted(slices.Values(a.Features)))
 	a.Settings = slices.Clone(a.Settings)
+	if t := a.Transform; t != nil {
+		if t.ID == "" || t.Apply == nil || len(a.Outputs) != 1 || a.Scan != nil {
+			return errors.New("output transform requires an ID, a function and one output without scanning")
+		}
+		a.Settings = append(a.Settings, Setting{Name: "output.transform", Value: t.ID})
+	}
 	slices.SortFunc(a.Settings, func(a, b Setting) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Value, b.Value))
 	})
@@ -419,7 +434,7 @@ func run(ctx context.Context, a Action, staged *actionStage, fresh bool) (Result
 	if a.Scan != nil {
 		depfile = staged.depfile
 	}
-	if err := a.execute(ctx, staged.outputs, depfile); err != nil {
+	if err := a.execute(ctx, staged, depfile); err != nil {
 		return result, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -452,7 +467,7 @@ func run(ctx context.Context, a Action, staged *actionStage, fresh bool) (Result
 	}
 	// 所有输入校验完成后才允许发布。遇到同键异结果时，只有宽松模式可继续使用本次私有输出。
 	defer timings.Start(ctx, timings.CacheWrite)()
-	manifest, err = s.publish(result.Key, staged.outputs)
+	manifest, err = s.publish(result.Key, staged.stage)
 	if !a.RequireTracked && errors.Is(err, errConflictingOutputs) {
 		uncached := Result{Scanned: result.Scanned, Reason: err.Error()}
 		if err := staged.install(a.Outputs); err != nil {
@@ -480,12 +495,27 @@ func (a Action) attachVerifier(result *Result, preliminary string, reads []fileI
 }
 
 // execute 将链接和归档计入链接阶段，其余动作计入编译阶段，沙箱准备由计时器单独扣除。
-func (a Action) execute(ctx context.Context, outputs []string, depfile string) error {
+func (a Action) execute(ctx context.Context, staged *actionStage, depfile string) error {
 	phase := timings.Compile
 	if a.Kind == "link" || a.Kind == "archive" {
 		phase = timings.Link
 	}
-	return timings.Command(ctx, phase, func(ctx context.Context) error { return a.Execute(ctx, outputs, depfile) })
+	return timings.Command(ctx, phase, func(ctx context.Context) error {
+		if err := a.Execute(ctx, staged.outputs, depfile); err != nil {
+			return err
+		}
+		if a.Transform == nil {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		data, err := a.Transform.Apply(ctx, staged.outputs[0])
+		if err == nil {
+			staged.content = data
+		}
+		return err
+	})
 }
 
 // executeUncached 在允许放弃跟踪时仍通过暂存目录执行并安装输出，只记录诊断原因，
@@ -505,7 +535,7 @@ func executeUncached(ctx context.Context, a Action, staged *actionStage, scanned
 	if a.Scan != nil && !a.OmitUncachedDepfile {
 		depfile = staged.depfile
 	}
-	if err := a.execute(ctx, staged.outputs, depfile); err != nil {
+	if err := a.execute(ctx, staged, depfile); err != nil {
 		return result, err
 	}
 	if err := ctx.Err(); err != nil {

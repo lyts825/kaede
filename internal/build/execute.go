@@ -16,6 +16,7 @@ import (
 	"kaede/internal/actioncache"
 	"kaede/internal/model"
 	"kaede/internal/platform"
+	"kaede/internal/wasirun"
 )
 
 // executor 保存一次构建共享的工具环境、输入快照和缓存会话。
@@ -390,6 +391,12 @@ func (b executor) link(ctx context.Context, p *plan, u *unit, objects []actionca
 	}
 	tool, canonical := linkArguments(b.opt, p, u, main, importLib, linker, script, inputs, libraries, true)
 	a := b.action(tool, "link", u.name, p, u, canonical)
+	foldMix := b.opt.KCC && b.opt.Target == platform.WASITarget && b.opt.Profile == "release" &&
+		u.debugInfo == "none" && (u.kind == "bin" || u.kind == "test") && !b.opt.Export && !b.opt.DependenciesOnly &&
+		(p.profile.LTO == "" || p.profile.LTO == "none") && len(p.profile.Sanitize) == 0
+	if foldMix {
+		a.Transform = &actioncache.OutputTransform{ID: "kcc.link.mix/v1", Apply: wasirun.FoldLinkedMix}
+	}
 	if b.opt.Tools.HostGNU() {
 		a.UncachedReason = "local linker uses mutable host libraries"
 	}

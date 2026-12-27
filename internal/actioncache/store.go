@@ -29,6 +29,7 @@ type store struct {
 
 // stage 保存一次动作的私有临时目录，扫描和编译使用独立的依赖文件以便执行后比较。
 type stage struct {
+	content []byte // Optional private snapshot of the single transformed output.
 	dir     string
 	outputs []string
 	scan    string
@@ -205,7 +206,8 @@ func newStage(outputs []string) (stage, error) {
 }
 
 // clearOutputs 删除旧的暂存输出，防止下一次工具调用漏写文件时误用上次残留的产物。
-func (s stage) clearOutputs() error {
+func (s *stage) clearOutputs() error {
+	s.content = nil
 	for _, path := range s.outputs {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -215,7 +217,7 @@ func (s stage) clearOutputs() error {
 }
 
 // clear 在输入变化后同时清除两份依赖记录和产物，保留暂存目录供重试使用。
-func (s stage) clear() error {
+func (s *stage) clear() error {
 	for _, path := range []string{s.scan, s.depfile} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -238,6 +240,9 @@ func (s stage) install(outputs []string) error {
 			return fmt.Errorf("invalid action output %s", outputs[i])
 		}
 		modes[i] = stat.Mode().Perm()
+	}
+	if s.content != nil {
+		return platform.WriteFile(outputs[0], s.content, modes[0])
 	}
 	for i, out := range outputs {
 		if err := copyFile(s.outputs[i], out, modes[i], ""); err != nil {
@@ -328,11 +333,27 @@ func (s store) restore(manifest outputManifest, outputs []string) bool {
 	return true
 }
 
+func (s store) publishFile(out string) (string, error) {
+	digest, err := fileDigest(out)
+	if err != nil {
+		return "", err
+	}
+	object := s.objectPath(digest)
+	if !verifiedFile(object, digest) {
+		// Different actions can race to publish identical bytes. Windows
+		// may refuse replacement while a reader has the winner open.
+		if err := copyFile(out, object, 0o644, digest); err != nil && !publishedConcurrently(err, object, digest) {
+			return "", fmt.Errorf("publish action content %s: %w", digest, err)
+		}
+	}
+	return digest, nil
+}
+
 // publish 先发布内容对象，再发布清单，最后原子替换动作映射。
 // 读者看到新映射时，它引用的清单和内容都已写入。
-func (s store) publish(key string, outputs []string) (outputManifest, error) {
+func (s store) publish(key string, staged stage) (outputManifest, error) {
 	manifest := outputManifest{Key: key}
-	for _, out := range outputs {
+	for _, out := range staged.outputs {
 		stat, err := os.Lstat(out)
 		if err != nil {
 			return outputManifest{}, err
@@ -340,21 +361,16 @@ func (s store) publish(key string, outputs []string) (outputManifest, error) {
 		if !stat.Mode().IsRegular() {
 			return outputManifest{}, fmt.Errorf("cannot cache non-file output %s", out)
 		}
-		digest, err := fileDigest(out)
+		var digest string
+		if staged.content != nil {
+			digest, err = s.writeBytes(staged.content)
+		} else {
+			digest, err = s.publishFile(out)
+		}
 		if err != nil {
 			return outputManifest{}, err
 		}
-		object := s.objectPath(digest)
-		if !verifiedFile(object, digest) {
-			// Different actions can race to publish identical bytes. Windows
-			// may refuse replacement while a reader has the winner open.
-			if err := copyFile(out, object, 0o644, digest); err != nil && !publishedConcurrently(err, object, digest) {
-				return outputManifest{}, fmt.Errorf("publish action content %s: %w", digest, err)
-			}
-		}
-		manifest.Outputs = append(manifest.Outputs, manifestEntry{
-			Name: filepath.Base(out), Mode: uint32(stat.Mode().Perm()), Digest: digest,
-		})
+		manifest.Outputs = append(manifest.Outputs, manifestEntry{Name: filepath.Base(out), Mode: uint32(stat.Mode().Perm()), Digest: digest})
 	}
 	// 同一键产生不同的文件名、权限或摘要时保留两份清单作为冲突证据，
 	// 不要直接用后一次结果覆盖先前映射。
@@ -418,6 +434,10 @@ func (s store) writeObject(value any) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return s.writeBytes(data)
+}
+
+func (s store) writeBytes(data []byte) (string, error) {
 	digest := bytesDigest(data)
 	path := s.objectPath(digest)
 	if verifiedFile(path, digest) {
