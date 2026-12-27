@@ -130,7 +130,7 @@ func (b executor) compileWithModules(ctx context.Context, p *plan, u *unit, sour
 	}
 	a := b.action(tool, "compile", sourceName, p, u, compileArguments(logical, source, logicalOutput, ""))
 	a.Outputs = []string{output}
-	if b.opt.KCC || b.opt.MemorySafe {
+	if b.opt.KCC || b.checksMemory(p) {
 		result, used, err := b.tryKCC(ctx, p, u, source, a)
 		if err != nil {
 			return actioncache.Input{}, false, fmt.Errorf("KCC compile %s (%s): %w", source, u.key, err)
@@ -403,7 +403,7 @@ func (b executor) link(ctx context.Context, p *plan, u *unit, objects []actionca
 	}
 	tool, canonical := linkArguments(b.opt, p, u, main, importLib, linker, script, inputs, libraries, true)
 	a := b.action(tool, "link", u.name, p, u, canonical)
-	foldMix := b.opt.KCC && b.opt.Target == platform.WASITarget && b.opt.Profile == "release" &&
+	foldMix := (b.opt.KCC || b.checksMemory(p)) && b.opt.Target == platform.WASITarget && b.opt.Profile == "release" &&
 		u.debugInfo == "none" && (u.kind == "bin" || u.kind == "test") && !b.opt.Export && !b.opt.DependenciesOnly &&
 		(p.profile.LTO == "" || p.profile.LTO == "none") && len(p.profile.Sanitize) == 0
 	if foldMix {
