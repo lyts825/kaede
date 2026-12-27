@@ -73,7 +73,7 @@ func (s *proofState) bindContainer(at token, dst *variable, v value) {
 	}
 	p := s.containerView(at, t, v)
 	p.via = &loan{parent: p.via, at: at}
-	s.vars[dst] = cell{ref: p, ready: true, active: true}
+	s.bindCell(dst, cell{ref: p, ready: true, active: true})
 }
 
 func (s *proofState) declareContainer(stmt *statement) paths {

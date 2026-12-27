@@ -17,6 +17,8 @@ type event struct {
 	x        value
 	text     string
 	unsigned bool
+	dst      uint16 // Private heap descriptors are below maxSlots.
+	previous uint16
 }
 
 type image struct {
@@ -163,6 +165,10 @@ func generateLoops(code []instruction, slots []uint64, fn *WasmFunction) *image 
 				return nil
 			}
 		case "literal":
+		case "readIndex", "writeIndex":
+			a.indexed(i)
+		case "alloc", "tryAlloc", "resize", "dispose":
+			a.signal(event{op: i.op, at: i.at, x: i.x, dst: uint16(i.dst.slot), previous: uint16(i.y.slot)})
 		case "print", "echo", "endl":
 			a.signal(event{op: i.op, x: i.x, text: i.text, at: i.at, unsigned: i.wrap})
 		case "missing":

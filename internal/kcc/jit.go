@@ -16,6 +16,7 @@ type jitInput struct {
 	code    []inst
 	events  []jitir.Instruction
 	logical bool // Only needed for the display type of a bare REPL expression.
+	regions bool // Parse memory operations and calls against the region checker.
 }
 
 func (j *jitInput) peek(n int) token {
@@ -30,7 +31,7 @@ func (j *jitInput) advance() token {
 
 // ErrJITProof distinguishes unavailable evidence from both an established
 // memory violation and ordinary grammar that the legacy frontend can parse.
-var ErrJITProof = errors.New("KCC_UNPROVEN")
+var ErrJITProof = jitir.ErrUnproven
 
 // Report unsupported declarations lazily. A successful legacy fallback
 // never needs to format the diagnostic or allocate an error string.
@@ -49,7 +50,13 @@ func (e jitTypeError) Unwrap() error { return ErrUnsupported }
 // ParseJIT consumes one definition or a sequence of top-level statements.
 // Only unsupported grammar can be retried by the other in-process frontend.
 func ParseJIT(src jitir.Source) (body *jitir.Body, err error) {
+	if (src.Regions || src.Borrow != nil) && needsRegions(src, nil) {
+		return parseRegions(src)
+	}
 	body, err = parseJIT(src, false)
+	if err != nil && needsRegions(src, err) {
+		return parseRegions(src)
+	}
 	if errors.Is(err, errDynamicIndex) {
 		if src.Block {
 			return nil, fmt.Errorf("%v: %w，请把动态下标访问放在完整函数中", err, ErrJITProof)
@@ -236,7 +243,7 @@ func (p *parser) jitOutput() {
 	p.jitInsertions(nil)
 }
 
-func (p *parser) jitInsertions(read func(token)) {
+func (p *parser) jitInsertions(read func(token, string, string)) {
 	p.expect("std")
 	p.expect("::")
 	p.expect("cout")
@@ -261,11 +268,13 @@ func (p *parser) jitInsertions(read func(token)) {
 			if read == nil {
 				i.X = p.expression(9) // Stop before the next <<.
 			} else {
-				read(t)
+				i.Op = ""
 			}
 		}
 		if read == nil {
 			p.jitEvent(t, i)
+		} else {
+			read(t, i.Op, i.Text)
 		}
 		if p.here().s != "<<" {
 			return

@@ -12,7 +12,11 @@ func (s *proofState) runCall(e *expression) []outcome {
 		if arg.effects && len(e.args) > 1 {
 			arg.at.fail("请将嵌套调用拆开，避免实参求值顺序影响借用")
 		}
-		vals := s.eval(arg, want)
+		o, vals := s.evaluate(arg, want)
+		if o.s != nil {
+			args[i] = o.v
+			continue
+		}
 		if len(e.args) == 1 && (len(vals) != 1 || vals[0].s != s) {
 			var out []outcome
 			for _, o := range vals {
@@ -33,7 +37,13 @@ func (c *checker) invoke(s *proofState, f *procedure, at token, args []value) []
 		at.fail("调用深度超过 64 层")
 	}
 	c.charge(f.at, 1+len(s.vars))
-	f.checked = true
+	if c.jitUses != nil {
+		// Definitions can be shared by subsequent REPL inputs. Lifetime
+		// evidence belongs to this invocation, never to the template.
+		c.jitUses[f] = true
+	} else {
+		f.checked = true
+	}
 	caller := c.file
 	if len(c.stack) > 0 {
 		c.trace = append(c.trace, at)
@@ -46,6 +56,9 @@ func (c *checker) invoke(s *proofState, f *procedure, at token, args []value) []
 			p := s.stackCell(v, num(1), false)
 			p.ro = false
 			s.store(v.at, p, arg.integer(v.at))
+			if c.jitUses != nil && len(c.stack) > 1 {
+				p.obj.parameter = v
+			}
 		} else {
 			s.bind(v.at, v, arg, true)
 		}

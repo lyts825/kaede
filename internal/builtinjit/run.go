@@ -98,12 +98,19 @@ func (a *image) execute(ctx context.Context, addr uintptr, slots []uint64, out i
 		}
 	}()
 	entry := addr
+	var heap *heapArena
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		id := enterCode(entry, &slots[0])
 		if id == 0 {
+			if heap != nil {
+				if len(heap.live) != 0 {
+					return errors.New("KCC JIT 退出时仍有未释放的堆对象")
+				}
+				copy(heap.frame, slots)
+			}
 			return nil
 		}
 		if int(id) > len(a.events) {
@@ -113,6 +120,14 @@ func (a *image) execute(ctx context.Context, addr uintptr, slots []uint64, out i
 		switch e.op {
 		case "trap":
 			return fmt.Errorf("%d:%d: %s", e.at.line, e.at.column, e.text)
+		case "alloc", "tryAlloc", "resize", "dispose":
+			if heap == nil {
+				heap = &heapArena{frame: slots}
+			}
+			slots, err = heap.apply(slots, e)
+			if err != nil {
+				return fmt.Errorf("%d:%d: %w", e.at.line, e.at.column, err)
+			}
 		case "print", "echo", "endl":
 			text := e.text
 			if e.unsigned {

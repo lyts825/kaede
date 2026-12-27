@@ -1,0 +1,201 @@
+package kcc
+
+import "kaede/internal/kcc/jitir"
+
+// Fixed, non-escaping allocations can disappear altogether. Larger or
+// variable extents get two private slots (arena offset and element count).
+// Neither kind of address can be converted to a script integer.
+const promotedElements = 64
+
+func (l *regionCompiler) reserve(at token, k kind, n int) jitPlace {
+	if n < 1 || n > 32768-len(l.slots) {
+		at.fail("数组超过 JIT 帧上限")
+	}
+	p := jitPlace{base: len(l.slots), size: n, ptr: true, k: k}
+	for range n {
+		l.allocate(k)
+	}
+	return p
+}
+
+func (l *regionCompiler) fixedSize(e *expression) int {
+	if e.op == "literal" {
+		return int(e.literal)
+	}
+	if e.op == "name" {
+		if v, ok := l.constants[l.vars[e.v].base]; ok {
+			return int(v.value)
+		}
+	}
+	return -1
+}
+
+func (l *regionCompiler) initialize(at token, p jitPlace, args []*expression) {
+	p.ptr = false
+	if p.size > 0 && len(args) > p.size {
+		at.unsafe("初始化列表超过数组长度")
+	}
+	for i, a := range args {
+		x := l.number(a)
+		q := p
+		if q.size == jitHeap {
+			q.index = l.literal(u64, int64(i)) + 1
+		} else {
+			q.base += i
+		}
+		l.write(a.at, q, x)
+	}
+	// Arena allocations are already cleared by the runtime. Frame slots
+	// must be initialized anew each time the allocation site executes.
+	if p.size > len(args) {
+		zero := l.literal(p.k, 0)
+		for i := len(args); i < p.size; i++ {
+			l.emit(inst{op: opMov, dst: p.base + i, x: zero})
+		}
+	}
+}
+
+func (l *regionCompiler) alloc(e *expression, t proofType) jitPlace {
+	at := e.at
+	var count int
+	var init *expression
+	op, previous := "alloc", 0
+	switch e.op {
+	case "new", "make_unique":
+		t = e.typ
+		jitSignature(t, at)
+		length, n := e.x, 1
+		init = e.y
+		if e.op == "make_unique" {
+			init = &expression{at: at, op: "list"}
+			if t.slice {
+				argCount(e, 1)
+				length = e.args[0]
+			} else {
+				init.args = e.args
+			}
+		}
+		if t.slice {
+			n = l.fixedSize(length)
+		}
+		if n > 0 && n <= promotedElements && len(l.slots)+n < 32768 {
+			if n == 1 && init != nil && len(init.args) == 1 {
+				x := l.number(init.args[0])
+				p := l.reserve(at, t.k, 1)
+				l.emit(inst{op: opMov, dst: p.base, x: x})
+				return p
+			}
+			p := l.reserve(at, t.k, n)
+			if init != nil {
+				l.initialize(at, p, init.args)
+			}
+			return p
+		}
+		if !t.slice {
+			at.fail("对象超过 JIT 帧上限")
+		}
+		count = l.number(length)
+	default:
+		if t.mode != pointerForm || t.k > u64 {
+			at.fail("分配结果需要绑定到整数指针")
+		}
+		op = "tryAlloc"
+		if e.op == "realloc" {
+			argCount(e, 2)
+			old := l.expr(e.args[0], t)
+			if old.size == jitHeap && old.index == 0 {
+				op, previous = "resize", old.base
+			} else if old.size != 0 {
+				at.fail("realloc 需要完整的堆对象")
+			}
+		}
+		count = l.allocationLength(e, t.k)
+	}
+	dst := l.allocate(u64)
+	l.allocate(u64)
+	l.jitEvent(at, jitir.Instruction{Op: op, Dst: dst, X: count, Y: previous})
+	p := jitPlace{base: dst, size: jitHeap, ptr: true, k: t.k}
+	if init != nil {
+		l.initialize(at, p, init.args)
+	}
+	return p
+}
+
+// Use exactly the count accepted by allocationCount. Never evaluate the
+// potentially overflowing product of the count and sizeof(T) at runtime.
+func (l *regionCompiler) allocationLength(e *expression, k kind) int {
+	var count, bytes *expression
+	switch e.op {
+	case "malloc":
+		argCount(e, 1)
+		bytes = e.args[0]
+	case "calloc":
+		argCount(e, 2)
+		count, bytes = e.args[0], e.args[1]
+	case "realloc":
+		argCount(e, 2)
+		bytes = e.args[1]
+	}
+	if count == nil && bytes.op == "*" {
+		count, bytes = bytes.x, bytes.y
+	}
+	if count != nil && count.op == "sizeof" && bytes.op != "sizeof" {
+		count, bytes = bytes, count
+	}
+	if count != nil {
+		if bytes.op == "sizeof" && l.sizeof(bytes) == byteWidth(k) || e.op == "calloc" && bytes.op == "literal" && bytes.literal == byteWidth(k) {
+			return l.number(count)
+		}
+	} else {
+		if bytes.op == "sizeof" {
+			return l.literal(u64, l.sizeof(bytes)/byteWidth(k))
+		}
+		if bytes.op == "literal" && bytes.literal >= 0 && bytes.literal%byteWidth(k) == 0 {
+			return l.literal(u64, bytes.literal/byteWidth(k))
+		}
+	}
+	e.at.fail("分配大小必须与整数元素的大小匹配")
+	return 0
+}
+
+func (l *regionCompiler) free(at token, p jitPlace) {
+	if p.size == jitHeap {
+		if p.index != 0 {
+			at.unsafe("禁止释放内部地址")
+		}
+		l.jitEvent(at, jitir.Instruction{Op: "dispose", X: p.base})
+	}
+}
+
+func (l *regionCompiler) method(e *expression) jitPlace {
+	if e.op == "free" {
+		argCount(e, 1)
+		l.free(e.at, l.expr(e.args[0], proofType{}))
+		return jitPlace{}
+	}
+	var v *variable
+	if e.op == "move" {
+		argCount(e, 1)
+		v = e.args[0].v
+	} else {
+		v = e.x.v
+	}
+	if v == nil || v.typ.mode != uniqueForm {
+		e.at.fail("需要具名的独占指针")
+	}
+	old := l.vars[v]
+	empty := jitPlace{ptr: true, k: v.typ.k}
+	switch e.op {
+	case "move", "release":
+		l.rebind(v, e.at, empty)
+	case "reset":
+		next := empty
+		if len(e.args) > 0 {
+			next = l.argument(e.args[0], proofType{mode: pointerForm, k: v.typ.k})
+		}
+		l.free(e.at, old)
+		l.rebind(v, e.at, next)
+		return jitPlace{}
+	}
+	return old
+}

@@ -5,6 +5,8 @@ package builtinjit
 import (
 	"fmt"
 	"maps"
+
+	"kaede/internal/kcc/jitir"
 )
 
 // 限制单次编译和会话保留的中间代码。跳转和槽偏移都能用有符号 32 位数表示。
@@ -72,11 +74,12 @@ type instruction struct {
 }
 
 type routine struct {
-	code    []instruction
-	slots   int
-	params  []value
-	result  value
-	checked bool // This definition and all its inlined callees passed KCC.
+	code     []instruction
+	slots    int
+	params   []value
+	result   value
+	checked  bool // This definition and all its inlined callees passed KCC.
+	template jitir.Template
 }
 
 type scope map[string]binding
@@ -107,6 +110,7 @@ type compiler struct {
 	interactive     bool
 	sharedGlobals   bool
 	sharedFunctions bool
+	pending         map[jitir.Template]token
 }
 
 func (c *compiler) allocate(k kind) value {
@@ -159,6 +163,9 @@ func (c *compiler) patch(index int) {
 // 函数只能调用先前定义的函数。展开时平移局部槽和跳转目标，运行时无需操作宿主调用栈。
 // Only earlier definitions are callable. Relocate slots and branches when inlining to avoid a native call stack.
 func (c *compiler) inline(name token, f *routine, args []value) value {
+	if f.template != nil {
+		name.fail("%s 需要由 KCC 在调用位置验证借用，请用整数函数封装后再交给 builtin", name.s)
+	}
 	if len(args) != len(f.params) {
 		name.fail("%s 需要 %d 个参数", name.s, len(f.params))
 	}
@@ -215,23 +222,22 @@ func (s *Session) snapshot(tokens []token, interactive bool) *compiler {
 		tokens:          tokens,
 		interactive:     interactive,
 	}
-	if c.scopes[0] == nil {
-		c.scopes[0] = scope{}
-	}
-	if c.functions == nil {
-		c.functions = make(map[string]*routine)
-	}
 	return c
 }
 
 func (c *compiler) retain(name token, f *routine) {
 	c.retained += len(f.code) + len(f.params)
+	if f.template != nil {
+		c.retained += f.template.RetainedTokens()
+	}
 	if c.retained > maxOps {
 		name.fail("函数总大小超过 %d 条指令", maxOps)
 	}
 	if c.sharedFunctions {
 		c.functions = maps.Clone(c.functions)
 		c.sharedFunctions = false
+	} else if c.functions == nil {
+		c.functions = make(map[string]*routine)
 	}
 	c.functions[name.s] = f
 }

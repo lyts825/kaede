@@ -69,12 +69,14 @@ func sourceError(name string, err error) error {
 }
 
 type checker struct {
-	size   kind
-	budget int
-	file   string
-	stack  []*procedure
-	trace  []token
-	order  []*procedure
+	size      kind
+	budget    int
+	file      string
+	stack     []*procedure
+	trace     []token
+	order     []*procedure
+	jitUses   map[*procedure]bool
+	jitWrites map[*variable]bool
 }
 
 func (c *checker) charge(at token, n int) {

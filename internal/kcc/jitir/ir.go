@@ -6,6 +6,13 @@ package jitir
 import "errors"
 
 var ErrUnsupported = errors.New("KCC_UNSUPPORTED")
+var ErrUnproven = errors.New("KCC_UNPROVEN")
+
+// Template is an immutable KCC definition requiring concrete caller
+// lifetimes. It can never be invoked via the ordinary numeric slot ABI.
+type Template interface {
+	RetainedTokens() int
+}
 
 type Type uint8
 
@@ -23,7 +30,9 @@ type Source struct {
 	Token     func(int) (string, int, int)
 	Lookup    func(string) (Type, bool)
 	Global    func(string) (Local, bool)
+	Borrow    func(string) Template
 	Block     bool // A REPL input instead of a function definition.
+	Regions   bool // Scanner hint only. Never used as proof.
 	BaseSlots int  // Includes temporaries and non-integer globals of the REPL.
 }
 
@@ -43,6 +52,8 @@ type Body struct {
 	Slots    int
 	Globals  []Local
 	Consumed int
+	Template Template
+	Proven   []Template
 	Code
 }
 

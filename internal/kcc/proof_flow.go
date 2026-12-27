@@ -14,6 +14,13 @@ func (s *proofState) execute(stmt *statement) paths {
 	case "block":
 		states := paths{s}
 		for _, child := range stmt.list {
+			if len(states) == 1 {
+				states = states[0].execute(child)
+				if len(states) > 1024 {
+					child.at.fail("分支路径超过 1024 条，请拆分函数")
+				}
+				continue
+			}
 			var next paths
 			for _, q := range states {
 				next = append(next, q.execute(child)...)
@@ -59,7 +66,10 @@ func (s *proofState) execute(stmt *statement) paths {
 		}
 		s.release(stmt.at, s.plain(stmt.x), family)
 		return paths{s}
-	case "eval":
+	case "eval", "print", "endl", "echo":
+		if stmt.x == nil {
+			return paths{s}
+		}
 		var out paths
 		for _, o := range s.eval(stmt.x, proofType{}) {
 			if o.v.owns && o.v.from == nil {

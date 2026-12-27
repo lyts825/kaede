@@ -20,18 +20,43 @@ func unionLive(a, b liveSet) liveSet {
 	return out
 }
 
-func addUses(s liveSet, e *expression) {
+// Most statements preserve their successor's loans. Copy only when a
+// variable actually enters or leaves the set, keeping published sets immutable.
+type liveEdit struct {
+	set     liveSet
+	private bool
+}
+
+func (s *liveEdit) writable() liveSet {
+	if !s.private {
+		if len(s.set) == 0 {
+			s.set = make(liveSet)
+		} else {
+			s.set = maps.Clone(s.set)
+		}
+		s.private = true
+	}
+	return s.set
+}
+
+func (s *liveEdit) kill(v *variable) {
+	if v != nil && s.set[v] {
+		delete(s.writable(), v)
+	}
+}
+
+func (s *liveEdit) uses(e *expression) {
 	if e == nil {
 		return
 	}
-	if v := e.v; v != nil && v.typ.mode != numberForm {
-		s[v] = true
+	if v := e.v; v != nil && v.typ.mode != numberForm && !s.set[v] {
+		s.writable()[v] = true
 	}
-	addUses(s, e.x)
-	addUses(s, e.y)
-	addUses(s, e.z)
+	s.uses(e.x)
+	s.uses(e.y)
+	s.uses(e.z)
 	for _, arg := range e.args {
-		addUses(s, arg)
+		s.uses(arg)
 	}
 }
 
@@ -64,27 +89,23 @@ func (c *checker) liveness(s *statement, after, brk, cont liveSet) liveSet {
 			}
 			step := c.liveness(s.step, head, after, head)
 			body := c.liveness(s.body, step, after, step)
-			next := make(liveSet)
-			maps.Copy(next, unionLive(after, body))
-			addUses(next, s.x)
-			if maps.Equal(next, head) {
-				s.live = next
-				return next
+			next := liveEdit{set: unionLive(after, body)}
+			next.uses(s.x)
+			if maps.Equal(next.set, head) {
+				s.live = next.set
+				return next.set
 			}
-			head = next
+			head = next.set
 		}
 	}
-	before := make(liveSet, len(after))
-	maps.Copy(before, after)
-	if s.v != nil {
-		delete(before, s.v)
-	}
+	before := liveEdit{set: after}
+	before.kill(s.v)
 	if s.op == "=" && s.x.v != nil && s.x.v.typ.mode == pointerForm {
-		delete(before, s.x.v)
+		before.kill(s.x.v)
 	} else {
-		addUses(before, s.x)
+		before.uses(s.x)
 	}
-	addUses(before, s.y)
-	s.live = before
-	return before
+	before.uses(s.y)
+	s.live = before.set
+	return before.set
 }

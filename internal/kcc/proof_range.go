@@ -91,6 +91,14 @@ func (i interval) fits(k kind) bool {
 }
 func (r *rangeProof) span(x number) interval {
 	if x.id == nil {
+		// Constant bounds occur on almost every scalar load and store.
+		// Endpoints are immutable, including these shared zero/one values.
+		switch x.off {
+		case 0:
+			return interval{zeroInt, zeroInt}
+		case 1:
+			return interval{oneInt, oneInt}
+		}
 		v := big.NewInt(x.off)
 		return interval{v, v}
 	}
@@ -134,6 +142,9 @@ func (r *rangeProof) convertNumber(x number, k kind) number {
 	if x.k == k {
 		return x
 	}
+	if x.id == nil && k <= u64 {
+		return constantNumber(k, x.off)
+	}
 	b := r.span(x)
 	if k == plainChar && (b.lo.Sign() < 0 || b.hi.Cmp(fullRange[signedByte].hi) > 0) {
 		return unknownNumber(k)
@@ -147,7 +158,8 @@ func (r *rangeProof) convertNumber(x number, k kind) number {
 	}
 	v := unknownNumber(k)
 	if !x.k.unsigned() && k.unsigned() && (!x.k.wide() || k.wide()) {
-		v.id.unsignedOf = &x
+		original := x // Only this branch needs to retain an input.
+		v.id.unsignedOf = &original
 	}
 	return v
 }
@@ -157,6 +169,9 @@ func (r *rangeProof) convertNumber(x number, k kind) number {
 const maxOffset = 1 << 45
 
 func (r *rangeProof) less(x, y number, strict bool) bool {
+	if x.id == nil && y.id == nil {
+		return x.off < y.off || !strict && x.off == y.off
+	}
 	if x.id != nil && y.id != nil {
 		d, ok := r.edges[difference{x.id, y.id}]
 		if x.id == y.id {
@@ -232,6 +247,9 @@ func (r *rangeProof) addEdge(x, y *origin, d int64) {
 	}
 }
 func (r *rangeProof) assumeOrder(x, y number, strict bool) bool {
+	if x.id == nil && y.id == nil {
+		return r.less(x, y, strict)
+	}
 	if !strict && r.distinct(x, y) {
 		strict = true
 	}
@@ -344,8 +362,14 @@ func (r *rangeProof) arithmetic(at token, op string, x, y number) number {
 	} else {
 		x, y = r.convertNumber(x, promoted(x.k)), r.convertNumber(y, promoted(y.k))
 	}
-	a, b := r.span(x), r.span(y)
 	k := x.k
+	if x.id == nil && y.id == nil {
+		if v, ok := foldInteger(binaryOperator(op).op, k, x.off, y.off); ok {
+			return constantNumber(k, v)
+		}
+		at.fail("表达式 %s 的整数运算无定义，无法证明内存访问安全", op)
+	}
+	a, b := r.span(x), r.span(y)
 	if a.fixed() && b.fixed() {
 		if v, ok := foldInteger(binaryOperator(op).op, k, a.lo.Int64(), b.lo.Int64()); ok {
 			return constantNumber(k, v)

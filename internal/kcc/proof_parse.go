@@ -175,6 +175,14 @@ func (p *proofParser) typeStart() bool {
 }
 
 func (p *proofParser) stdTypeAhead() bool {
+	if p.jit != nil {
+		if p.jit.peek(1).s != "::" {
+			return false
+		}
+		s := p.jit.peek(2).s
+		_, fixed := fixedKinds[s]
+		return fixed || s == "unique_ptr" || s == "size_t" || s == "vector" || s == "span"
+	}
 	l := p.lexer
 	if l.next().s != "::" {
 		return false
@@ -365,6 +373,14 @@ func (p *proofParser) findVar(name string) *variable {
 			return v
 		}
 	}
+	if p.jit != nil && p.jit.regions && p.jit.Block && p.jit.Global != nil {
+		if g, ok := p.jit.Global(name); ok {
+			v := &variable{at: token{s: name, line: 1, column: 1}, typ: proofType{k: kind(g.Type), readonly: g.Constant}, fn: p.fn}
+			p.namesInScope[0][name] = v
+			p.fn.params = append(p.fn.params, v)
+			return v
+		}
+	}
 	return nil
 }
 
@@ -401,10 +417,17 @@ func (p *proofParser) readStatement(decl bool) *statement {
 	if p.jit != nil && s.op == "std" && p.jit.peek(2).s == "cout" {
 		// Every insertion reads its expression in source order.
 		s.op = "block"
-		p.jitInsertions(func(t token) {
-			s.list = append(s.list, &statement{op: "eval", at: t, x: p.readExpr(9)})
+		p.jitInsertions(func(t token, op, text string) {
+			if op == "" {
+				s.list = append(s.list, &statement{op: "print", at: t, x: p.readExpr(9)})
+			} else if p.jit.regions {
+				t.s = text
+				s.list = append(s.list, &statement{op: op, at: t})
+			}
 		})
-		p.expect(";")
+		if !p.jit.Block || p.here().s != "" || len(p.blocks) != 1 {
+			p.expect(";")
+		}
 		return s
 	}
 	switch s.op {
@@ -485,6 +508,12 @@ func (p *proofParser) readStatement(decl bool) *statement {
 			s = p.simpleStatement()
 		}
 	}
+	if p.jit != nil && p.jit.Block && p.here().s == "" && len(p.blocks) == 1 {
+		if s.op == "eval" {
+			s.op = "echo"
+		}
+		return s
+	}
 	p.expect(";")
 	return s
 }
@@ -558,7 +587,7 @@ func (p *proofParser) declarator(t proofType) *statement {
 				v.at.fail("切片需要具名 span")
 			}
 			v.typ = s.x.x.v.typ
-		case "literal", "cast":
+		case "literal", "cast", "jitCall":
 			v.typ = s.x.typ
 		case "index", "front", "back", "at", "unary*", "unary&":
 			if s.x.x.v == nil {
@@ -858,7 +887,7 @@ func (p *proofParser) arguments() []*expression {
 }
 
 func (p *proofParser) readCall(e *expression, qualified bool) {
-	if p.jit != nil {
+	if p.jit != nil && (!p.jit.regions || p.jitNumericCall(e, qualified)) {
 		p.jitCallValue(e, qualified)
 		return
 	}

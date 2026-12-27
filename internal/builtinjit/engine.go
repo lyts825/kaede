@@ -43,6 +43,7 @@ type selection struct {
 	frontend jitir.Frontend
 	stats    Stats
 	retry    error // First unsupported definition already examined by auto.
+	regions  bool
 }
 
 // Automatic selection prefers one frontend for the entire input. Reuse
@@ -55,12 +56,12 @@ func (s *Session) selectEngine(source string, interactive bool, opt Options) (*c
 	if !opt.Mode.Valid() || opt.Mode == Builtin && opt.MemorySafe || opt.Mode != Builtin && opt.Frontend == nil {
 		return nil, fmt.Errorf("无效的内置 JIT 配置 %q", opt.Mode)
 	}
-	tokens := tokenize(source, opt.Mode != Builtin)
+	tokens, regions := tokenize(source, opt.Mode != Builtin, interactive)
 	c := s.snapshot(tokens, interactive)
 	if opt.Mode == Builtin && opt.Stats == nil {
 		return c, c.unit(nil)
 	}
-	p := selection{mode: opt.Mode, frontend: opt.Frontend, stats: Stats{Mode: opt.Mode}}
+	p := selection{mode: opt.Mode, frontend: opt.Frontend, stats: Stats{Mode: opt.Mode}, regions: regions}
 	if opt.MemorySafe {
 		p.mode = KCC
 	}
@@ -85,6 +86,15 @@ func (s *Session) selectEngine(source string, interactive bool, opt Options) (*c
 	}
 	if err != nil {
 		return nil, err
+	}
+	if len(c.pending) != 0 {
+		var first token
+		for _, t := range c.pending {
+			if first.line == 0 || t.line < first.line || t.line == first.line && t.column < first.column {
+				first = t
+			}
+		}
+		return nil, fmt.Errorf("%d:%d: %w: %s 需要可验证的调用方才能确定借用的范围和生命周期", first.line, first.column, jitir.ErrUnproven, first.s)
 	}
 	if opt.Stats != nil {
 		switch {
@@ -128,7 +138,7 @@ func (p *selection) compileUnit(c *compiler) (done bool, err error) {
 		cause := p.retry
 		p.retry = nil
 		if cause == nil {
-			body, checked, cause = c.checkedBody(p.frontend, block, end, p.mode == KCC)
+			body, checked, cause = c.checkedBody(p, block, end)
 		}
 		if cause == nil {
 			c.addChecked(body, block, checked)
@@ -170,7 +180,7 @@ func startsJITFunction(tokens []token) bool {
 	}
 	for i, t := range tokens {
 		switch t.s {
-		case "const", "signed", "unsigned", "int", "long", "bool", "double", "*", "&":
+		case "const", "signed", "unsigned", "int", "long", "bool", "double", "void", "*", "&":
 			continue
 		}
 		return i > 0 && t.tag == scanner.Ident && i+1 < len(tokens) && tokens[i+1].s == "("
@@ -196,10 +206,12 @@ func (c *compiler) blockEnd() int {
 	return len(c.tokens) - 1
 }
 
-func (c *compiler) checkedBody(parse jitir.Frontend, block bool, end int, strict bool) (*jitir.Body, bool, error) {
+func (c *compiler) checkedBody(p *selection, block bool, end int) (*jitir.Body, bool, error) {
+	strict := p.mode == KCC
 	checked := true
 	src := jitir.Source{
-		Block: block,
+		Block:   block,
+		Regions: p.regions,
 		Token: func(i int) (string, int, int) {
 			t := c.tokens[min(i, end)]
 			if i >= end {
@@ -209,7 +221,7 @@ func (c *compiler) checkedBody(parse jitir.Frontend, block bool, end int, strict
 		},
 		Lookup: func(name string) (jitir.Type, bool) {
 			f := c.functions[name]
-			if f == nil || strict && !f.checked {
+			if f == nil || f.template != nil || strict && !f.checked {
 				return 0, false
 			}
 			checked = checked && f.checked
@@ -221,6 +233,16 @@ func (c *compiler) checkedBody(parse jitir.Frontend, block bool, end int, strict
 			return checkedType(f.result.kind)
 		},
 	}
+	if c.pending != nil || c.interactive && len(c.functions) > 0 {
+		src.Borrow = func(name string) jitir.Template {
+			f := c.functions[name]
+			if f == nil || f.template == nil || strict && !f.checked {
+				return nil
+			}
+			checked = checked && f.checked
+			return f.template
+		}
+	}
 	if block {
 		src.BaseSlots = c.slots
 		src.Global = func(name string) (jitir.Local, bool) {
@@ -229,7 +251,7 @@ func (c *compiler) checkedBody(parse jitir.Frontend, block bool, end int, strict
 			return jitir.Local{Name: name, Slot: b.slot, Type: k, Constant: b.constant}, found && ok
 		}
 	}
-	body, err := parse(src)
+	body, err := p.frontend(src)
 	return body, checked, err
 }
 
@@ -249,6 +271,9 @@ func checkedType(k kind) (jitir.Type, bool) {
 
 func (c *compiler) addChecked(b *jitir.Body, block, checked bool) {
 	at := c.here().position
+	for _, f := range b.Proven {
+		delete(c.pending, f)
+	}
 	if b.Name == "main" {
 		if c.interactive {
 			at.fail("交互会话不接受 main")
@@ -266,10 +291,18 @@ func (c *compiler) addChecked(b *jitir.Body, block, checked bool) {
 		if _, used := c.scopes[0][b.Name]; used || c.functions[b.Name] != nil {
 			at.fail("名称 %s 已使用", b.Name)
 		}
-		fn := compiler{routine: &routine{checked: checked}, functions: c.functions, tokens: c.tokens}
-		fn.lowerChecked(b, false)
-		fn.result.kind = declaredKind(b.Result)
-		c.retain(token{s: b.Name, position: at}, fn.routine)
+		name := token{s: b.Name, position: at}
+		fn := compiler{routine: &routine{checked: checked, template: b.Template}, functions: c.functions, tokens: c.tokens}
+		if b.Template == nil {
+			fn.lowerChecked(b, false)
+			fn.result.kind = declaredKind(b.Result)
+		} else if !c.interactive {
+			if c.pending == nil {
+				c.pending = make(map[jitir.Template]token)
+			}
+			c.pending[b.Template] = name
+		}
+		c.retain(name, fn.routine)
 	}
 	c.tokens = c.tokens[b.Consumed:]
 }

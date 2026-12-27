@@ -13,7 +13,7 @@ type token struct {
 
 // 复用标准库的注释、字符串和位置处理。只合并源码中相邻的运算符。
 // Reuse comment, literal and position handling. Combine operators only when contiguous.
-func tokenize(source string, checked bool) []token {
+func tokenize(source string, checked, interactive bool) ([]token, bool) {
 	if len(source) > MaxSource {
 		position{1, 1}.fail("源码超过 %d 字节", MaxSource)
 	}
@@ -27,22 +27,42 @@ func tokenize(source string, checked bool) []token {
 	// Dense expressions often have about three tokens per five bytes. Bound the
 	// initial reservation so a long comment cannot inflate a REPL input.
 	tokens := make([]token, 0, min(len(source)*3/5+4, 256))
+	regions := false
 	for {
 		tag := lex.Scan()
-		t := token{position{lex.Line, lex.Column}, lex.TokenText(), tag}
+		t := token{position: position{lex.Line, lex.Column}, tag: tag}
+		// A script owns its source until execution finishes. REPL names
+		// and function bodies may survive for much longer than one input.
+		if interactive {
+			t.s = lex.TokenText()
+		} else if tag != scanner.EOF {
+			t.s = source[lex.Offset:lex.Pos().Offset]
+		}
 		if len(tokens) >= maxOps*4 {
 			t.fail("词法单元过多")
 		}
 		if tag == scanner.EOF {
-			return append(tokens, t)
+			return append(tokens, t), regions
 		}
 		if tag > 0 {
-			switch t.s + string(lex.Peek()) {
-			case "++", "--", "+=", "-=", "*=", "/=", "%=", "<=", ">=", "==", "!=", "&&", "||", "::", "<<", ">>", "&=", "|=", "^=":
-				t.s += string(lex.Next())
-				if checked && (t.s == "<<" || t.s == ">>") && lex.Peek() == '=' {
-					t.s += string(lex.Next())
+			if i := lex.Offset; i+2 <= len(source) {
+				switch pair := source[i : i+2]; pair {
+				case "++", "--", "+=", "-=", "*=", "/=", "%=", "<=", ">=", "==", "!=", "&&", "||", "::", "<<", ">>", "&=", "|=", "^=":
+					lex.Next()
+					t.s = pair
+					if checked && (pair == "<<" || pair == ">>") && lex.Peek() == '=' {
+						lex.Next()
+						t.s = source[i : i+3]
+					}
+					if interactive {
+						t.s = strings.Clone(t.s)
+					}
 				}
+			}
+		} else if checked && tag == scanner.Ident && !regions {
+			switch t.s {
+			case "void", "new", "delete", "malloc", "calloc", "realloc", "free", "make_unique", "unique_ptr":
+				regions = true
 			}
 		} else if checked && tag == scanner.Int {
 			for n := 0; n < 3 && strings.ContainsRune("uUlL", lex.Peek()); n++ {

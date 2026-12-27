@@ -15,6 +15,8 @@ type region struct {
 	array         bool
 	vector        bool
 	logical       bool
+	borrowed      bool      // Monotonic across this object's proof paths.
+	parameter     *variable // Only by-value inputs of an inlined JIT call.
 }
 
 type element struct{ index, n number }
@@ -77,12 +79,13 @@ func (v value) address(at token) view {
 
 type proofState struct {
 	rangeProof
-	c      *checker
-	vars   map[*variable]cell
-	mem    map[*region]contents
-	flow   string
-	exitAt token
-	result value
+	c        *checker
+	vars     map[*variable]cell
+	mem      map[*region]contents
+	flow     string
+	exitAt   token
+	result   value
+	hasLoans bool
 }
 
 func newProofState(c *checker) *proofState {
@@ -98,6 +101,9 @@ func (s *proofState) fork(at token) *proofState {
 }
 
 func (s *proofState) retire(live liveSet) {
+	if !s.hasLoans {
+		return
+	}
 	f := s.c.stack[len(s.c.stack)-1]
 	for v, b := range s.vars {
 		if b.active && !live[v] && v.fn == f {
@@ -169,6 +175,9 @@ func (s *proofState) access(at token, p view, write bool) contents {
 		at.unsafe("不能修改只读对象 %s", p.obj.label)
 	}
 	s.c.charge(at, 1+len(s.vars))
+	if !p.obj.borrowed {
+		return m
+	}
 	for v, b := range s.vars {
 		if !b.active || b.moved || !write && b.ref.ro || !s.overlap(b.ref, p) || ancestor(b.ref.via, p.via) {
 			continue
@@ -243,6 +252,14 @@ func (s *proofState) load(at token, p view) number {
 }
 func (s *proofState) store(at token, p view, n number) {
 	m := s.access(at, p, true)
+	if v := p.obj.parameter; v != nil {
+		// Record writes through aliases as well as direct assignments.
+		// Accumulate across all paths and call sites of this compilation.
+		if s.c.jitWrites == nil {
+			s.c.jitWrites = make(map[*variable]bool)
+		}
+		s.c.jitWrites[v] = true
+	}
 	s.c.charge(at, 1+len(m.entries))
 	n = s.typedNumber(n, proofType{k: p.obj.k, logical: p.obj.logical})
 	// Entry slices are shared by snapshots. A symbolic write can affect
@@ -350,6 +367,17 @@ func (s *proofState) bind(at token, dst *variable, v value, param bool) {
 		b.ref.via = &loan{parent: p.via, at: at}
 		b.active = true
 		b.canFree = param && !t.readonly && t.mode == pointerForm && v.canFree
+	}
+	s.bindCell(dst, b)
+}
+
+// Forked states share the region identity. Once a loan exists on any
+// path, every subsequent access to that object checks this path's loans.
+// Unrelated scalar cells never need a linear scan of all live variables.
+func (s *proofState) bindCell(dst *variable, b cell) {
+	if b.active {
+		s.hasLoans = true
+		b.ref.obj.borrowed = true
 	}
 	s.vars[dst] = b
 }

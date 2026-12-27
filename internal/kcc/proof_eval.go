@@ -93,7 +93,10 @@ func (s *proofState) plain(e *expression) value {
 	if e.effects {
 		e.at.fail("请将有副作用的表达式拆为单独的语句，确保求值顺序明确")
 	}
-	vals := s.eval(e, proofType{})
+	v, vals := s.evaluate(e, proofType{})
+	if v.s != nil {
+		return v.v
+	}
 	if len(vals) != 1 || vals[0].s != s {
 		e.at.fail("请先将多路径表达式绑定到局部变量")
 	}
@@ -183,42 +186,59 @@ func (s *proofState) indirectRead(e *expression) []outcome {
 }
 
 func (s *proofState) eval(e *expression, want proofType) []outcome {
+	v, paths := s.evaluate(e, want)
+	if v.s != nil {
+		return []outcome{v}
+	}
+	return paths
+}
+
+// A direct operand yields one value in the current state. Calls and
+// branches instead yield the complete set of possible outcomes.
+func (s *proofState) evaluate(e *expression, want proofType) (outcome, []outcome) {
 	s.c.charge(e.at, 1)
 	if want.mode == referenceForm {
-		return s.reference(e)
+		return outcome{}, s.reference(e)
 	}
+	one := func(v value) (outcome, []outcome) { return outcome{s, v}, nil }
 	switch e.op {
 	case "literal":
-		return s.single(numeric(constantNumber(e.typ.k, e.literal)))
+		return one(numeric(constantNumber(e.typ.k, e.literal)))
 	case "jitCall":
 		for _, arg := range e.args {
 			s.integer(arg)
 		}
-		return s.single(numeric(unknownNumber(e.typ.k)))
+		return one(numeric(unknownNumber(e.typ.k)))
 	case "jitAbs":
-		return s.single(numeric(unknownNumber(s.integer(e.x).k)))
+		return one(numeric(unknownNumber(s.integer(e.x).k)))
 	case "sizeof":
-		return s.single(numeric(s.sizeof(e)))
+		return one(numeric(s.sizeof(e)))
 	case "null":
-		return s.single(value{typ: proofType{mode: pointerForm}})
+		return one(value{typ: proofType{mode: pointerForm}})
 	case "name":
 		b := s.named(e.at, e.v)
 		t := e.v.typ
 		if t.mode == numberForm || t.mode == referenceForm {
-			return s.single(numeric(s.load(e.at, b.ref)))
+			return one(numeric(s.load(e.at, b.ref)))
 		}
-		return s.single(value{typ: t, ref: b.ref, from: e.v, owns: b.owns, canFree: b.canFree})
+		return one(value{typ: t, ref: b.ref, from: e.v, owns: b.owns, canFree: b.canFree})
 	case "unary&":
 		p := s.place(e.x)
 		if p.obj.logical {
 			e.at.fail("bool 只能按值传递")
 		}
-		return s.single(value{typ: proofType{mode: pointerForm, k: p.obj.k, readonly: p.ro}, ref: p})
+		return one(value{typ: proofType{mode: pointerForm, k: p.obj.k, readonly: p.ro}, ref: p})
 	case "index", "unary*", "front", "back", "at":
 		if (e.op == "index" || e.op == "unary*") && (e.x.effects || e.x.op == "?:") {
-			return s.indirectRead(e)
+			return outcome{}, s.indirectRead(e)
 		}
-		return s.single(numeric(s.load(e.at, s.place(e))))
+		return one(numeric(s.load(e.at, s.place(e))))
+	}
+	return outcome{}, s.evalPaths(e, want)
+}
+
+func (s *proofState) evalPaths(e *expression, want proofType) []outcome {
+	switch e.op {
 	case "data", "size", "empty", "push_back", "pop_back", "resize", "reserve", "clear":
 		return s.containerMethod(e)
 	case "first", "last", "subspan":
@@ -300,14 +320,14 @@ func (s *proofState) eval(e *expression, want proofType) []outcome {
 	default:
 		if binaryOperator(e.op).prec != 0 {
 			var out []outcome
-			for _, pair := range s.operands(e) {
+			s.operands(e, func(pair operands) {
 				if e.op == "+" && (pair.x.typ.mode != numberForm || pair.y.typ.mode != numberForm) {
 					out = append(out, outcome{pair.s, pair.s.pointerOffset(e.at, pair.x, pair.y)})
-					continue
+					return
 				}
 				n := pair.s.arithmetic(e.at, e.op, pair.x.integer(e.at), pair.y.integer(e.at))
 				out = append(out, outcome{pair.s, numeric(n)})
-			}
+			})
 			return out
 		}
 	}
@@ -320,19 +340,25 @@ type operands struct {
 	x, y value
 }
 
-func (s *proofState) operands(e *expression) []operands {
+func (s *proofState) operands(e *expression, visit func(operands)) {
 	// Native C and C++ do not promise left-to-right evaluation here. A call
 	// beside a memory read must not silently assume that ordering.
 	if e.x.effects && e.y.op != "literal" && e.y.op != "null" || e.y.effects && e.x.op != "literal" && e.x.op != "null" {
 		e.at.fail("请将函数调用与其他内存读取拆为独立语句")
 	}
-	var out []operands
-	for _, a := range s.eval(e.x, proofType{}) {
-		for _, b := range a.s.eval(e.y, proofType{}) {
-			out = append(out, operands{b.s, a.v, b.v})
+	a, left := s.evaluate(e.x, proofType{})
+	if a.s != nil {
+		left = []outcome{a}
+	}
+	for _, x := range left {
+		b, right := x.s.evaluate(e.y, proofType{})
+		if b.s != nil {
+			right = []outcome{b}
+		}
+		for _, y := range right {
+			visit(operands{y.s, x.v, y.v})
 		}
 	}
-	return out
 }
 
 var opposite = map[string]string{"<": ">=", "<=": ">", ">": "<=", ">=": "<", "==": "!=", "!=": "=="}
@@ -363,16 +389,7 @@ func (s *proofState) condition(e *expression) (yes, no paths) {
 		return
 	}
 	op := e.op
-	var pairs []operands
-	if opposite[op] != "" {
-		pairs = s.operands(e)
-	} else {
-		op = "!="
-		for _, a := range s.eval(e, proofType{}) {
-			pairs = append(pairs, operands{a.s, a.v, numeric(num(0))})
-		}
-	}
-	for _, pair := range pairs {
+	check := func(pair operands) {
 		q, x, y := pair.s, pair.x, pair.y
 		if x.typ.mode != numberForm || y.typ.mode != numberForm {
 			if op != "==" && op != "!=" {
@@ -395,15 +412,33 @@ func (s *proofState) condition(e *expression) (yes, no paths) {
 			} else {
 				no = append(no, q)
 			}
-			continue
+			return
 		}
 		a, b := q.common(x.n, y.n)
+		// Exact integer comparisons cannot split a path. In particular
+		// this avoids cloning the entire state on each unrolled iteration.
+		if a.id == nil && b.id == nil {
+			if q.assume(a, b, op) {
+				yes = append(yes, q)
+			} else {
+				no = append(no, q)
+			}
+			return
+		}
 		other := q.fork(e.at)
 		if q.assume(a, b, op) {
 			yes = append(yes, q)
 		}
 		if other.assume(a, b, opposite[op]) {
 			no = append(no, other)
+		}
+	}
+	if opposite[op] != "" {
+		s.operands(e, check)
+	} else {
+		op = "!="
+		for _, a := range s.eval(e, proofType{}) {
+			check(operands{a.s, a.v, numeric(num(0))})
 		}
 	}
 	return

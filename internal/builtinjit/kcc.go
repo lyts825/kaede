@@ -80,6 +80,15 @@ func (c *compiler) lowerChecked(b *jitir.Body, block bool) {
 			continue
 		case "echoBool":
 			i.op, i.x = "echo", value{v.X, boolean}
+		case "alloc", "tryAlloc", "resize":
+			i.dst, i.x = slot(v.Dst), slot(v.X)
+			if v.Op == "resize" {
+				i.y = slot(v.Y)
+			}
+		case "dispose":
+			i.x = slot(v.X)
+		case "readIndex", "writeIndex":
+			i.dst, i.x, i.y, i.bits = slot(v.Dst), slot(v.X), slot(v.Y), v.Bits
 		case "print", "echo", "endl":
 			i.text = v.Text
 			if v.X >= 0 {

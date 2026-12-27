@@ -42,7 +42,17 @@ func (c *compiler) unit(plan *selection) error {
 			c.expect("<")
 			h := c.pop()
 			if h.s != "iostream" && h.s != "cmath" {
-				h.fail("内置 JIT 不支持头文件 %q", h.s)
+				if plan == nil || plan.mode == Builtin {
+					h.fail("内置 JIT 不支持头文件 %q", h.s)
+				}
+				switch h.s {
+				case "memory", "utility", "cstdlib", "new", "cstddef", "cstdint", "climits":
+				case "stdlib", "stdint", "stddef", "limits":
+					c.expect(".")
+					c.expect("h")
+				default:
+					h.fail("内置 JIT 不支持头文件 %q", h.s)
+				}
 			}
 			c.expect(">")
 			if c.here().tag != scanner.EOF && c.here().line == h.line {
@@ -159,7 +169,10 @@ func (c *compiler) declare(name token, b binding) {
 	if _, ok := local[name.s]; ok || c.functions[name.s] != nil || name.s == "main" {
 		name.fail("名称 %s 已使用", name.s)
 	}
-	if len(c.scopes) == 1 && c.sharedGlobals {
+	if local == nil {
+		local = scope{}
+		c.scopes[len(c.scopes)-1] = local
+	} else if len(c.scopes) == 1 && c.sharedGlobals {
 		local = maps.Clone(local)
 		c.scopes[0] = local
 		c.sharedGlobals = false
