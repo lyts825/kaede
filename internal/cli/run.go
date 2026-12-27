@@ -1084,7 +1084,8 @@ func buildCommand(ctx context.Context, name, mode, root, executable string, o op
 	var activateView func() error
 	progress, finishProgress := o.buildProgress(errOut, name == "run")
 	buildOpt := build.Options{
-		KCC:              o.values["kcc"] != "",
+		KCC:              o.values["kcc"] != "" || o.values["memory-safe"] != "",
+		MemorySafe:       o.values["memory-safe"] != "",
 		DeferView:        func(activate func() error) { activateView = activate },
 		Root:             root,
 		Target:           target,

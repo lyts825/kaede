@@ -129,7 +129,7 @@ func (b executor) compileWithModules(ctx context.Context, p *plan, u *unit, sour
 	}
 	a := b.action(tool, "compile", sourceName, p, u, compileArguments(logical, source, logicalOutput, ""))
 	a.Outputs = []string{output}
-	if b.opt.KCC {
+	if b.opt.KCC || b.opt.MemorySafe {
 		result, used, err := b.tryKCC(ctx, p, u, source, a)
 		if err != nil {
 			return actioncache.Input{}, false, fmt.Errorf("KCC compile %s (%s): %w", source, u.key, err)
@@ -216,6 +216,17 @@ func (b executor) compileWithModules(ctx context.Context, p *plan, u *unit, sour
 		// 获取当前环境的查找路径。使用后还会核验生成预编译头时记录的输入。
 		args := append(scanFlags(textual), "-E", "-MD", "-MF", dep, "-MT", "cpx-target", source)
 		return runner.commandOutput(ctx, u.dir, tool, args, io.Discard)
+	}
+	if b.mustCheckMemory(p, u) {
+		if reason := b.kccSourceReason(p, u, source); reason != "" {
+			return actioncache.Input{}, false, uncheckedSource(source, reason)
+		}
+		if err := b.checkNativeSource(ctx, &a, source); err != nil {
+			return actioncache.Input{}, false, fmt.Errorf("%s:%w", source, err)
+		}
+		if report := b.opt.KCCReport; report != nil {
+			report(source, "已通过 KCC 内存检查")
+		}
 	}
 	result, err := b.runAction(ctx, a)
 	if err != nil {

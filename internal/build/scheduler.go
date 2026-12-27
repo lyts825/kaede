@@ -85,6 +85,9 @@ func (b executor) executePlans(ctx context.Context, plans []*plan, products stri
 		for _, u := range p.units {
 			main, importLib := outputNames(b.opt.Target, u)
 			if u.prebuilt != nil {
+				if b.mustCheckMemory(p, u) {
+					return nil, false, uncheckedSource(u.key, "工作区预编译目标")
+				}
 				prebuiltFiles, output, implib, err := placePrebuiltUnit(p, u, domain, main, importLib, b.opt.Target, destinations)
 				if err != nil {
 					return nil, false, err
@@ -150,6 +153,9 @@ func (b executor) executePlans(ctx context.Context, plans []*plan, products stri
 					}
 					task := &nativeTask{kind: "compile", name: u.pkg + "/" + name}
 					if module != nil && module.provides != "" {
+						if b.mustCheckMemory(p, u) {
+							return nil, false, uncheckedSource(source, "C++ 模块")
+						}
 						task.kind = "module-object"
 						task.run = func(ctx context.Context) (bool, error) {
 							input, hit, err := b.compileModuleObject(ctx, p, u, source, directory, tool, signatureFlags, module)

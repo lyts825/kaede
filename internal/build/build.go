@@ -39,8 +39,9 @@ type Options struct {
 	AllowNativeTools                    bool
 	PreparedWASI                        *wasirun.PreparedModules
 	// KCC 只尝试编译工作区内的普通翻译单元。并发回调中 reason 为空表示使用 KCC。
-	KCC       bool
-	KCCReport func(source, reason string)
+	KCC        bool
+	MemorySafe bool // Require KCC front-end checks even for native workspace objects.
+	KCCReport  func(source, reason string)
 	// 保存生成编译数据库的完整命令，便于 IDE 按原来的选择重新生成配置。
 	IDEReplay []string
 	// 允许调用方先消费新产物，稍后再切换当前视图。激活时必须仍持有新一代视图的读锁。

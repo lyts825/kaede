@@ -59,6 +59,9 @@ func compileCommand(ctx context.Context, cmd command, args []string, inv Invocat
 		if result.Fallback == "" {
 			data, err = compileBuiltinObject(req, result.Target)
 			if err != nil {
+				if errors.Is(err, kcc.ErrMemorySafety) {
+					return phase("BUILD_FAILED", fmt.Errorf("%s:%w", req.Source, err))
+				}
 				if !errors.Is(err, kcc.ErrUnsupported) {
 					return phase("BUILD_FAILED", err)
 				}

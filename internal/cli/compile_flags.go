@@ -170,6 +170,12 @@ func normalizeObjectFlags(cmd command, args []string) (options, build.ObjectOpti
 	default:
 		return o, req, usageError("--backend 需要 auto、builtin 或 native")
 	}
+	if o.values["memory-safe"] != "" {
+		if o.values["backend"] == "native" || o.values["compiler"] != "" {
+			return o, req, usageError("单文件 --memory-safe 不能与 --backend native 或 --compiler 同用")
+		}
+		o.values["backend"] = "builtin"
+	}
 	if o.values["backend"] == "builtin" && o.values["compiler"] != "" {
 		return o, req, usageError("--backend builtin 与 --compiler 不能同时使用")
 	}

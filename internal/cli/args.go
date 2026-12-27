@@ -95,7 +95,7 @@ var commands = []command{
 		name: "compile", group: "构建与运行",
 		usage:       "compile <源文件> [-o 目标文件] [选项]",
 		description: "编译一个 C/C++ 文件，生成可链接的 x86-64 或单线程 Wasm 目标文件",
-		flags:       "backend compiler target edition output cache-dir offline verbose quiet json",
+		flags:       "backend memory-safe compiler target edition output cache-dir offline verbose quiet json",
 		notes:       "默认先用 KCC 编译整数函数。超出子集时交给工程绑定或默认工具链。无内置工具链的开发版会探测本机安装。\n支持 -c、-o、-std=、-x、-I、-D、-O0 至 -O3、-g、-Wall、-Wextra、-Werror。\n也接受 /c、/Fo、/std:、/TC、/TP、/I、/D、/Od、/O1、/O2、/Z7、/W3、/W4 和 /WX。\n只编译一个翻译单元。要构建工程并链接，请用 kaede build --release --kcc。",
 		examples:    "kaede compile -c kernel.c -o kernel.o --backend builtin\nkaede compile /c /std:c++20 /Fokernel.obj kernel.cpp\nkaede compile app.cpp --compiler auto --json\nkaede compile kernel.c --target wasm32-wasip1 --backend builtin -o kernel.o",
 	},
@@ -103,7 +103,7 @@ var commands = []command{
 		name: "run", group: "构建与运行",
 		usage:       "run [目标|脚本文件] [选项] [-- 参数...]\n      kaede run <应用.wasm> [选项] [-- 参数...]",
 		description: "构建并运行工程目标，或直接运行 C/C++ 文件和 WASI 应用",
-		flags:       buildFlags + " compiler kcc jit with script edition no-ide cmake cmake-define timeout engine wasm-cache max-threads allow-dir allow-write-dir allow-manage-dir allow-env",
+		flags:       buildFlags + " compiler kcc memory-safe jit with script edition no-ide cmake cmake-define timeout engine wasm-cache max-threads allow-dir allow-write-dir allow-manage-dir allow-env",
 		notes:       "工程入口由 kaede.toml 的 project.build-system 决定，可用 --cmake 临时切换到原生 CMake 读取。\n热缓存命中且无编译动作时静默启动程序。传入 .cpp/.c 等源文件（或 --script）进入单文件脚本模式，支持 -w/--with 临时依赖。\n单文件 C++ 默认按原生方式构建。--jit 使用 clang-repl，支持纯头文件依赖。\n--jit=builtin 在 Windows 和 Linux x86-64 上直接编译数值型 C++ 子集，不加载外部依赖。",
 		examples:    "kaede run\nkaede run app -- --help\nkaede run hello.cpp\nkaede run hello.cpp --jit\nkaede run sum.cpp --jit=builtin --timeout 2s\nkaede run --with fmt hello.cpp -- arg1\nkaede run --env-name portable\nkaede run ./demo.wasm -- arg1",
 	},
@@ -119,7 +119,7 @@ var commands = []command{
 		name: "test", group: "构建与运行",
 		usage:       "test [目标] [选项] [-- 参数...]",
 		description: "构建并运行选中的测试目标，按目标汇总结果",
-		flags:       buildFlags + " compiler kcc fail-fast no-run timeout engine wasm-cache max-threads no-ide json allow-dir allow-write-dir allow-manage-dir allow-env",
+		flags:       buildFlags + " compiler kcc memory-safe fail-fast no-run timeout engine wasm-cache max-threads no-ide json allow-dir allow-write-dir allow-manage-dir allow-env",
 		notes:       "在多包工作区可用 '包名/*' 选择该成员的所有测试目标。",
 		examples:    "kaede test\nkaede test app-test --locked\nkaede test --jobs 4 --timeout 30s --json",
 	},
@@ -127,7 +127,7 @@ var commands = []command{
 		name: "build", group: "构建与运行",
 		usage:       "build [目标] [选项]",
 		description: "构建项目目标，可选生成独立应用分发目录",
-		flags:       buildFlags + " compiler kcc bundle sbom no-ide timings daemon json cmake cmake-define",
+		flags:       buildFlags + " compiler kcc memory-safe bundle sbom no-ide timings daemon json cmake cmake-define",
 		notes:       "构建成功后自动维护 .kaede/ide/compile_commands.json（可用 --no-ide 关闭）。\n在多包工作区可用 '包名/*' 选择该成员的所有适用目标。\n优先按 kaede.toml 的 project.build-system 选择入口。没有清单时读取支持的 CMakeLists.txt，--cmake 可临时选择原生读取。",
 		examples:    "kaede build\nkaede build app --release --bundle --sbom\nkaede build 'app/*' --locked",
 	},
@@ -713,6 +713,9 @@ func parse(cmd command, args []string) (options, error) {
 	}
 	if cmd.name == "exec" && len(o.with) != 0 && o.values["workspace-package"] != "" {
 		return o, usageError("exec --with 创建独立的临时环境，无法用 --workspace-package 选择工作区成员")
+	}
+	if o.values["memory-safe"] != "" && o.values["jit"] != "" {
+		return o, usageError("--memory-safe 与 --jit 不能同时使用")
 	}
 	if o.values["kcc"] != "" && o.values["jit"] != "" {
 		return o, usageError("--kcc 与 --jit 不能同时使用")
