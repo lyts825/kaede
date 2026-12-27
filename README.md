@@ -207,6 +207,14 @@ kaede-vm --wasm-cache guide.wasm
 
 缓存位于 Windows 的 `%LOCALAPPDATA%\kaede-wasm-v1` 或 Linux 的 `$XDG_CACHE_HOME/kaede-wasm-v1`。Linux 未设置 `XDG_CACHE_HOME` 时使用 `~/.cache/kaede-wasm-v1`。这个目录与工程的 `--cache-dir` 分开。**请保持缓存私有，禁止向应用挂载缓存目录、其父目录或子目录。** 清理前先退出使用缓存的进程，移除 `kaede-wasm-v1` 后可重新生成缓存。
 
+## 3.0.0-dev.28 KCC 编译速度与条件分支
+
+2026-12-27，`3e0c32e` 减少词法分析和目标文件写入时的内存分配。KCC 在编译时计算安全的整数常量表达式，并把部分短分支编译成 x86-64 条件移动或 Wasm `select`。编译缓存标识更新为 `kcc-int-v4`。继续使用 `--release --kcc` 启用，默认构建和外部工具链的选择规则不变。
+
+对照 `dev.27`，编译 128 个整数函数时，Windows COFF 耗时降低 43.3%，WSL Ubuntu ELF 降低 32.6%。4 个 Wasm 分支循环首次进入混合引擎的 JIT。原生平方和与低频分支没有稳定提速。详见 [KCC 使用说明与测量条件](internal/kcc/README.md#perf28)。
+
+Windows 和 Linux 的 C17、C++20 对照共 4,341,760 次，返回值全部一致。两端均通过示例的原生混合链接和三种 Wasm 引擎验证。
+
 ## 3.0.0-dev.27 双精度累加、混合引擎启动与离线构建
 
 2026-12-27，`18bb7ab` 为内置 C++ 和 Wasm 增加保留舍入结果的重复加法优化，并为双精度数组求和与点积增加 AVX2 精度检查。`352d34e` 减少模块改写分配和重复的 WASI 初始化。`d6f045a` 在制包时核对历史修订的归档和源码树摘要。默认引擎、权限、清单和锁文件格式不变。
