@@ -86,7 +86,7 @@ func (p *inlinePass) planMixCalls(bodies []loopBody) {
 
 func (b *loopBody) scanMixCalls(p *inlinePass, budget int) int {
 	var target *functionSite
-	var bound, prev, last section
+	var bound, prior, prev, last section
 	var seeds [4]section
 	var written uint64
 	var count, start, used int
@@ -123,6 +123,25 @@ func (b *loopBody) scanMixCalls(p *inlinePass, budget int) int {
 				break
 			}
 			f := p.mixTarget(ins)
+			// A live seed may be a global, or a single load from a simple
+			// address. Its value is already on the stack. Never duplicate
+			// the load, move it before another call or use it as a hint.
+			if f != nil && len(prev) != 0 {
+				n := prev
+				live := last[0] == 0x23
+				if (last[0] == 0x29 || last[0] >= 0x30 && last[0] <= 0x35) && (prev[0] == 0x41 || prev[0] == 0x20 || prev[0] == 0x23) {
+					n, live = prior, true
+				}
+				if live && len(n) > 0 && (n[0] == 0x20 || n[0] == 0x41 && mixBound(n) > hotBackEdges) {
+					if b.mixes == nil {
+						b.mixes = make(map[int]mixCall)
+					}
+					b.mixes[off] = mixCall{bound: n}
+					used++
+					count = 0
+					break
+				}
+			}
 			if len(prev) == 0 || (prev[0] != 0x41 && prev[0] != 0x20) || (last[0] != 0x42 && last[0] != 0x20) ||
 				f == nil ||
 				(prev[0] == 0x41 && mixBound(prev) <= hotBackEdges) {
@@ -136,8 +155,13 @@ func (b *loopBody) scanMixCalls(p *inlinePass, budget int) int {
 			b.mixes[off] = mixCall{bound: prev}
 			if count == 1 && f == target && prev[0] == 0x41 && bound[0] == 0x41 &&
 				off-start <= 512 && !bytes.Equal(last, seeds[0]) && unchangedMixArg(last, written) &&
-				mixBound(bound) >= 4096 && mixBound(bound) < mixBound(prev) {
-				pairs = append(pairs, pair{start, off, last, f})
+				mixBound(bound) >= 4096 {
+				a, boundNext := mixBound(bound), mixBound(prev)
+				// Avoid a second lane for a much shorter following call.
+				// A nearby smaller bound can resume at a saved poll.
+				if boundNext != a && boundNext >= max(4096, a/2) {
+					pairs = append(pairs, pair{start, off, last, f})
+				}
 			}
 			if crossedHost || f != target || !bytes.Equal(prev, bound) || count == len(seeds) ||
 				!unchangedMixArg(prev, written) || !unchangedMixArg(last, written) {
@@ -167,7 +191,7 @@ func (b *loopBody) scanMixCalls(p *inlinePass, budget int) int {
 				count = 0
 			}
 		}
-		prev, last = last, ins
+		prior, prev, last = prev, last, ins
 	}
 	// Prefer the longer prefix when several successive bounds grow.
 	for j := len(pairs) - 1; j >= 0; j-- {

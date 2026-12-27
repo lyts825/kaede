@@ -139,7 +139,7 @@ func (m *multiplyMix) run(ctx context.Context, p *loopPrefix, base checkpoint, n
 		if m.group.count != 0 {
 			return m.runGroup(ctx, p)
 		}
-		if w := m.window; w != nil && w.bound <= n {
+		if w := m.window; w != nil {
 			for j, seed := range w.seeds[:w.count] {
 				if seed == x {
 					if w.bound == n {
@@ -148,16 +148,27 @@ func (m *multiplyMix) run(ctx context.Context, p *loopPrefix, base checkpoint, n
 						}
 						return w.values[j], nil
 					}
-					// A shorter call shared the early iterations. Reindex
-					// its samples for the current (possibly wider) buckets.
-					base = checkpoint{w.bound, w.values[j]}
-					x = base.value
-					if p.count == 0 {
-						p.checkpoint = base
-						for _, c := range w.samples[j] {
-							if c.count != 0 {
-								p.samplePoint(c.count, c.value)
-							}
+					// A grouped traversal may end on either side of this
+					// request. Only retain checkpoints at or before n, and
+					// reindex them for the current sampling interval.
+					if w.bound < n {
+						base = checkpoint{w.bound, w.values[j]}
+					}
+					for _, c := range w.samples[j] {
+						if c.count == 0 || c.count > n {
+							continue
+						}
+						if c.count > base.count {
+							base = c
+						}
+						if p.count == 0 {
+							p.samplePoint(c.count, c.value)
+						}
+					}
+					if base.count != 0 {
+						x = base.value
+						if p.count == 0 && base.count < n {
+							p.checkpoint = base
 						}
 					}
 					break

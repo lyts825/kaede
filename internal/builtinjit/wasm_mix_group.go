@@ -53,7 +53,7 @@ func (f *WasmFunction) RunMixGroup(ctx context.Context, stack, extra []uint64) (
 }
 
 func (f *WasmFunction) hasMixProgress(n uint32, x uint64) bool {
-	if w := f.mix.window; w != nil && w.bound == n && slices.Contains(w.seeds[:w.count], x) {
+	if w := f.mix.window; w != nil && w.bound <= n && slices.Contains(w.seeds[:w.count], x) {
 		return true
 	}
 	for p := f.prefix; p != nil; p = p.older {
