@@ -136,7 +136,23 @@ func normalizeObjectFlags(cmd command, args []string) (options, build.ObjectOpti
 		return o, req, err
 	}
 	o.positional = append(o.positional, literal...)
-	if len(o.positional) != 1 || !isScriptPath(o.positional[0]) {
+	if o.values["check-only"] != "" {
+		o.values["memory-safe"] = "true"
+		if o.values["output"] != "" {
+			return o, req, usageError("--check-only 不生成目标文件，不能指定 -o 或 /Fo")
+		}
+		if len(o.positional) > 1 && (req.Language != "" || o.values["edition"] != "") {
+			return o, req, usageError("联合检查根据每个文件的扩展名选择语言，不支持统一指定 -x 或语言标准")
+		}
+		for _, path := range o.positional {
+			if !isScriptPath(path) {
+				return o, req, usageError("无法检查源文件 %q，请提供 C/C++ 源文件", path)
+			}
+		}
+	} else if len(o.positional) > 1 {
+		return o, req, usageError("生成目标文件时每次只接收一个源文件，联合检查请使用 --check-only")
+	}
+	if len(o.positional) == 0 || !isScriptPath(o.positional[0]) {
 		return o, req, usageError("compile 每次只接收一个 .c、.C、.cc、.cpp、.cxx 或 .c++ 源文件")
 	}
 	if strings.HasSuffix(o.values["output"], "/") || strings.HasSuffix(o.values["output"], "\\") {
@@ -174,7 +190,9 @@ func normalizeObjectFlags(cmd command, args []string) (options, build.ObjectOpti
 		if o.values["backend"] == "native" || o.values["compiler"] != "" {
 			return o, req, usageError("单文件 --memory-safe 不能与 --backend native 或 --compiler 同用")
 		}
-		o.values["backend"] = "builtin"
+		if reason := objectNativeReason(req); reason != "" {
+			return o, req, usageError("--memory-safe 不支持这些选项（%s）", reason)
+		}
 	}
 	if o.values["backend"] == "builtin" && o.values["compiler"] != "" {
 		return o, req, usageError("--backend builtin 与 --compiler 不能同时使用")

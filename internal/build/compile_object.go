@@ -20,6 +20,8 @@ type ObjectOptions struct {
 	Optimization, DebugInfo, Warnings string
 	WarningsAsErrors                  bool
 	Includes, Defines                 []string
+	// If non-nil the driver must compile the exact bytes KCC checked.
+	CheckedSource []byte
 }
 
 // CompileObject uses the same driver defaults and isolation as a project build.
@@ -30,6 +32,12 @@ func CompileObject(ctx context.Context, cache string, tools *toolchain.Tools, re
 		return nil, err
 	}
 	defer func() { resultErr = errors.Join(resultErr, stage.close()) }()
+	if req.CheckedSource != nil {
+		req.Source = filepath.Join(stage.path, "checked"+filepath.Ext(req.Source))
+		if err := os.WriteFile(req.Source, req.CheckedSource, 0600); err != nil {
+			return nil, err
+		}
+	}
 	dir := filepath.Dir(req.Source)
 	opt := Options{Root: dir, Profile: "debug", Target: tools.Target, CacheDir: cache, Tools: tools.WithCompilerDefaults()}
 	env, err := cleanEnvironment(opt)
