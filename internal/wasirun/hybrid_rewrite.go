@@ -28,6 +28,7 @@ type functionSite struct {
 	reg            *registerFunc
 	kernel         *builtinjit.WasmFunction
 	index, enabled int
+	prefixState    int // accumulator local, or -1 for the ordinary loop ABI
 	uses           int
 	tried, ready   bool
 	typeID         uint32
@@ -268,7 +269,16 @@ func (b *loopBody) planFunction(sig funcSignature) *functionSite {
 		// 地址预检失败时保留原始参数。Preserve arguments for a rejected memory range.
 		sig.results = append(append(append(section(nil), sig.params...), sig.results...), 0x7f)
 	}
-	return &functionSite{kernel: k, sig: sig}
+	return &functionSite{kernel: k, sig: sig, prefixState: k.PrefixState()}
+}
+
+// Both the rewritten import and the host must use the same live
+// parameters followed by the original arguments of a pure recurrence.
+func (s *functionSite) loopParams(params []byte) []byte {
+	if s == nil || s.prefixState < 0 {
+		return params
+	}
+	return append(params[:len(params):len(params)], s.sig.params...)
 }
 
 // 在实例内按循环保存热度。负数表示还差几次回跳，零表示下次直接进入 JIT。
@@ -299,6 +309,16 @@ func appendHotLoop(out, body []byte, site loopSite, counter, index int) []byte {
 	abi := site.kernel.ABI()
 	for _, j := range abi.Inputs {
 		emit(0x20, int(ids[j]))
+	}
+	// The bound and all parameters except the accumulator are invariant.
+	// A parameter used as accumulator has a private copy at counter+1.
+	if f := site.function; f != nil && f.prefixState >= 0 {
+		for id := range f.sig.params {
+			if id == f.prefixState {
+				id = counter + 1
+			}
+			emit(0x20, id)
+		}
 	}
 	emit(0x10, index)
 	if f := site.function; f != nil {
@@ -368,6 +388,14 @@ func (b *loopBody) rewrite(out []byte, shift, first int) []byte {
 	// 数值循环互不嵌套。每次入口都从对应的全局热度重新载入计数器。
 	// Disjoint numeric loops reload their own heat and can share one temporary local.
 	count := min(len(b.sites), 1)
+	var seed int
+	var seedType byte
+	if len(b.sites) == 1 {
+		if f := b.sites[0].function; f != nil && f.prefixState >= 0 && f.prefixState < len(f.sig.params) {
+			seed, seedType = f.prefixState, f.sig.params[f.prefixState]
+			count++
+		}
+	}
 	batchCounter := b.locals + count
 	if b.batch != nil {
 		count++
@@ -379,8 +407,16 @@ func (b *loopBody) rewrite(out []byte, shift, first int) []byte {
 		groups, _ := header.number() // 已在 scan 中解码。Already decoded by scan.
 		out = binary.AppendUvarint(out, uint64(groups)+uint64(count))
 		out = append(out, header[:len(header)-len(b.ops)]...)
-		for range count {
-			out = append(out, 1, 0x7f)
+		for j := range count {
+			typ := byte(0x7f)
+			if j == 1 && seedType != 0 {
+				typ = seedType
+			}
+			out = append(out, 1, typ)
+		}
+		if seedType != 0 {
+			out = binary.AppendUvarint(append(out, 0x20), uint64(seed))
+			out = binary.AppendUvarint(append(out, 0x21), uint64(b.locals+1))
 		}
 	}
 	// 合并两个按字节偏移排序的列表。只复制变动点之间的连续区间。
@@ -699,7 +735,7 @@ func instrumentLoops(data []byte) ([]byte, *hybridCode) {
 		var sig funcSignature
 		if i < len(result.loops) {
 			abi := result.loops[i].ABI()
-			sig = funcSignature{abi.Params, abi.Results}
+			sig = funcSignature{result.entries[i].loopParams(abi.Params), abi.Results}
 			if result.entries[i] != nil {
 				sig.results = append(sig.results[:len(sig.results):len(sig.results)], 0x7f)
 			}

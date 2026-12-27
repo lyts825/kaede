@@ -18,6 +18,7 @@ type Session struct {
 	store
 	mu      sync.RWMutex
 	release func() error
+	sources sync.Map // byte -> *sourceBucket, scoped to this build
 	paths   sync.Map // 每个规范化的目标路径对应一把 *sync.Mutex。
 }
 

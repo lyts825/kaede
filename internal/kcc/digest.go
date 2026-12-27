@@ -27,15 +27,15 @@ func TokenDigest(source []byte) (sum [sha256.Size]byte, err error) {
 	var buf [4096]byte
 	b := buf[:0]
 	for {
-		t := l.next()
-		if t.s == "" {
+		_, n := l.scan()
+		if n == 0 {
 			break
 		}
-		if len(b)+len(t.s)+1 > cap(b) {
+		if len(b)+n+1 > cap(b) {
 			h.Write(b)
 			b = b[:0]
 		}
-		b = append(b, t.s...)
+		b = append(b, l.src[l.offset-n:l.offset]...)
 		b = append(b, 0)
 	}
 	h.Write(b)

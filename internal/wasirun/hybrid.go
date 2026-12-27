@@ -162,6 +162,21 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 			results = append(results[:len(results):len(results)], 0x7f)
 		}
 		fn := api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
+			// A proven recurrence can resume directly at its native poll
+			// entry. This also seeds subsequent calls on the first promotion.
+			if f != nil && f.prefixState >= 0 && f.prepare(stats) {
+				done, err := f.kernel.ResumeLoop(ctx, loop, stack)
+				if err != nil {
+					fault = err
+					_ = mod.CloseWithExitCode(ctx, 1)
+					return
+				}
+				if done {
+					stats.Calls++
+					stack[len(abi.Results)] = 1
+					return
+				}
+			}
 			if !ready && !disabled {
 				if e := loop.Compile(); e != nil {
 					disabled = true
@@ -197,7 +212,7 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 				stack[len(abi.Results)] = enabled
 			}
 		})
-		host.NewFunctionBuilder().WithGoModuleFunction(fn, abi.Params, results).Export(strconv.Itoa(i))
+		host.NewFunctionBuilder().WithGoModuleFunction(fn, f.loopParams(abi.Params), results).Export(strconv.Itoa(i))
 	}
 	// 只有函数的首个循环已达阈值，后续调用才会进入这里。整体编译复用该热点的统计。
 	// The first loop must already be hot. Its fused entry counts as a call to the same site.

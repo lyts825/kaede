@@ -340,6 +340,9 @@ func (f *WasmFunction) Run(ctx context.Context, stack []uint64, read func(uint32
 	if f.entry == 0 || len(stack) < f.params {
 		return 0, false, errors.New("invalid Wasm function invocation")
 	}
+	if f.prefix != nil && uint32(stack[0]) != 0 {
+		return f.runPrefix(ctx, stack)
+	}
 	copy(f.frame[:f.params], stack)
 	clear(f.frame[f.params:f.locals])
 	if f.result == invalid {
@@ -351,9 +354,6 @@ func (f *WasmFunction) Run(ctx context.Context, stack []uint64, read func(uint32
 			return 0, false, err
 		}
 		return 0, true, nil
-	}
-	if f.prefix != nil && uint32(stack[0]) != 0 {
-		return f.runPrefix(ctx, stack)
 	}
 	if done, err := f.execute(ctx, read, nil); !done || err != nil {
 		return 0, false, err

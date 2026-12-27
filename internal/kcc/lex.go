@@ -121,6 +121,20 @@ func (l *lexer) start(source []byte) {
 }
 
 func (l *lexer) next() token {
+	t, n := l.scan()
+	if n > 0 {
+		if l.text == "" {
+			l.text = string(l.src[l.offset-n:])
+		}
+		end := len(l.text) - (len(l.src) - l.offset)
+		t.s = l.text[end-n : end]
+	}
+	return t
+}
+
+// scan returns a span ending at offset. A digest consumes the bytes
+// directly. Only the parser needs immutable strings for saved tokens.
+func (l *lexer) scan() (token, int) {
 	const maxTokens = 131072
 	src, line, column := l.src[l.offset:], l.line, l.column
 	l.offset = len(l.src) // don't resume a failed scan during diagnostic recovery
@@ -212,15 +226,10 @@ func (l *lexer) next() token {
 		if l.count >= maxTokens {
 			t.fail("词法单元超过 131072 个")
 		}
-		if l.text == "" {
-			l.text = string(src)
-		}
-		start := len(l.text) - len(src)
-		t.s = l.text[start : start+n]
 		l.count++
 		l.offset = len(l.src) - len(src) + n
 		l.line, l.column = line, column+int32(n)
-		return t
+		return t, n
 	}
-	return token{line: line, column: column}
+	return token{line: line, column: column}, 0
 }
