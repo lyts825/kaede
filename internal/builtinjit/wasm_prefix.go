@@ -243,8 +243,18 @@ func (f *WasmFunction) runPrefix(ctx context.Context, stack []uint64) (uint64, b
 		return 0, false, err
 	}
 	n := uint32(stack[0])
+	p := f.prefix
+	// Mix histories have a single scalar key and need no seed adjustment.
+	// Keep their hot hit independent of the general parameter mask.
+	if m := f.mix; m != nil {
+		seed := m.initial(stack)
+		if p.count == n && p.args[0] == seed {
+			return p.value, true, nil
+		}
+		return f.resumePrefix(ctx, stack, n, [3]uint64{seed}, checkpoint{})
+	}
 	args := f.prefixArgs(stack)
-	if p := f.prefix; p.count == n && p.args == args {
+	if p.count == n && p.args == args {
 		return f.adjustSeed(stack, p.value, false), true, nil
 	}
 	return f.resumePrefix(ctx, stack, n, args, checkpoint{})

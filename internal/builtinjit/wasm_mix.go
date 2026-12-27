@@ -121,9 +121,9 @@ func (m *multiplyMix) run(ctx context.Context, p *loopPrefix, base checkpoint, n
 		}
 		end := min(i+uint64(m.block), limit)
 		if m.narrow {
-			x = uint64(mixBlock(uint32(x), uint32(m.mul), m.shift, i, end))
+			x = uint64(mixBlock(uint32(x), m.shift, uint32(m.mul), i, end))
 		} else {
-			x = mixBlock(x, m.mul, m.shift, i, end)
+			x = mixBlock(x, m.shift, m.mul, i, end)
 		}
 		i = end
 		if i < limit {
@@ -136,7 +136,8 @@ func (m *multiplyMix) run(ctx context.Context, p *loopPrefix, base checkpoint, n
 // Constant multipliers of the form 1+2^k, k in [1,3], fit a
 // single scaled address calculation on amd64. Select once per poll
 // block so the loop-carried value need not wait on a multiply.
-func mixBlock[T uint32 | uint64](x, a T, shift uint, i, end uint64) T {
+// Keep the shift count in CX across iterations on amd64.
+func mixBlock[T uint32 | uint64](x T, shift uint, a T, i, end uint64) T {
 	k := shift & 63
 	if ^T(0) == 0xffffffff {
 		k &= 31
