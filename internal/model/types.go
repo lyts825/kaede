@@ -39,9 +39,10 @@ const (
 	BuildSystemCMakeExternal = "cmake-external"
 )
 
-// Project 指定工程使用的构建系统。指针区分未设置和显式给出的空字符串。
+// Project 指定工程使用的构建系统和编译期检查。指针区分未设置和显式给出的空字符串。
 type Project struct {
 	BuildSystem *string `toml:"build-system,omitempty"`
+	MemorySafe  bool    `toml:"memory-safe,omitempty"`
 }
 
 // Package 保存本地包身份及发布信息。Include 和 Exclude 控制打包范围，
@@ -252,6 +253,8 @@ type Graph struct {
 	Host       string
 	Target     string
 	Conditions map[string]string
+	// 继承工作区的内存检查设置。该设置不影响依赖求解。
+	MemorySafe bool `json:"-"`
 }
 
 // Node 保存求解选中的包及构建时可用的输入。

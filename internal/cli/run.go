@@ -425,6 +425,9 @@ func (inv Invocation) RunContext(ctx context.Context, out, errOut io.Writer) (re
 		}
 		switch entry.mode {
 		case model.BuildSystemCMakeNative:
+			if entry.memorySafe {
+				o.values["memory-safe"] = "true"
+			}
 			if err := o.selectEnvironment(entry.root); err != nil {
 				return err
 			}
@@ -1103,7 +1106,7 @@ func buildCommand(ctx context.Context, name, mode, root, executable string, o op
 		SBOM:             o.values["sbom"] != "",
 		CMakeBridge:      mode == "export" && o.values["cmake"] != "",
 	}
-	if buildOpt.KCC && o.values["verbose"] != "" && o.showProgress() {
+	if o.values["verbose"] != "" && o.showProgress() && (buildOpt.KCC || slices.ContainsFunc(graphs, func(g model.Graph) bool { return g.MemorySafe })) {
 		buildOpt.Progress, buildOpt.KCCReport = reportObjectBackend(progress, errOut)
 	}
 	// 为即将执行的 WASI 产物保留已准备的模块，构建与运行完成后统一释放。
