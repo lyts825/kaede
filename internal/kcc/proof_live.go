@@ -100,7 +100,7 @@ func (c *checker) liveness(s *statement, after, brk, cont liveSet) liveSet {
 	}
 	before := liveEdit{set: after}
 	before.kill(s.v)
-	if s.op == "=" && s.x.v != nil && s.x.v.typ.mode == pointerForm {
+	if s.op == "=" && s.x.v != nil && (s.x.v.typ.mode == pointerForm || s.x.v.typ.mode == spanForm) {
 		before.kill(s.x.v)
 	} else {
 		before.uses(s.x)

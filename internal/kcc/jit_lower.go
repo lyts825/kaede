@@ -82,7 +82,7 @@ func (l *regionCompiler) bind(v *variable, p jitPlace) {
 			l.level = make(map[*variable]int)
 		}
 		l.level[v] = l.depth
-		if v.typ.mode == uniqueForm {
+		if v.typ.mode == uniqueForm && !v.typ.ownerRef {
 			l.owners = append(l.owners, v)
 		}
 	}

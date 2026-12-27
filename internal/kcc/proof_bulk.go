@@ -21,23 +21,55 @@ func (s *proofState) bulkRange(at token, p view, n number, write bool) contents 
 	return m
 }
 
-func (s *proofState) prefixInitialized(at token, m contents, n number) bool {
-	if m.all || s.less(n, m.prefix, false) {
+// Record a proven half-open interval. Only join intervals whose overlap or
+// adjacency is itself proven. A gap must never become initialized by a join.
+func (s *proofState) recordInitialized(at token, m *contents, begin, end number) {
+	if m.all || s.less(end, m.prefix, false) {
+		return
+	}
+	if s.less(begin, m.prefix, false) && s.less(m.prefix, end, false) {
+		m.prefix = end
+		for range len(m.written) {
+			s.c.charge(at, len(m.written))
+			advanced := false
+			for _, part := range m.written {
+				if s.less(part.begin, m.prefix, false) && s.less(m.prefix, part.end, true) {
+					m.prefix, advanced = part.end, true
+				}
+			}
+			if !advanced {
+				break
+			}
+		}
+		m.all = s.less(m.length, m.prefix, false)
+	} else if len(m.written) < 256 {
+		m.written = append(slices.Clone(m.written), segment{begin, end})
+	}
+}
+
+func (s *proofState) rangeInitialized(at token, m contents, start, n number) bool {
+	end := s.offset(at, start, n)
+	if m.all || s.less(end, m.prefix, false) {
 		return true
 	}
-	top := s.span(n).hi
-	if !top.IsInt64() || top.Int64() > int64(len(m.entries)) {
+	for _, part := range m.written {
+		if s.less(part.begin, start, false) && s.less(end, part.end, false) {
+			return true
+		}
+	}
+	low, top := s.span(start).lo, s.span(end).hi
+	if !low.IsInt64() || !top.IsInt64() || low.Sign() < 0 || top.Int64()-low.Int64() > int64(len(m.entries)) {
 		return false
 	}
 	s.c.charge(at, len(m.entries))
 	indices := make(map[int64]bool)
 	for _, el := range m.entries {
 		i, ok := s.exact(el.index)
-		if ok && i >= 0 && i < top.Int64() {
+		if ok && i >= low.Int64() && i < top.Int64() {
 			indices[i] = true
 		}
 	}
-	return int64(len(indices)) == top.Int64()
+	return int64(len(indices)) == top.Int64()-low.Int64()
 }
 
 func (s *proofState) bulkMemory(e *expression) []outcome {
@@ -71,7 +103,7 @@ func (s *proofState) bulkMemory(e *expression) []outcome {
 		}
 		if src.one {
 			fill = s.load(at, src)
-		} else if !s.prefixInitialized(at, m, s.offset(at, src.index, n)) {
+		} else if !s.rangeInitialized(at, m, src.index, n) {
 			at.unsafe("复制范围内的 %s 尚未全部初始化", src.obj.label)
 		}
 	}
@@ -95,16 +127,7 @@ func (s *proofState) bulkMemory(e *expression) []outcome {
 			d.entries[i].n = unknownNumber(dst.obj.k)
 		}
 	}
-	if !dst.one && !d.all && s.less(dst.index, d.prefix, false) {
-		if s.less(d.length, end, false) {
-			d.all = true
-		} else if s.less(d.prefix, end, false) {
-			d.prefix = end
-		}
-	}
-	if !d.all && len(d.written) < 256 {
-		d.written = append(slices.Clone(d.written), segment{dst.index, end})
-	}
+	s.recordInitialized(at, &d, dst.index, end)
 	s.mem[dst.obj] = d
 	return nothing
 }

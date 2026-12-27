@@ -29,12 +29,16 @@ type proofType struct {
 	k                      kind
 	readonly, fixed, slice bool
 	logical                bool // bool is supported by value only.
+	extent                 int64
+	staticExtent           bool // std::span<T, 0> differs from std::span<T>.
+	ownerRef               bool // non-owning std::unique_ptr<T>& parameter
 }
 
 type variable struct {
-	at  token
-	typ proofType
-	fn  *procedure
+	at    token
+	typ   proofType
+	fn    *procedure
+	bound arrayBound // C parameter bound, evaluated at function entry
 }
 
 type expression struct {
@@ -231,6 +235,10 @@ func (p *proofParser) readType() proofType {
 				t.mode = spanForm
 				t.readonly = p.accept("const") || elemConst
 				t.fixed = ro
+				if p.accept(",") {
+					t.extent = p.extentLiteral().literal
+					t.staticExtent = true
+				}
 			}
 			p.expect(">")
 			if t.mode == vectorForm {
@@ -243,7 +251,11 @@ func (p *proofParser) readType() proofType {
 		}
 		if p.accept("unique_ptr") {
 			t := p.uniqueType()
-			t.fixed = ro
+			t.fixed = p.accept("const") || ro
+			if p.accept("&") {
+				t.ownerRef = true
+				t.readonly = t.fixed
+			}
 			return t
 		}
 		k = p.fixedKind()
@@ -277,6 +289,9 @@ func (p *proofParser) functionDecl(linked, static bool) {
 	if f.result.mode == autoForm {
 		f.at.fail("请明确指定返回类型")
 	}
+	if f.result.ownerRef {
+		f.at.fail("请按值移交独占指针，或返回指向元素的借用")
+	}
 	p.expect("(")
 	if p.accept("void") {
 		p.expect(")")
@@ -291,17 +306,16 @@ func (p *proofParser) functionDecl(linked, static bool) {
 				id = p.pop()
 				proofName(id)
 			}
+			v := &variable{at: id, typ: t}
 			if t.mode == numberForm && p.accept("[") {
 				if t.logical {
 					p.here().fail("暂不支持 bool 数组")
 				}
-				if p.here().s != "]" {
-					integerLiteral(p.pop(), p.msvcC)
-				}
+				v.bound = p.parameterBound(f)
 				p.expect("]")
-				t.mode = pointerForm
+				v.typ.mode = pointerForm
 			}
-			f.params = append(f.params, &variable{at: id, typ: t})
+			f.params = append(f.params, v)
 			if len(f.params) > 32 {
 				f.at.fail("内存检查最多支持 32 个参数")
 			}
@@ -317,6 +331,16 @@ func (p *proofParser) functionDecl(linked, static bool) {
 	old := p.unit.funcs[name]
 	if old != nil && (!sameSignature(old, f) || old.static != static) {
 		f.at.fail("函数 %s 的声明与定义不一致，暂不支持重载", name)
+	}
+	if old != nil {
+		// A later pointer spelling must not erase a previously declared bound.
+		for i, v := range f.params {
+			if v.bound == (arrayBound{}) {
+				v.bound = old.params[i].bound
+			} else {
+				old.params[i].bound = v.bound
+			}
+		}
 	}
 	if old == nil {
 		if len(p.unit.funcs) >= maxFunctions {
@@ -342,7 +366,8 @@ func sameSignature(a, b *procedure) bool {
 		return false
 	}
 	for i, v := range a.params {
-		if v.typ != b.params[i].typ {
+		w := b.params[i]
+		if v.typ != w.typ || v.bound != (arrayBound{}) && w.bound != (arrayBound{}) && v.bound != w.bound {
 			return false
 		}
 	}
@@ -542,6 +567,9 @@ func (p *proofParser) localDecl() *statement {
 }
 
 func (p *proofParser) declarator(t proofType) *statement {
+	if t.ownerRef {
+		p.here().fail("独占指针的引用只支持函数形参，局部借用请使用 get()")
+	}
 	var indirect string
 	if t.mode == autoForm && (p.here().s == "*" || p.here().s == "&") {
 		indirect = p.pop().s
@@ -582,12 +610,7 @@ func (p *proofParser) declarator(t proofType) *statement {
 			v.at.fail("auto 缺少初始值")
 		}
 		switch s.x.op {
-		case "first", "last", "subspan":
-			if s.x.x.v == nil || s.x.x.v.typ.mode != spanForm {
-				v.at.fail("切片需要具名 span")
-			}
-			v.typ = s.x.x.v.typ
-		case "literal", "cast", "jitCall":
+		case "first", "last", "subspan", "literal", "cast", "jitCall":
 			v.typ = s.x.typ
 		case "index", "front", "back", "at", "unary*", "unary&":
 			if s.x.x.v == nil {
@@ -835,7 +858,13 @@ func (p *proofParser) readUnary() *expression {
 			default:
 				op.fail("不支持方法 %s", op.s)
 			}
-			args := p.arguments()
+			var result proofType
+			var args []*expression
+			if op.s == "first" || op.s == "last" || op.s == "subspan" {
+				result, args = p.sliceArguments(e, op)
+			} else {
+				args = p.arguments()
+			}
 			effects := e.effects
 			switch op.s {
 			case "reset", "release", "push_back", "pop_back", "resize", "reserve", "clear":
@@ -844,7 +873,7 @@ func (p *proofParser) readUnary() *expression {
 			for _, a := range args {
 				effects = effects || a.effects
 			}
-			e = &expression{at: op, op: op.s, x: e, args: args, effects: effects}
+			e = &expression{at: op, op: op.s, x: e, args: args, effects: effects, typ: result}
 		}
 	}
 	return e
@@ -927,6 +956,9 @@ func (p *proofParser) readCall(e *expression, qualified bool) {
 			t.fail("std::move 仅支持具名 unique_ptr")
 		}
 		e.typ = e.args[0].v.typ
+		if e.typ.ownerRef {
+			t.unsafe("不能从借用的独占指针移交所有权")
+		}
 	}
 }
 

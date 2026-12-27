@@ -1,5 +1,51 @@
 package kcc
 
+func (p *proofParser) extentLiteral() *expression {
+	at := p.pop()
+	if !digit(at.s[0]) {
+		at.fail("span 的静态长度和偏移需要非负整数常量")
+	}
+	_, n := integerLiteral(at, p.msvcC)
+	if n < 0 || p.size == u32 && n >= 1<<32-1 {
+		at.fail("span 的静态长度或偏移超出目标范围")
+	}
+	return &expression{at: at, op: "literal", literal: n, typ: proofType{k: p.size}}
+}
+
+// The runtime overloads return a dynamic span even when the input span
+// has a fixed extent. Template arguments instead determine the result type.
+func (p *proofParser) sliceArguments(base *expression, op token) (proofType, []*expression) {
+	t := base.typ
+	if base.v != nil {
+		t = base.v.typ
+	}
+	if t.mode != spanForm {
+		op.fail("切片操作需要 std::span")
+	}
+	result := proofType{mode: spanForm, k: t.k, readonly: t.readonly}
+	if !p.accept("<") {
+		return result, p.arguments()
+	}
+	first := p.extentLiteral()
+	args := []*expression{first}
+	if op.s != "subspan" {
+		result.extent, result.staticExtent = first.literal, true
+	} else if p.accept(",") {
+		count := p.extentLiteral()
+		args = append(args, count)
+		result.extent, result.staticExtent = count.literal, true
+	} else if t.staticExtent {
+		if first.literal > t.extent {
+			first.at.unsafe("subspan 的偏移越界")
+		}
+		result.extent, result.staticExtent = t.extent-first.literal, true
+	}
+	p.expect(">")
+	p.expect("(")
+	p.expect(")")
+	return result, args
+}
+
 // Index and limit are in elements, never bytes. Offsets are absolute in the
 // source region. Form an interior pointer only after checking the offset
 // against the current view (which may be shorter than the source region).
@@ -50,9 +96,6 @@ func (s *proofState) pointerOffset(at token, x, y value) value {
 
 func (s *proofState) sliceMethod(e *expression) []outcome {
 	p, m := s.container(e)
-	if e.x.v.typ.mode != spanForm {
-		e.at.fail("切片操作需要 std::span")
-	}
 	n := p.extent(m)
 	switch e.op {
 	case "first":
@@ -75,5 +118,5 @@ func (s *proofState) sliceMethod(e *expression) []outcome {
 			p = s.prefix(e.at, p, s.integer(e.args[1]))
 		}
 	}
-	return s.single(value{typ: e.x.v.typ, ref: p})
+	return s.single(value{typ: e.typ, ref: p})
 }
