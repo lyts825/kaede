@@ -524,6 +524,11 @@ func (p *proofParser) readStatement(decl bool) *statement {
 		p.pop()
 		p.expect("(")
 		if s.op == "for" {
+			if p.cpp && p.jit == nil && p.typeStart() && p.rangeForAhead() {
+				p.rangeFor(b, s)
+				p.endBlock()
+				return b
+			}
 			if !p.accept(";") {
 				var init *statement
 				if p.typeStart() {

@@ -151,6 +151,15 @@ func (s *proofState) checkLoanArms(e *expression, want proofType) {
 		return
 	}
 	t := s.typeOf(e)
+	if want.mode == spanForm {
+		// Converting a container conditional to span happens *after*
+		// determining the conditional's value category. Even the selected
+		// lvalue may be copied into a temporary destroyed at the semicolon.
+		if e.op != "name" && (t.mode == vectorForm || t.mode == fixedArrayForm) {
+			e.at.unsafe("条件表达式可能复制出临时容器，不能让 span 借用它")
+		}
+		return
+	}
 	lvalue := false
 	switch e.op {
 	case "name":
@@ -239,7 +248,7 @@ func (s *proofState) eval(e *expression, want proofType) []outcome {
 // branches instead yield the complete set of possible outcomes.
 func (s *proofState) evaluate(e *expression, want proofType) (outcome, []outcome) {
 	s.c.charge(e.at, 1)
-	if e.op == "?:" && (want.mode == referenceForm || want.mode == vectorRefForm || want.mode == fixedArrayRefForm) {
+	if e.op == "?:" && (want.mode == referenceForm || want.mode == vectorRefForm || want.mode == fixedArrayRefForm || want.mode == spanForm) {
 		s.checkLoanArms(e, want)
 	}
 	if want.mode == referenceForm {

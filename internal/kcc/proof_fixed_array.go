@@ -43,15 +43,6 @@ func (s *proofState) copyFixedArray(at token, t proofType, v value) contents {
 	return m
 }
 
-func (s *proofState) fixedElements(at token, size int64, initial number) contents {
-	s.c.charge(at, int(size))
-	m := contents{length: num(size), all: true, entries: make([]element, size)}
-	for i := range m.entries {
-		m.entries[i] = element{num(int64(i)), initial}
-	}
-	return m
-}
-
 func (s *proofState) declareFixedArray(v *variable, e *expression) paths {
 	t := v.typ
 	if e != nil && len(e.args) == 1 && e.args[0].op == "name" && isFixedArray(e.args[0].v.typ.mode) {
@@ -70,11 +61,7 @@ func (s *proofState) declareFixedArray(v *variable, e *expression) paths {
 	}
 	// An omitted initializer leaves integer elements indeterminate. With
 	// braces, all omitted elements are value-initialized to zero.
-	m := s.fixedElements(e.at, t.extent, constantNumber(t.k, 0))
-	for i, a := range e.args {
-		m.entries[i].n = s.convertNumber(s.integer(a), t.k)
-	}
-	s.mem[p.obj] = m
+	s.mem[p.obj] = s.initialElements(e.at, num(t.extent), constantNumber(t.k, 0), e.args)
 	return paths{s}
 }
 
@@ -85,7 +72,7 @@ func (s *proofState) fillFixedArray(e *expression, p view) []outcome {
 	argCount(e, 1)
 	n := s.convertNumber(s.integer(e.args[0]), p.obj.k)
 	s.access(e.at, p, true)
-	s.mem[p.obj] = s.fixedElements(e.at, e.x.v.typ.extent, n)
+	s.mem[p.obj] = s.initialElements(e.at, num(e.x.v.typ.extent), n, nil)
 	return s.single(value{typ: proofType{mode: voidForm}})
 }
 

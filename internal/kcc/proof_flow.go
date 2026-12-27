@@ -162,15 +162,28 @@ func (s *proofState) declareArray(stmt *statement) paths {
 		}
 		// No partially initialized array is visible while the expressions
 		// are evaluated. Build a fresh table without duplicating snapshots.
-		m := s.mem[p.obj]
-		m.entries = make([]element, len(e.args))
-		for i, a := range e.args {
-			m.entries[i] = element{num(int64(i)), s.convertNumber(s.integer(a), v.typ.k)}
-		}
-		m.all = true
-		s.mem[p.obj] = m
+		s.mem[p.obj] = s.initialElements(e.at, n, constantNumber(v.typ.k, 0), e.args)
 	}
 	return paths{s}
+}
+
+// Track omitted values as well as explicit initializers for small buffers.
+// Never allocate a table proportional to a user-controlled heap size.
+func (s *proofState) initialElements(at token, length, fill number, args []*expression) contents {
+	count := len(args)
+	if n, ok := s.exact(length); ok && n >= int64(count) && n <= 128 {
+		count = int(n)
+	}
+	s.c.charge(at, count)
+	m := contents{length: length, all: true, entries: make([]element, count)}
+	for i := range m.entries {
+		n := fill
+		if i < len(args) {
+			n = s.convertNumber(s.integer(args[i]), fill.k)
+		}
+		m.entries[i] = element{num(int64(i)), n}
+	}
+	return m
 }
 
 func (s *proofState) assign(stmt *statement) paths {

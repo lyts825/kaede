@@ -120,10 +120,12 @@ func (s *proofState) declareContainer(stmt *statement) paths {
 			if len(e.args) < 1 || len(e.args) > 2 {
 				e.at.fail("vector 构造需要长度和可选初始值")
 			}
-			m.length = s.integer(e.args[0])
+			n := s.integer(e.args[0])
+			initial := constantNumber(t.k, 0)
 			if len(e.args) == 2 {
-				s.integer(e.args[1])
+				initial = s.convertNumber(s.integer(e.args[1]), t.k)
 			}
+			m = s.initialElements(e.at, n, initial, nil)
 		}
 		s.checkCount(v.at, m.length, t.k, false)
 		s.newVector(v, m)

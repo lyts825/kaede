@@ -182,13 +182,9 @@ func (s *proofState) allocateHeap(e *expression, want proofType) []outcome {
 		if !s.less(num(int64(len(init.args))), count, false) {
 			init.at.unsafe("堆数组初始值过多，无法证明分配长度足够")
 		}
-		m.all = true
-		for i, a := range init.args {
-			m.entries = append(m.entries, element{num(int64(i)), s.convertNumber(s.integer(a), t.k)})
-		}
-		if !array && len(init.args) == 0 {
-			m.entries = []element{{num(0), constantNumber(t.k, 0)}}
-		}
+		m = s.initialElements(init.at, count, constantNumber(t.k, 0), init.args)
+	} else if e.op == "calloc" {
+		m = s.initialElements(at, count, constantNumber(t.k, 0), nil)
 	}
 	obj := &region{at: s.site(at), label: fmt.Sprintf("%s(%s)", e.op, s.site(at)), family: family, k: t.k, nativeLong: t.nativeLong, array: array}
 	s.mem[obj] = m
