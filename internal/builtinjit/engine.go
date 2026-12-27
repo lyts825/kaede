@@ -66,11 +66,19 @@ func (s *Session) selectEngine(source string, interactive bool, opt Options) (*c
 	}
 	err := c.unit(&p)
 	if p.mode == Auto && errors.Is(err, jitir.ErrUnsupported) {
-		legacy := s.snapshot(tokens, interactive)
+		// checkedBody leaves the compiler untouched on rejection. If the
+		// first definition was unsupported, reuse the empty snapshot.
+		legacy := c
+		if p.stats.KCC != 0 {
+			legacy = s.snapshot(tokens, interactive)
+		}
 		whole := selection{mode: Builtin, stats: Stats{Mode: Auto, Fallbacks: 1}}
 		if legacy.acceptsBuiltin(&whole) {
 			c, p, err = legacy, whole, nil
 		} else {
+			if legacy == c {
+				c = s.snapshot(tokens, interactive)
+			}
 			p.mode, p.retry = Hybrid, err
 			err = c.unit(&p)
 		}

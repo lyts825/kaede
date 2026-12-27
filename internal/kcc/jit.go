@@ -32,6 +32,20 @@ func (j *jitInput) advance() token {
 // memory violation and ordinary grammar that the legacy frontend can parse.
 var ErrJITProof = errors.New("KCC_UNPROVEN")
 
+// Report unsupported declarations lazily. A successful legacy fallback
+// never needs to format the diagnostic or allocate an error string.
+type jitTypeError token
+
+func (t token) legacyJITType() bool {
+	return t.s == "double" || t.s == "bool" || t.s == "auto"
+}
+
+func (e jitTypeError) Error() string {
+	return fmt.Sprintf("%d:%d: KCC 脚本不支持类型 %s: %v", e.line, e.column, e.s, ErrUnsupported)
+}
+
+func (e jitTypeError) Unwrap() error { return ErrUnsupported }
+
 // ParseJIT consumes one definition or a sequence of top-level statements.
 // Only unsupported grammar can be retried by the other in-process frontend.
 func ParseJIT(src jitir.Source) (body *jitir.Body, err error) {
@@ -45,7 +59,7 @@ func ParseJIT(src jitir.Source) (body *jitir.Body, err error) {
 			return nil, fmt.Errorf("%v: %w", err, ErrJITProof)
 		}
 	}
-	if err != nil && !errors.Is(err, ErrMemorySafety) {
+	if err != nil && !errors.Is(err, ErrMemorySafety) && !errors.Is(err, ErrUnsupported) {
 		err = fmt.Errorf("%v: %w", err, ErrUnsupported)
 	}
 	return
@@ -62,12 +76,16 @@ func parseJIT(src jitir.Source, dynamic bool) (body *jitir.Body, err error) {
 		}
 	}()
 	j := &jitInput{Source: &src}
+	first := j.peek(0)
+	if first.legacyJITType() {
+		return nil, jitTypeError(first)
+	}
 	end := 0
 	if dynamic {
 		end = j.proveIndices()
 		j.index = 0
 	}
-	p := parser{cpp: true, jit: j, current: j.peek(0), locals: make([]local, 0, 4)}
+	p := parser{cpp: true, jit: j, current: first, locals: make([]local, 0, 4)}
 	p.proved = dynamic
 	body = &jitir.Body{}
 	if src.Block {

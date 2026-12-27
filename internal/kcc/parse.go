@@ -405,6 +405,8 @@ func (p *parser) block() bool {
 		if s := p.here().s; s == "const" || scalarStart(s) {
 			p.declaration()
 			p.expect(";")
+		} else if p.jit != nil && p.here().legacyJITType() {
+			panic(parseError{jitTypeError(p.here())})
 		} else {
 			stops = p.statement()
 		}
