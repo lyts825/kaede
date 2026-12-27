@@ -41,6 +41,10 @@ const (
 	integer
 	wide
 	real
+	// Only signatures and persisted session variables need these tags.
+	// Native instructions use integer/wide plus the operation's signedness.
+	unsignedInt
+	unsignedWide
 )
 
 type value struct {
@@ -62,16 +66,17 @@ type instruction struct {
 	bits      uint64
 	target    int
 	text      string
-	wrap      bool // Wasm 整数按位宽回绕。Wasm integer arithmetic wraps at operand width.
+	wrap      bool // Wasm and unsigned KCC integers wrap at operand width.
 	when      int8 // 条件更新的真分支为 1，假分支为 -1。Guarded update on true (1) or false (-1).
 	loopGuard bool // 仅标记 for 和 while 的入口条件。Only mark the entry test of a for or while loop.
 }
 
 type routine struct {
-	code   []instruction
-	slots  int
-	params []value
-	result value
+	code    []instruction
+	slots   int
+	params  []value
+	result  value
+	checked bool // This definition and all its inlined callees passed KCC.
 }
 
 type scope map[string]binding
@@ -180,7 +185,11 @@ func (c *compiler) inline(name token, f *routine, args []value) value {
 
 // 先在副本中编译。执行成功后再将仍可见的变量紧凑地保存到下一轮。
 // Compile against a snapshot. Compact live variables only after successful execution.
-func (s *Session) compile(source string, interactive bool) (c *compiler, err error) {
+func (s *Session) compile(source string, interactive bool) (*compiler, error) {
+	return s.compileWith(source, interactive, Options{})
+}
+
+func (s *Session) compileWith(source string, interactive bool, opt Options) (c *compiler, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			if e, ok := r.(*CompileError); ok {
@@ -190,18 +199,21 @@ func (s *Session) compile(source string, interactive bool) (c *compiler, err err
 			panic(r)
 		}
 	}()
-	c = &compiler{
+	return s.selectEngine(source, interactive, opt)
+}
+
+func (s *Session) snapshot(tokens []token, interactive bool) *compiler {
+	c := &compiler{
 		routine:     &routine{slots: len(s.data)},
 		scopes:      []scope{{}},
 		functions:   make(map[string]*routine),
 		retained:    s.ops,
-		tokens:      tokenize(source),
+		tokens:      tokens,
 		interactive: interactive,
 	}
 	maps.Copy(c.scopes[0], s.globals)
 	maps.Copy(c.functions, s.functions)
-	c.unit()
-	return c, nil
+	return c
 }
 
 func (s *Session) commit(c *compiler, data []uint64) {

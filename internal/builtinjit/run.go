@@ -22,24 +22,38 @@ func (e *ExitError) Error() string { return fmt.Sprintf("main 返回 %d", e.Code
 // Run 编译完整脚本。编译失败时不执行任何语句。
 // Run compiles the entire script before executing any statement.
 func Run(ctx context.Context, source string, out io.Writer) error {
-	return new(Session).execute(ctx, source, out, false)
+	return RunWithOptions(ctx, source, out, Options{})
+}
+
+func RunWithOptions(ctx context.Context, source string, out io.Writer, opt Options) error {
+	return new(Session).execute(ctx, source, out, false, opt)
 }
 
 // Eval 将一次输入作为一个事务。错误不会污染下一轮变量，已写出的内容无法撤回。
 // Eval commits one input at a time. Errors preserve prior state but cannot retract output.
 func (s *Session) Eval(ctx context.Context, source string, out io.Writer) error {
-	return s.execute(ctx, source, out, true)
+	return s.EvalWithOptions(ctx, source, out, Options{})
 }
 
-func (s *Session) execute(ctx context.Context, source string, out io.Writer, interactive bool) error {
+func (s *Session) EvalWithOptions(ctx context.Context, source string, out io.Writer, opt Options) error {
+	return s.execute(ctx, source, out, true, opt)
+}
+
+func (s *Session) execute(ctx context.Context, source string, out io.Writer, interactive bool, opt Options) error {
+	if opt.Stats != nil {
+		*opt.Stats = Stats{}
+	}
 	if !Supported {
 		return ErrUnsupported
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	c, err := s.compile(source, interactive)
+	c, err := s.compileWith(source, interactive, opt)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	slots := make([]uint64, max(1, c.slots))
@@ -101,7 +115,13 @@ func (a *image) execute(ctx context.Context, addr uintptr, slots []uint64, out i
 			return fmt.Errorf("%d:%d: %s", e.at.line, e.at.column, e.text)
 		case "print", "echo", "endl":
 			text := e.text
-			if e.x.kind != invalid {
+			if e.unsigned {
+				n := slots[e.x.slot]
+				if e.x.kind == integer {
+					n = uint64(uint32(n))
+				}
+				text = strconv.FormatUint(n, 10)
+			} else if e.x.kind != invalid {
 				text = format(slots[e.x.slot], e.x.kind, e.op == "echo")
 			}
 			if e.op == "echo" {

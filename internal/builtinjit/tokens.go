@@ -13,7 +13,7 @@ type token struct {
 
 // 复用标准库的注释、字符串和位置处理。只合并源码中相邻的运算符。
 // Reuse comment, literal and position handling. Combine operators only when contiguous.
-func tokenize(source string) []token {
+func tokenize(source string, checked bool) []token {
 	if len(source) > MaxSource {
 		position{1, 1}.fail("源码超过 %d 字节", MaxSource)
 	}
@@ -38,6 +38,17 @@ func tokenize(source string) []token {
 			switch t.s + string(lex.Peek()) {
 			case "++", "--", "+=", "-=", "*=", "/=", "%=", "<=", ">=", "==", "!=", "&&", "||", "::", "<<", ">>", "&=", "|=", "^=":
 				t.s += string(lex.Next())
+				if checked && (t.s == "<<" || t.s == ">>") && lex.Peek() == '=' {
+					t.s += string(lex.Next())
+				}
+			}
+		} else if checked && tag == scanner.Int {
+			for n := 0; n < 3 && strings.ContainsRune("uUlL", lex.Peek()); n++ {
+				t.s += string(lex.Next())
+			}
+			// A shared token stream may later be read by the legacy parser.
+			if strings.HasSuffix(t.s, "ll") {
+				t.s = t.s[:len(t.s)-2] + "LL"
 			}
 		} else if tag == scanner.Int && (lex.Peek() == 'l' || lex.Peek() == 'L') {
 			suffix := lex.Next()

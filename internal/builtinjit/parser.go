@@ -32,7 +32,7 @@ func (c *compiler) scalar() kind {
 	return invalid
 }
 
-func (c *compiler) unit() {
+func (c *compiler) unit(plan *selection) error {
 	for c.here().tag != scanner.EOF {
 		if c.accept("#") {
 			// 只识别内置名称，不打开任何头文件或执行宏。
@@ -49,31 +49,44 @@ func (c *compiler) unit() {
 			}
 			continue
 		}
-		if !c.interactive || c.startsFunction() {
-			result := c.scalar()
-			name := c.name()
-			if name.s == "main" {
-				if c.interactive || result != integer {
-					name.fail("脚本入口必须是 int main()")
-				}
-				c.expect("(")
-				c.accept("void")
-				c.expect(")")
-				c.result = c.literal(integer, 0)
-				c.body(true)
-				if c.here().tag != scanner.EOF {
-					c.here().fail("请把 main 放在文件末尾")
-				}
-				return
+		if plan != nil {
+			done, err := plan.compileUnit(c)
+			if err != nil || done {
+				return err
 			}
-			c.function(name, result)
-		} else {
-			c.statement(true)
+		} else if c.builtinUnit() {
+			return nil
 		}
 	}
 	if !c.interactive {
 		c.here().fail("缺少 int main() 入口")
 	}
+	return nil
+}
+
+func (c *compiler) builtinUnit() bool {
+	if c.interactive && !c.startsFunction() {
+		c.statement(true)
+		return false
+	}
+	result := c.scalar()
+	name := c.name()
+	if name.s != "main" {
+		c.function(name, result)
+		return false
+	}
+	if c.interactive || result != integer {
+		name.fail("脚本入口必须是 int main()")
+	}
+	c.expect("(")
+	c.accept("void")
+	c.expect(")")
+	c.result = c.literal(integer, 0)
+	c.body(true)
+	if c.here().tag != scanner.EOF {
+		c.here().fail("请把 main 放在文件末尾")
+	}
+	return true
 }
 
 func (c *compiler) startsFunction() bool {

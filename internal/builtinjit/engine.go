@@ -1,0 +1,275 @@
+package builtinjit
+
+import (
+	"errors"
+	"fmt"
+	"text/scanner"
+
+	"kaede/internal/kcc/jitir"
+)
+
+// Mode selects the script frontend. Both frontends lower into one native
+// image, with identical timeout, event and executable-memory policies.
+type Mode string
+
+const (
+	Builtin Mode = "builtin"
+	KCC     Mode = "kcc"
+	Auto    Mode = "auto"
+	Hybrid  Mode = "hybrid"
+)
+
+func (m Mode) Valid() bool {
+	return m == Builtin || m == KCC || m == Auto || m == Hybrid
+}
+
+type Options struct {
+	Mode       Mode
+	Frontend   jitir.Frontend
+	MemorySafe bool
+	Stats      *Stats
+}
+
+type Stats struct {
+	Mode      Mode `json:"mode"`
+	Engine    Mode `json:"engine"`
+	KCC       int  `json:"kcc"`
+	Builtin   int  `json:"builtin"`
+	Fallbacks int  `json:"fallbacks"`
+}
+
+type selection struct {
+	mode     Mode
+	frontend jitir.Frontend
+	stats    Stats
+	retry    error // First unsupported definition already examined by auto.
+}
+
+// Automatic selection prefers one frontend for the entire input. Reuse
+// the already checked prefix if neither frontend accepts the whole file.
+// A memory error, a lowering error or any failure after execution is final.
+func (s *Session) selectEngine(source string, interactive bool, opt Options) (*compiler, error) {
+	if opt.Mode == "" {
+		opt.Mode = Builtin
+	}
+	if !opt.Mode.Valid() || opt.Mode == Builtin && opt.MemorySafe || opt.Mode != Builtin && opt.Frontend == nil {
+		return nil, fmt.Errorf("无效的内置 JIT 配置 %q", opt.Mode)
+	}
+	tokens := tokenize(source, opt.Mode != Builtin)
+	c := s.snapshot(tokens, interactive)
+	if opt.Mode == Builtin && opt.Stats == nil {
+		return c, c.unit(nil)
+	}
+	p := selection{mode: opt.Mode, frontend: opt.Frontend, stats: Stats{Mode: opt.Mode}}
+	if opt.MemorySafe {
+		p.mode = KCC
+	}
+	err := c.unit(&p)
+	if p.mode == Auto && errors.Is(err, jitir.ErrUnsupported) {
+		legacy := s.snapshot(tokens, interactive)
+		whole := selection{mode: Builtin, stats: Stats{Mode: Auto, Fallbacks: 1}}
+		if legacy.acceptsBuiltin(&whole) {
+			c, p, err = legacy, whole, nil
+		} else {
+			p.mode, p.retry = Hybrid, err
+			err = c.unit(&p)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if opt.Stats != nil {
+		switch {
+		case p.stats.Builtin > 0 && p.stats.KCC > 0:
+			p.stats.Engine = Hybrid
+		case p.stats.Builtin > 0 || p.mode == Builtin:
+			p.stats.Engine = Builtin
+		default:
+			p.stats.Engine = KCC
+		}
+		*opt.Stats = p.stats
+	}
+	return c, nil
+}
+
+// Only a source diagnostic can rule out the complete builtin plan. Never
+// recover an internal failure or run code to decide which plan to select.
+func (c *compiler) acceptsBuiltin(p *selection) (ok bool) {
+	defer func() {
+		if v := recover(); v != nil {
+			if _, diagnostic := v.(*CompileError); !diagnostic {
+				panic(v)
+			}
+			ok = false
+		}
+	}()
+	return c.unit(p) == nil
+}
+
+// Hybrid can switch only at a definition boundary. Reads, writes and
+// borrows of a function always belong to the same analysis.
+func (p *selection) compileUnit(c *compiler) (done bool, err error) {
+	block := c.interactive && !startsJITFunction(c.tokens)
+	end := len(c.tokens) - 1
+	if block {
+		end = c.blockEnd()
+	}
+	if p.mode != Builtin {
+		var body *jitir.Body
+		var checked bool
+		cause := p.retry
+		p.retry = nil
+		if cause == nil {
+			body, checked, cause = c.checkedBody(p.frontend, block, end, p.mode == KCC)
+		}
+		if cause == nil {
+			c.addChecked(body, block, checked)
+			p.stats.KCC++
+			return body.Name == "main", nil
+		}
+		if p.mode != Hybrid || !errors.Is(cause, jitir.ErrUnsupported) {
+			return false, cause
+		}
+		// Preserve the useful KCC diagnostic if the legacy grammar cannot
+		// represent this definition either (e.g. an unsupported borrow).
+		defer func() {
+			if v := recover(); v != nil {
+				d, ok := v.(*CompileError)
+				if !ok {
+					panic(v)
+				}
+				err = fmt.Errorf("%w\n  builtin: %w", cause, d)
+			}
+		}()
+		p.stats.Fallbacks++
+	}
+	p.stats.Builtin++
+	if block {
+		// A failed probe covers the entire group. Do not reparse its tail
+		// after every single legacy statement.
+		remaining := len(c.tokens) - end
+		for len(c.tokens) > remaining {
+			c.statement(true)
+		}
+		return false, nil
+	}
+	return c.builtinUnit(), nil
+}
+
+func startsJITFunction(tokens []token) bool {
+	if tokens[0].s == "extern" {
+		return true
+	}
+	for i, t := range tokens {
+		switch t.s {
+		case "const", "signed", "unsigned", "int", "long", "bool", "double", "*", "&":
+			continue
+		}
+		return i > 0 && t.tag == scanner.Ident && i+1 < len(tokens) && tokens[i+1].s == "("
+	}
+	return false
+}
+
+// Group adjacent top-level statements into one REPL unit. The synthetic
+// EOF must never split a function, a loop header or a compound statement.
+func (c *compiler) blockEnd() int {
+	depth := 0
+	for i, t := range c.tokens {
+		switch t.s {
+		case "{", "(":
+			depth++
+		case ")", "}":
+			depth--
+		}
+		if depth == 0 && (t.s == ";" || t.s == "}") && (c.tokens[i+1].s == "#" || startsJITFunction(c.tokens[i+1:])) {
+			return i + 1
+		}
+	}
+	return len(c.tokens) - 1
+}
+
+func (c *compiler) checkedBody(parse jitir.Frontend, block bool, end int, strict bool) (*jitir.Body, bool, error) {
+	checked := true
+	src := jitir.Source{
+		Block: block,
+		Token: func(i int) (string, int, int) {
+			t := c.tokens[min(i, end)]
+			if i >= end {
+				return "", t.line, t.column
+			}
+			return t.s, t.line, t.column
+		},
+		Lookup: func(name string) (jitir.Type, bool) {
+			f := c.functions[name]
+			if f == nil || strict && !f.checked {
+				return 0, false
+			}
+			checked = checked && f.checked
+			for _, param := range f.params {
+				if param.kind != integer && param.kind != wide {
+					return 0, false
+				}
+			}
+			return checkedType(f.result.kind)
+		},
+	}
+	if block {
+		src.BaseSlots = c.slots
+		for name, b := range c.scopes[0] {
+			k, ok := checkedType(b.kind)
+			if !ok {
+				// An unused floating-point binding must not prevent an
+				// unrelated integer block from receiving borrow checks.
+				continue
+			}
+			src.Globals = append(src.Globals, jitir.Local{Name: name, Slot: b.slot, Type: k, Constant: b.constant})
+		}
+	}
+	body, err := parse(src)
+	return body, checked, err
+}
+
+func checkedType(k kind) (jitir.Type, bool) {
+	switch k {
+	case integer:
+		return jitir.I32, true
+	case wide:
+		return jitir.I64, true
+	case unsignedInt:
+		return jitir.U32, true
+	case unsignedWide:
+		return jitir.U64, true
+	}
+	return 0, false
+}
+
+func (c *compiler) addChecked(b *jitir.Body, block, checked bool) {
+	at := c.here().position
+	if b.Name == "main" {
+		if c.interactive {
+			at.fail("交互会话不接受 main")
+		}
+		if t := c.tokens[b.Consumed]; t.tag != scanner.EOF {
+			t.fail("请把 main 放在文件末尾")
+		}
+	}
+	if block || b.Name == "main" {
+		c.lowerChecked(b, block)
+		for _, g := range b.Globals {
+			c.declare(token{s: g.Name, position: at}, binding{value{g.Slot, declaredKind(g.Type)}, g.Constant})
+		}
+	} else {
+		if _, used := c.scopes[0][b.Name]; used || c.functions[b.Name] != nil {
+			at.fail("名称 %s 已使用", b.Name)
+		}
+		fn := compiler{routine: &routine{checked: checked}, functions: c.functions, tokens: c.tokens}
+		fn.lowerChecked(b, false)
+		fn.result.kind = declaredKind(b.Result)
+		c.retained += len(fn.code) + len(fn.params)
+		if c.retained > maxOps {
+			at.fail("函数总大小超过 %d 条指令", maxOps)
+		}
+		c.functions[b.Name] = fn.routine
+	}
+	c.tokens = c.tokens[b.Consumed:]
+}

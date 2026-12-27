@@ -191,6 +191,9 @@ func (c *compiler) primary() value {
 		if f == nil {
 			t.fail("函数 %s 尚未定义或递归调用", t.s)
 		}
+		if f.result.kind == unsignedInt || f.result.kind == unsignedWide {
+			t.fail("builtin 只接受有符号整数结果，请给 %s 增加返回有符号整数的 KCC 函数", t.s)
+		}
 		var args []value
 		if !c.accept(")") {
 			for {
@@ -213,6 +216,9 @@ func (c *compiler) lookup(t token) binding {
 		if b, ok := c.scopes[i][t.s]; ok {
 			if b.kind == invalid {
 				t.fail("变量 %s 尚未初始化", t.s)
+			}
+			if b.kind == unsignedInt || b.kind == unsignedWide {
+				t.fail("无符号变量 %s 只能在 KCC 整数表达式中使用", t.s)
 			}
 			return b
 		}

@@ -8,14 +8,15 @@ import (
 // 机器码仅以 RDI 为基址访问槽，用 R8D 计量循环工作量。跳转目标只由编译器生成。
 // Use RDI for slots and R8D for loop budgets. All targets are compiler-owned instruction boundaries.
 type event struct {
-	array  *WasmLoop
-	repeat *floatRepeat
-	tail   *scalarAccess
-	resume int
-	at     position
-	op     string
-	x      value
-	text   string
+	array    *WasmLoop
+	repeat   *floatRepeat
+	tail     *scalarAccess
+	resume   int
+	at       position
+	op       string
+	x        value
+	text     string
+	unsigned bool
 }
 
 type image struct {
@@ -162,7 +163,7 @@ func generateLoops(code []instruction, slots []uint64, fn *WasmFunction) *image 
 			}
 		case "literal":
 		case "print", "echo", "endl":
-			a.signal(event{op: i.op, x: i.x, text: i.text, at: i.at})
+			a.signal(event{op: i.op, x: i.x, text: i.text, at: i.at, unsigned: i.wrap})
 		case "missing":
 			a.signal(event{op: "trap", at: i.at, text: "函数未返回数值"})
 		default:
@@ -242,6 +243,17 @@ func (a *image) compute(i instruction) {
 		if !i.wrap {
 			a.guard(0x71, i.at, "有符号整数溢出") // jno
 		}
+	case "shlChecked", "shr_sChecked", "shr_uChecked":
+		// The script must reject negative and out-of-range shift counts
+		// before the processor can mask them, including wide counts.
+		width := byte(32)
+		if i.x.kind == wide {
+			width = 64
+		}
+		a.emit(0x48, 0x83, 0xf9, width)
+		a.guard(0x72, i.at, "整数移位量越界")
+		a.width(i.x.kind)
+		a.emit(0xd3, shiftCode[i.op[:len(i.op)-len("Checked")]])
 	case "shl", "shr_s", "shr_u", "rotl", "rotr":
 		// x86 和 Wasm 都按操作数宽度对移位量取模。
 		// x86 masks the count to the operand width as Wasm requires.
@@ -258,6 +270,16 @@ func (a *image) compute(i instruction) {
 		a.divideConstant(i, 0, 0)
 	case "/", "%":
 		a.divide(i)
+	case "/u", "%u":
+		a.width(i.x.kind)
+		a.emit(0x85, 0xc9) // test (r)cx,(r)cx
+		a.guard(0x75, i.at, "整数除数为零")
+		a.emit(0x31, 0xd2) // xor edx,edx
+		a.width(i.x.kind)
+		a.emit(0xf7, 0xf1) // div (r)cx
+		if i.op == "%u" {
+			a.emit(0x48, 0x89, 0xd0)
+		}
 	case "abs", "neg":
 		var done int
 		if i.op == "abs" {
@@ -266,7 +288,9 @@ func (a *image) compute(i instruction) {
 		} // jns
 		a.width(i.x.kind)
 		a.emit(0xf7, 0xd8)
-		a.guard(0x71, i.at, "有符号整数溢出")
+		if !i.wrap {
+			a.guard(0x71, i.at, "有符号整数溢出")
+		}
 		if i.op == "abs" {
 			a.bind(done)
 		}

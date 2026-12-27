@@ -9,7 +9,8 @@ func (i instruction) scriptNumeric() bool {
 		return false
 	}
 	switch i.op {
-	case "literal", "move", "+", "-", "*", "&", "|", "^", "sqrt", "neg", "abs", "divConst", "remConst":
+	case "literal", "move", "+", "-", "*", "&", "|", "^", "sqrt", "neg", "abs",
+		"divConst", "remConst", "udivConst", "uremConst", "extend_u", "shl", "shr_s", "shr_u":
 		return true
 	case "/":
 		return i.x.kind == real

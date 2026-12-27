@@ -204,7 +204,7 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 		x, y := live[ins.x.slot], live[ins.y.slot]
 		// Keep literal integer conversions in the frame. In particular,
 		// a Wasm shift by a widened i32 constant can use an immediate.
-		if x.literal && x.loc == slotAt(ins.x.slot) && ins.x.kind == integer && ins.dst.kind == wide && (ins.op == "move" || ins.op == "extend_u") {
+		if !t.checked && x.literal && x.loc == slotAt(ins.x.slot) && ins.x.kind == integer && ins.dst.kind == wide && (ins.op == "move" || ins.op == "extend_u") {
 			n := uint64(uint32(frame[ins.x.slot]))
 			if ins.op == "move" {
 				n = uint64(int32(n))
@@ -457,7 +457,7 @@ func scratchReg(k kind) location {
 }
 
 func (t *numericLoop) needsGuard(i instruction) bool {
-	return t.checked && i.dst.slot != t.safeStep && i.x.kind != real && (i.op == "+" || i.op == "-" || i.op == "*" || i.op == "neg" || i.op == "abs")
+	return t.checked && !i.wrap && i.dst.slot != t.safeStep && i.x.kind != real && (i.op == "+" || i.op == "-" || i.op == "*" || i.op == "neg" || i.op == "abs")
 }
 
 type regCopy struct {
