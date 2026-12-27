@@ -11,10 +11,11 @@ import (
 
 type jitInput struct {
 	*jitir.Source
-	index  int
-	slots  []kind
-	code   []inst
-	events []jitir.Instruction
+	index   int
+	slots   []kind
+	code    []inst
+	events  []jitir.Instruction
+	logical bool // Only needed for the display type of a bare REPL expression.
 }
 
 func (j *jitInput) peek(n int) token {
@@ -198,16 +199,11 @@ func (p *parser) jitBlock(body *jitir.Body) {
 		case p.jitAction():
 			p.action()
 		default:
-			start := p.jit.index
 			x := p.expression(1)
 			if p.here().s == "" {
 				echo := jitir.Instruction{Op: "echo", X: x}
-				if len(p.code) > 0 {
-					last := p.code[len(p.code)-1]
-					if last.dst == x && (last.op >= opEQ && last.op <= opGE ||
-						last.op == opConst && p.jit.index == start+1 && (t.s == "true" || t.s == "false")) {
-						echo.Op = "echoBool"
-					}
+				if p.jit.logical {
+					echo.Op = "echoBool"
 				}
 				p.jitEvent(t, echo)
 			}

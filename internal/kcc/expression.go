@@ -198,13 +198,28 @@ func (p *parser) expression(minPrec int) int {
 	p.enter()
 	defer func() { p.depth-- }()
 	start := len(p.code)
+	// KCC represents both bool and int in an i32 slot. A REPL echo still
+	// needs the type of the expression, even after a no-op cast or fold.
+	echo := p.jit != nil && p.jit.Block
+	logical, group := false, false
+	if echo {
+		t := p.here().s
+		logical = t == "true" || t == "false" || t == "!"
+		group = t == "(" && !scalarStart(p.jit.peek(1).s)
+	}
 	x := p.primary()
+	if group {
+		logical = p.jit.logical
+	}
 	for {
 		operator := binaryOperator(p.here().s)
 		if operator.prec < minPrec {
 			break
 		}
 		at := p.pop()
+		if echo {
+			logical = operator.op == opJz || operator.op == opJnz || operator.op >= opEQ && operator.op <= opGE
+		}
 		if operator.op == opJz || operator.op == opJnz {
 			// Initialize the result for the short-circuit path. The right
 			// operand is only evaluated on the other path.
@@ -233,16 +248,21 @@ func (p *parser) expression(minPrec int) int {
 		other := p.emit(inst{op: opJz, x: x})
 		fresh := len(p.slots)
 		yes := p.expression(1)
+		yesLogical := echo && p.jit.logical
 		first := p.emit(inst{op: opMov, x: yes})
 		end := p.emit(inst{op: opJmp})
 		p.expect(":")
 		p.patch(other)
 		no := p.expression(1)
+		logical = yesLogical && p.jit.logical
 		x = p.allocate(max(p.slots[yes], p.slots[no]))
 		p.code[first].dst = x
 		p.emit(inst{op: opMov, dst: x, x: no})
 		p.patch(end)
 		p.selectValue(start, other, fresh, true)
+	}
+	if echo {
+		p.jit.logical = logical
 	}
 	return x
 }
