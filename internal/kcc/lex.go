@@ -112,6 +112,7 @@ type lexer struct {
 	text          string
 	line, column  int32
 	offset, count int
+	proof         bool // Only the whole-program checker understands headers and std:: names.
 }
 
 func (l *lexer) start(source []byte) {
@@ -203,6 +204,7 @@ func (l *lexer) scan() (token, int) {
 				t.fail("语言链接字符串后需要分隔符")
 			}
 			n = 3
+		case l.proof && (src[0] == '#' || src[0] == '.'):
 		case src[0] == '#' || (src[0] == '%' && len(src) > 1 && src[1] == ':'):
 			t.fail("不支持预处理指令")
 		case punctuation[src[0]]:
@@ -215,7 +217,12 @@ func (l *lexer) scan() (token, int) {
 					}
 				case "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "&&", "||", "==", "!=", "<=", ">=":
 					n = 2
-				case "<:", "<%", ":>", "%>", "::", "->":
+				case "::":
+					if !l.proof {
+						t.fail("不支持运算符 %q", string(src[:2]))
+					}
+					n = 2
+				case "<:", "<%", ":>", "%>", "->":
 					t.fail("不支持运算符 %q", string(src[:2]))
 				}
 			}

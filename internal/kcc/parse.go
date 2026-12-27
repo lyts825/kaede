@@ -7,6 +7,7 @@ type binding struct {
 	constant bool
 	life     *lifetime
 	array    *localArray
+	indexed  *indexedElement
 }
 
 // Small lexical scopes share a stack. Index larger scopes to avoid
@@ -44,6 +45,7 @@ type loop struct {
 type parser struct {
 	function
 	cpp, msvcC     bool
+	proved         bool
 	current        token
 	indirectResult token
 	lexer          lexer
@@ -58,6 +60,10 @@ type parser struct {
 }
 
 func parse(source []byte, cpp, msvcC bool) (out []function, err error) {
+	return parseUnit(source, cpp, msvcC, false)
+}
+
+func parseUnit(source []byte, cpp, msvcC, proved bool) (out []function, err error) {
 	// Only catch source diagnostics, never mask an internal compiler failure.
 	defer func() {
 		if v := recover(); v != nil {
@@ -68,7 +74,7 @@ func parse(source []byte, cpp, msvcC bool) (out []function, err error) {
 			panic(v)
 		}
 	}()
-	p := parser{cpp: cpp, msvcC: msvcC, names: make(map[string]bool)}
+	p := parser{cpp: cpp, msvcC: msvcC, proved: proved, names: make(map[string]bool)}
 	p.lexer.start(source)
 	p.current = p.lexer.next()
 	// Lexical diagnostics have precedence over parser diagnostics, even

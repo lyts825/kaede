@@ -52,6 +52,10 @@ func (p *parser) literal(k kind, n int64) int {
 // A long-long suffix must use the same case for both letters. A single
 // L has a platform-dependent width and is left to the external compiler.
 func (p *parser) integer(t token) int {
+	return p.literal(integerLiteral(t, p.msvcC))
+}
+
+func integerLiteral(t token, msvcC bool) (kind, int64) {
 	s := t.s
 	for len(s) > 0 && (s[len(s)-1]|32 == 'u' || s[len(s)-1]|32 == 'l') {
 		s = s[:len(s)-1]
@@ -77,30 +81,30 @@ func (p *parser) integer(t token) int {
 	}
 	if unsigned {
 		if len(suffix) == 1 && n <= math.MaxUint32 {
-			return p.literal(u32, int64(n))
+			return u32, int64(n)
 		}
-		return p.literal(u64, int64(n))
+		return u64, int64(n)
 	}
 	if suffix == "" {
 		if n <= math.MaxInt32 {
-			return p.literal(i32, int64(n))
+			return i32, int64(n)
 		}
 		// cl in C mode may assign unsigned int instead of a wider signed
 		// type to unsuffixed decimals. Defer this case to the actual driver.
-		if p.msvcC && base == 10 && n <= math.MaxUint32 {
+		if msvcC && base == 10 && n <= math.MaxUint32 {
 			t.fail("MSVC C 模式下请用 LL 或 U 明确整数字面量的类型")
 		}
 		if base != 10 && n <= math.MaxUint32 {
-			return p.literal(u32, int64(n))
+			return u32, int64(n)
 		}
 	}
 	if n <= math.MaxInt64 {
-		return p.literal(i64, int64(n))
+		return i64, int64(n)
 	}
 	if base == 10 {
 		t.fail("十进制有符号整数 %q 超出范围", t.s)
 	}
-	return p.literal(u64, int64(n))
+	return u64, int64(n)
 }
 
 // A newly emitted literal owns its slot until another instruction reads it.
@@ -371,6 +375,10 @@ func (p *parser) action() {
 		x = p.binaryAt(op, binaryOperator(op.s[:len(op.s)-1]).op, p.read(name, b), p.expression(1))
 	default:
 		op.fail("需要赋值或自增减运算符，读到 %q", op.s)
+	}
+	if b.indexed != nil {
+		p.indexAccess(b.indexed, x, true)
+		return
 	}
 	if len(p.memory) != 0 {
 		p.record(access{at: name, source: b, write: true})

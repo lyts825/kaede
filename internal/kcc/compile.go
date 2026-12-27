@@ -12,7 +12,7 @@ import (
 // ABI forms part of the build cache key. Bump it when lowering, code generation
 // or the object format changes in a way that can affect previously built code.
 const (
-	ABI            = "kcc-int-v8"
+	ABI            = "kcc-int-v9"
 	MaxSourceBytes = 1 << 20
 )
 
@@ -23,6 +23,10 @@ var ErrUnsupported = jitir.ErrUnsupported
 // A violation diagnosed in the checked subset must never trigger native
 // fallback. In particular, native C allows aliasing that KCC rules out.
 var ErrMemorySafety = errors.New("KCC_MEMORY_SAFETY")
+
+// ErrNeedsNative means the proof succeeded but native addresses or calls
+// are needed for code generation. A strict driver can use the same bytes.
+var ErrNeedsNative = fmt.Errorf("%w: 已通过 KCC 内存检查，此翻译单元需要原生后端生成目标文件", ErrUnsupported)
 
 // Compile produces one relocatable object in memory. It neither invokes the
 // host toolchain nor loads or executes any of the generated instructions.
@@ -36,17 +40,22 @@ func CompileUnit(source []byte, cpp bool, target string) ([]byte, error) {
 	return compile(source, cpp, target, true)
 }
 
-// Check runs the same front end without requiring a KCC object. This is
-// useful for project entry points that require native CRT initialization.
+// Check also verifies supported native-memory operations without requiring
+// the integer object emitter to represent their addresses.
 func Check(source []byte, cpp bool, target string) error {
-	_, err := checkedFunctions(source, cpp, target)
-	return err
+	return CheckProgram([]Source{{Data: source, CPP: cpp}}, target)
+}
+
+func supportedTarget(target string) bool {
+	switch target {
+	case platform.WindowsTarget, platform.MSVCTarget, platform.LinuxTarget, platform.WASITarget:
+		return true
+	}
+	return false
 }
 
 func checkedFunctions(source []byte, cpp bool, target string) ([]function, error) {
-	switch target {
-	case platform.WindowsTarget, platform.MSVCTarget, platform.LinuxTarget, platform.WASITarget:
-	default:
+	if !supportedTarget(target) {
 		return nil, fmt.Errorf("%w: 目标 %s", ErrUnsupported, target)
 	}
 	if len(source) > MaxSourceBytes {
@@ -54,13 +63,33 @@ func checkedFunctions(source []byte, cpp bool, target string) ([]function, error
 	}
 	funcs, err := parse(source, cpp, !cpp && target == platform.MSVCTarget)
 	if err != nil && !errors.Is(err, ErrMemorySafety) {
-		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
+		return nil, fmt.Errorf("%w: %w", ErrUnsupported, err)
 	}
 	return funcs, err
 }
 
 func compile(source []byte, cpp bool, target string, project bool) ([]byte, error) {
 	funcs, err := checkedFunctions(source, cpp, target)
+	dynamic := errors.Is(err, errDynamicIndex)
+	if dynamic || errors.Is(err, errNullable) || !project && errors.Is(err, ErrUnsupported) && len(source) <= MaxSourceBytes && supportedTarget(target) {
+		// Project drivers check the entire link plan together. For a single
+		// unit diagnose definite violations even if a native backend is needed.
+		proof := checkExtended([]Source{{Data: source, CPP: cpp}}, target)
+		if proof != nil {
+			if dynamic || errors.Is(proof, ErrMemorySafety) {
+				return nil, proof
+			}
+			return nil, err
+		}
+		if !dynamic {
+			return nil, ErrNeedsNative
+		}
+		// A proved small subscript can be lowered to scalar slots.
+		funcs, err = parseUnit(source, cpp, !cpp && target == platform.MSVCTarget, true)
+		if err != nil && !errors.Is(err, ErrMemorySafety) {
+			return nil, ErrNeedsNative
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
