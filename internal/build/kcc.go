@@ -135,6 +135,81 @@ func uncheckedSource(source, reason string) error {
 	return fmt.Errorf("%w: --memory-safe 无法检查 %s（%s）", kcc.ErrUnsupported, source, reason)
 }
 
+type checkedSource struct {
+	directory string
+	sum       [sha256.Size]byte
+}
+
+// Validate one closed set of definitions per link plan before scheduling
+// anything, including cache hits and tasks shared by several root targets.
+// A declaration in a different executable cannot satisfy a missing callee.
+func (b *executor) checkPlans(ctx context.Context, plans []*plan) error {
+	b.checked = make(map[string]checkedSource)
+	for _, p := range plans {
+		var sources []kcc.Source
+		total := 0
+		for _, u := range p.units {
+			if !b.mustCheckMemory(p, u) {
+				continue
+			}
+			if u.prebuilt != nil {
+				return uncheckedSource(u.key, "工作区预编译目标")
+			}
+			for _, path := range u.sources {
+				if reason := b.kccSourceReason(p, u, path); reason != "" {
+					return uncheckedSource(path, reason)
+				}
+				data, err := readKCCSource(ctx, u.dir, path)
+				if err != nil {
+					return fmt.Errorf("%s: %w", path, err)
+				}
+				if bytes.IndexByte(data, '#') >= 0 {
+					inputs := u.compilerInterface()
+					if len(inputs.local)+len(inputs.system) != 0 {
+						return uncheckedSource(path, "自定义包含目录可能覆盖标准头文件")
+					}
+				}
+				total += len(data)
+				if total > kcc.MaxProgramBytes || len(sources) >= kcc.MaxProgramSources {
+					return uncheckedSource(path, "联合检查最多支持 1024 个文件、16 MiB 源码")
+				}
+				sources = append(sources, kcc.Source{Name: path, Data: data, CPP: cxxLanguage(sourceLanguage(path))})
+				sum := sha256.Sum256(data)
+				if err := b.verifySourceDigest(path, sum); err != nil {
+					return err
+				}
+				b.checked[path] = checkedSource{u.dir, sum}
+			}
+		}
+		if len(sources) > 0 {
+			if err := kcc.CheckProgram(sources, b.opt.Target); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (b executor) verifySourceDigest(source string, sum [sha256.Size]byte) error {
+	if prior, ok := b.checked[source]; ok && prior.sum != sum {
+		return fmt.Errorf("%s 在 KCC 联合内存检查后发生变化", source)
+	}
+	return nil
+}
+
+func (b executor) verifyCheckedSources(ctx context.Context) error {
+	for path, proof := range b.checked {
+		data, err := readKCCSource(ctx, proof.directory, path)
+		if err != nil {
+			return err
+		}
+		if err := b.verifySourceDigest(path, sha256.Sum256(data)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // For example, Windows startup and debug info need the native driver.
 // Validate before even looking up a native object. Bind the source to the
 // cache input and check it around execution for uncached local compilers.
@@ -144,10 +219,14 @@ func (b executor) checkNativeSource(ctx context.Context, a *actioncache.Action, 
 	if err != nil {
 		return err
 	}
-	if err := kcc.Check(data, cxxLanguage(sourceLanguage(source)), b.opt.Target); err != nil {
+	sum := sha256.Sum256(data)
+	if _, ok := b.checked[source]; ok {
+		if err := b.verifySourceDigest(source, sum); err != nil {
+			return err
+		}
+	} else if err := kcc.Check(data, cxxLanguage(sourceLanguage(source)), b.opt.Target); err != nil {
 		return err
 	}
-	sum := sha256.Sum256(data)
 	a.Inputs[0].ExpectedSHA256 = hex.EncodeToString(sum[:])
 	verify := func(ctx context.Context) error {
 		current, err := readKCCSource(ctx, directory, source)
@@ -184,6 +263,9 @@ func (b executor) runKCC(ctx context.Context, a actioncache.Action, source strin
 	// Keep the caller's native action intact for an unsupported source.
 	a.ToolID = "kaede/" + kcc.ABI + "/tokens-v1"
 	sum := sha256.Sum256(data)
+	if err := b.verifySourceDigest(source, sum); err != nil {
+		return actioncache.Result{}, err
+	}
 	raw := hex.EncodeToString(sum[:])
 	// Reusing small token streams on disk can cost more than scanning them.
 	// Include the lexer version, not the compilation target, in this lookup.

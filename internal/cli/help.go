@@ -29,7 +29,8 @@ type optionSpec struct {
 // for parsing, help rendering, and completions. The subset and display order per command live in commands.
 var optionSpecs = map[string]optionSpec{
 	"kcc":                 {description: "尝试用内置编译器生成整数函数的目标文件，建议配合 --release 和 -v"},
-	"memory-safe":         {description: "用 KCC 检查局部整数的初始化和借用，工作区源码超出支持范围时报错"},
+	"memory-safe":         {description: "用 KCC 检查初始化、借用、堆释放、数组边界和跨函数生命周期，无法证明安全时停止"},
+	"check-only":          {description: "仅用 KCC 联合检查一个或多个 C/C++ 源文件，隐含 --memory-safe，不生成目标文件"},
 	"backend":             {value: "auto|builtin|native", description: "auto 按源码选择，builtin 只用 KCC，native 只用原生工具链"},
 	"compiler":            {value: "SELECTOR", description: "本次选择 auto、gcc、clang、clang-msvc、msvc、候选编号或绝对路径，default 忽略绑定"},
 	"mode":                {value: "MODE", description: "选择 auto、cpx、cmake-native（也可写 cmake）、cmake-external 或 env"},

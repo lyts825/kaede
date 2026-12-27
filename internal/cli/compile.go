@@ -18,12 +18,14 @@ import (
 )
 
 type objectResult struct {
-	Source   string `json:"source"`
-	Output   string `json:"output"`
-	Target   string `json:"target"`
-	Backend  string `json:"backend"`
-	Compiler string `json:"compiler"`
-	Fallback string `json:"fallback_reason,omitempty"`
+	Source   string   `json:"source"`
+	Output   string   `json:"output,omitempty"`
+	Sources  []string `json:"sources,omitempty"`
+	Checked  bool     `json:"memory_checked,omitempty"`
+	Target   string   `json:"target"`
+	Backend  string   `json:"backend"`
+	Compiler string   `json:"compiler"`
+	Fallback string   `json:"fallback_reason,omitempty"`
 }
 
 func compileCommand(ctx context.Context, cmd command, args []string, inv Invocation, out, errOut io.Writer) error {
@@ -42,6 +44,10 @@ func compileCommand(ctx context.Context, cmd command, args []string, inv Invocat
 	default:
 		return fmt.Errorf("TARGET_UNSUPPORTED: compile 不支持 %q", result.Target)
 	}
+	if o.values["check-only"] != "" {
+		return checkOnly(ctx, o, req, result, out)
+	}
+	result.Checked = o.values["memory-safe"] != ""
 	info, err := os.Stat(req.Source)
 	if err != nil {
 		return err
@@ -57,7 +63,11 @@ func compileCommand(ctx context.Context, cmd command, args []string, inv Invocat
 		result.Backend, result.Compiler = "builtin", "kcc"
 		result.Fallback = objectNativeReason(req)
 		if result.Fallback == "" {
-			data, err = compileBuiltinObject(req, result.Target)
+			source, readErr := readObjectSource(req.Source)
+			if readErr != nil {
+				return phase("BUILD_FAILED", readErr)
+			}
+			data, err = kcc.Compile(source, req.Language == "c++", result.Target)
 			if err != nil {
 				if errors.Is(err, kcc.ErrMemorySafety) {
 					return phase("BUILD_FAILED", fmt.Errorf("%s:%w", req.Source, err))
@@ -66,6 +76,15 @@ func compileCommand(ctx context.Context, cmd command, args []string, inv Invocat
 					return phase("BUILD_FAILED", err)
 				}
 				result.Fallback = strings.TrimPrefix(err.Error(), kcc.ErrUnsupported.Error()+": ")
+				if result.Checked || errors.Is(err, kcc.ErrNeedsNative) {
+					if !errors.Is(err, kcc.ErrNeedsNative) {
+						if err := kcc.Check(source, req.Language == "c++", result.Target); err != nil {
+							return phase("BUILD_FAILED", fmt.Errorf("%s:%w", req.Source, err))
+						}
+					}
+					req.CheckedSource = source
+					result.Fallback = strings.TrimPrefix(kcc.ErrNeedsNative.Error(), kcc.ErrUnsupported.Error()+": ")
+				}
 			}
 		}
 		if result.Fallback != "" && o.values["backend"] == "builtin" {
@@ -115,8 +134,8 @@ func compileCommand(ctx context.Context, cmd command, args []string, inv Invocat
 	return err
 }
 
-func compileBuiltinObject(req build.ObjectOptions, target string) ([]byte, error) {
-	file, err := os.Open(req.Source)
+func readObjectSource(path string) ([]byte, error) {
+	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +143,54 @@ func compileBuiltinObject(req build.ObjectOptions, target string) ([]byte, error
 	if err = errors.Join(err, file.Close()); err != nil {
 		return nil, err
 	}
-	return kcc.Compile(data, req.Language == "c++", target)
+	return data, nil
+}
+
+func checkOnly(ctx context.Context, o options, req build.ObjectOptions, result objectResult, out io.Writer) error {
+	var sources []kcc.Source
+	total := 0
+	for _, name := range o.positional {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		path, err := filepath.Abs(name)
+		if err != nil {
+			return err
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return usageError("输入必须是普通文件 %q", path)
+		}
+		data, err := readObjectSource(path)
+		if err != nil {
+			return err
+		}
+		cpp := filepath.Ext(path) != ".c"
+		if len(o.positional) == 1 {
+			cpp = req.Language == "c++"
+		}
+		result.Sources = append(result.Sources, path)
+		sources = append(sources, kcc.Source{Name: path, Data: data, CPP: cpp})
+		total += len(data)
+		if len(data) > kcc.MaxSourceBytes || total > kcc.MaxProgramBytes || len(sources) > kcc.MaxProgramSources {
+			break
+		}
+	}
+	if err := kcc.CheckProgram(sources, result.Target); err != nil {
+		return phase("BUILD_FAILED", err)
+	}
+	result.Backend, result.Compiler, result.Checked = "analysis", "kcc", true
+	if o.values["json"] != "" {
+		return writeJSON(out, result)
+	}
+	if o.values["quiet"] == "" {
+		_, err := fmt.Fprintf(out, "KCC 内存检查通过  %s  %d 个源文件\n", result.Target, len(sources))
+		return err
+	}
+	return nil
 }
 
 func compileNativeObject(ctx context.Context, o options, req build.ObjectOptions, result *objectResult, errOut io.Writer) (data []byte, resultErr error) {
@@ -173,6 +239,11 @@ func compileNativeObject(ctx context.Context, o options, req build.ObjectOptions
 	defer releaseAfter(&resultErr, tools.Close)
 	if err := toolchain.RequirePin(root, opt.CacheDir, tools.Target, tools); err != nil {
 		return nil, err
+	}
+	if req.CheckedSource != nil && result.Target != tools.Target {
+		if err := kcc.Check(req.CheckedSource, req.Language == "c++", tools.Target); err != nil {
+			return nil, phase("BUILD_FAILED", fmt.Errorf("%s:%w", req.Source, err))
+		}
 	}
 	result.Target, result.Backend, result.Compiler = tools.Target, "native", tools.Flavor
 	if tools.Local != nil {

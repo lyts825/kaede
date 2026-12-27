@@ -32,6 +32,7 @@ type executor struct {
 	export          *exportTrace
 	modulesPrepared bool
 	objectOnly      bool
+	checked         map[string]checkedSource
 }
 
 // logical 按目标平台、配置、运行库和构建单元构造稳定路径，避免随机暂存目录进入动作键。

@@ -48,6 +48,11 @@ type nativeArtifact struct {
 // executePlans 先跨计划合并相同配置的编译、预编译头和链接任务，再并发执行。
 // 一个动作可服务多个根目标，但每个目的路径必须只对应一种配置。
 func (b executor) executePlans(ctx context.Context, plans []*plan, products string) ([]stagedProduct, bool, error) {
+	if b.opt.MemorySafe {
+		if err := b.checkPlans(ctx, plans); err != nil {
+			return nil, false, err
+		}
+	}
 	type placement struct {
 		unit                  *unit
 		output, importLibrary string
@@ -241,6 +246,9 @@ func (b executor) executePlans(ctx context.Context, plans []*plan, products stri
 		if err := pch.verify(); err != nil {
 			return nil, false, fmt.Errorf("PCH_CHANGED: %s: %w", pch.task.name, err)
 		}
+	}
+	if err := b.verifyCheckedSources(ctx); err != nil {
+		return nil, false, err
 	}
 	for _, placement := range placements {
 		placement.unit.output, placement.unit.importLibrary = placement.output, placement.importLibrary
