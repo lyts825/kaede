@@ -55,18 +55,22 @@ func runBuiltin(ctx context.Context, in scriptInput, args []string, edition stri
 	return builtinEval(ctx, nil, in.path, string(in.source), out, errOut, o)
 }
 
-func builtinEval(ctx context.Context, s *builtinjit.Session, path, source string, out, errOut io.Writer, o options) error {
+func builtinOptions(o options) builtinjit.Options {
+	return builtinjit.Options{
+		Mode:       builtinjit.Mode(o.values["jit"]),
+		Frontend:   kcc.ParseJIT,
+		MemorySafe: o.values["memory-safe"] != "",
+	}
+}
+
+func builtinEval(ctx context.Context, s *builtinjit.REPL, path, source string, out, errOut io.Writer, o options) error {
 	timeout := o.timeout
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	opt := builtinjit.Options{
-		Mode:       builtinjit.Mode(o.values["jit"]),
-		Frontend:   kcc.ParseJIT,
-		MemorySafe: o.values["memory-safe"] != "",
-	}
+	opt := builtinOptions(o)
 	var stats builtinjit.Stats
 	if o.values["jit-stats"] != "" {
 		opt.Stats = &stats
@@ -75,7 +79,7 @@ func builtinEval(ctx context.Context, s *builtinjit.Session, path, source string
 	if s == nil {
 		err = builtinjit.RunWithOptions(ctx, source, out, opt)
 	} else {
-		err = s.EvalWithOptions(ctx, source, out, opt)
+		err = s.Eval(ctx, source, out, opt.Stats)
 	}
 	if stats.Engine != "" {
 		if reportErr := json.NewEncoder(errOut).Encode(stats); reportErr != nil && err == nil {
@@ -163,7 +167,7 @@ func builtinREPL(ctx context.Context, in io.Reader, out, errOut io.Writer, o opt
 			}
 		}
 	}()
-	var session builtinjit.Session
+	session := builtinjit.NewREPL(builtinOptions(o))
 	var source strings.Builder
 	var state continuation
 	for {
@@ -191,7 +195,7 @@ func builtinREPL(ctx context.Context, in io.Reader, out, errOut io.Writer, o opt
 			case "%quit":
 				return nil
 			case "%reset":
-				session = builtinjit.Session{}
+				session.Reset()
 				source.Reset()
 				state = continuation{}
 				continue
@@ -204,7 +208,7 @@ func builtinREPL(ctx context.Context, in io.Reader, out, errOut io.Writer, o opt
 			if state.more(v.line) {
 				continue
 			}
-			err := builtinEval(ctx, &session, "<repl>", source.String(), out, errOut, o)
+			err := builtinEval(ctx, session, "<repl>", source.String(), out, errOut, o)
 			source.Reset()
 			state = continuation{}
 			if err != nil {

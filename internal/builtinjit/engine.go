@@ -178,9 +178,33 @@ func startsJITFunction(tokens []token) bool {
 	if tokens[0].s == "extern" {
 		return true
 	}
-	for i, t := range tokens {
+	for i := 0; i < len(tokens); i++ {
+		t := tokens[i]
 		switch t.s {
-		case "const", "signed", "unsigned", "int", "long", "bool", "double", "void", "*", "&":
+		case "const", "static", "signed", "unsigned", "int", "long", "bool", "double", "void", "*", "&":
+			continue
+		case "std":
+			if i+2 >= len(tokens) || tokens[i+1].s != "::" {
+				return false
+			}
+			switch tokens[i+2].s {
+			case "size_t", "int32_t", "uint32_t", "int64_t", "uint64_t":
+				i += 2
+			case "unique_ptr":
+				i += 3
+				if i >= len(tokens) || tokens[i].s != "<" {
+					return false
+				}
+				end := min(i+9, len(tokens))
+				for i < end && tokens[i].s != ">" {
+					i++
+				}
+				if i == end {
+					return false
+				}
+			default:
+				return false
+			}
 			continue
 		}
 		return i > 0 && t.tag == scanner.Ident && i+1 < len(tokens) && tokens[i+1].s == "("
@@ -271,6 +295,7 @@ func checkedType(k kind) (jitir.Type, bool) {
 
 func (c *compiler) addChecked(b *jitir.Body, block, checked bool) {
 	at := c.here().position
+	c.unchecked = c.unchecked || !checked
 	for _, f := range b.Proven {
 		delete(c.pending, f)
 	}

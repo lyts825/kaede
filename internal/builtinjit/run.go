@@ -26,7 +26,7 @@ func Run(ctx context.Context, source string, out io.Writer) error {
 }
 
 func RunWithOptions(ctx context.Context, source string, out io.Writer, opt Options) error {
-	return new(Session).execute(ctx, source, out, false, opt)
+	return new(Session).execute(ctx, source, out, false, opt, nil)
 }
 
 // Eval 将一次输入作为一个事务。错误不会污染下一轮变量，已写出的内容无法撤回。
@@ -36,10 +36,10 @@ func (s *Session) Eval(ctx context.Context, source string, out io.Writer) error 
 }
 
 func (s *Session) EvalWithOptions(ctx context.Context, source string, out io.Writer, opt Options) error {
-	return s.execute(ctx, source, out, true, opt)
+	return s.execute(ctx, source, out, true, opt, nil)
 }
 
-func (s *Session) execute(ctx context.Context, source string, out io.Writer, interactive bool, opt Options) error {
+func (s *Session) execute(ctx context.Context, source string, out io.Writer, interactive bool, opt Options, repl *REPL) error {
 	if opt.Stats != nil {
 		*opt.Stats = Stats{}
 	}
@@ -48,6 +48,12 @@ func (s *Session) execute(ctx context.Context, source string, out io.Writer, int
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if repl != nil {
+		if p := repl.lookup(source); p != nil {
+			*opt.Stats = p.stats
+			return p.run(ctx, s.data, out)
+		}
 	}
 	c, err := s.compileWith(source, interactive, opt)
 	if err != nil {
@@ -58,12 +64,20 @@ func (s *Session) execute(ctx context.Context, source string, out io.Writer, int
 	}
 	slots := make([]uint64, max(1, c.slots))
 	copy(slots, s.data)
+	var prepared *preparedInput
 	if len(c.code) > 0 {
-		if err := generate(c.code, slots).run(ctx, slots, out); err != nil {
+		a := generate(c.code, slots)
+		if repl != nil {
+			prepared = repl.prepare(source, *opt.Stats, c, a, slots)
+		}
+		if err := a.run(ctx, slots, out); err != nil {
 			return err
 		}
 	}
 	if interactive {
+		if repl != nil {
+			repl.remember(c, prepared)
+		}
 		s.commit(c, slots)
 	} else if status := int32(slots[c.result.slot]); status != 0 {
 		return &ExitError{Code: status}

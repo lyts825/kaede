@@ -110,6 +110,7 @@ type compiler struct {
 	interactive     bool
 	sharedGlobals   bool
 	sharedFunctions bool
+	unchecked       bool // Includes dependencies retained by earlier REPL inputs.
 	pending         map[jitir.Template]token
 }
 
