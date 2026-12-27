@@ -49,6 +49,19 @@ kaede run --project examples/kcc --release --kcc --frozen --target wasm32-wasip1
 kaede-vm --engine hybrid --jit-stats examples/kcc/.kaede/dist/wasm32-wasip1/release/kcc-example/kcc-example.wasm
 ```
 
+## 选择 C++ 脚本的 JIT 引擎
+
+在 Windows x64 或 Linux x86-64 上，`--jit=auto` 优先用 KCC 编译整个输入。`--jit=hybrid` 按函数选择，适合同时包含整数借用和浮点计算的脚本。也可以用 `--jit=kcc`、`--jit=builtin` 或 `--jit=clang` 指定引擎。
+
+```sh
+kaede run examples/jit-sum.cpp --jit=auto --jit-stats
+kaede run examples/jit-kcc.cpp --jit=kcc --memory-safe
+kaede run examples/jit-hybrid.cpp --jit=hybrid --jit-stats
+kaede repl --jit=hybrid
+```
+
+前两条输出 `338350`。第三条输出 `19.5`，另在标准错误中报告 KCC 编译了 1 个函数，原内置引擎编译了 2 个函数。需要检查所有函数时，指定 `--jit=kcc` 或给自动、混合模式加上 `--memory-safe`。发现内存错误后会停止编译。详见[模式选择、检查范围和性能对照](internal/builtinjit/README.md)。
+
 ## 内置 C++ 即时编译
 
 在 Windows x64 或 Linux x86-64 上，`--jit=builtin` 可直接运行数值型 C++ 脚本。Kaede 解析源码并生成中间指令，再把指令编译成 x86-64 机器码，在当前进程中执行。内置后端不查找 Clang，也不创建依赖锁或磁盘代码缓存。请只运行可信代码。
@@ -80,7 +93,7 @@ twice(n)
 
 用 `%reset` 清空变量和函数，用 `%quit` 退出。圆括号或花括号未闭合时可以换行。交互终端遇到错误会保留上一轮的变量值，已写出的内容无法撤回。管道输入遇错即停止。`--timeout` 在会话中按每次输入单独计时。
 
-### 支持范围
+### `--jit=builtin` 的支持范围
 
 | 项目 | 内置后端的规则 |
 | --- | --- |
@@ -94,7 +107,7 @@ twice(n)
 
 内置后端能合并简单的条件更新，只有选中的分支才执行算术和溢出检查。对于步长为 1 或 −1、边界已知且至少执行 32 次的整数循环，后端可以直接计算部分累加结果，例如 `s += i`、`s += i * i`、`s += i / 31` 和 `s += i % 7`。计数器跨过零时，后端分段检查中途溢出。初值与预期不符或无法证明计算安全时，仍逐轮执行并报告原来的出错位置。
 
-需要模板、容器、宏或纯头文件库时，可选择下文的 Clang 后端。需要链接库时，直接用 `kaede run 文件.cpp` 原生编译。选定后端后，Kaede 遇错即报告，不会换后端重跑脚本。
+需要模板、容器、宏或纯头文件库时，可选择下文的 Clang 后端。需要链接库时，直接用 `kaede run 文件.cpp` 原生编译。脚本开始执行后，Kaede 遇错即报告，不会换引擎重跑。
 
 ## 使用 Clang 即时编译
 
