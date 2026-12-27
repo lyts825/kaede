@@ -207,6 +207,12 @@ kaede-vm --wasm-cache guide.wasm
 
 缓存位于 Windows 的 `%LOCALAPPDATA%\kaede-wasm-v1` 或 Linux 的 `$XDG_CACHE_HOME/kaede-wasm-v1`。Linux 未设置 `XDG_CACHE_HOME` 时使用 `~/.cache/kaede-wasm-v1`。这个目录与工程的 `--cache-dir` 分开。**请保持缓存私有，禁止向应用挂载缓存目录、其父目录或子目录。** 清理前先退出使用缓存的进程，移除 `kaede-wasm-v1` 后可重新生成缓存。
 
+## 3.0.0-dev.29 KCC 和 Wasm JIT 整数循环
+
+2026-12-27，`97d1596` 优化了平方和、固定周期的低频分支和 64 位除法。KCC 和 Wasm JIT 都能消去符合条件的平方和循环。用新版 KCC 重新编译后，周期异或分支只遍历命中的下标。原生后端还可合并相邻的商和余数计算。缓存标识更新为 `kcc-int-v5`，启用方式仍为 `--release --kcc`。
+
+Windows x64 和 WSL Ubuntu x86-64 均通过原生混合链接和三种 Wasm 引擎验证。对照 `dev.28`，原有 13 个原生用例各调用一次的耗时中位数之和降低约 10%。普通数据分支和递推没有明显变化。详见 [KCC 适用条件和实测数据](internal/kcc/README.md#perf29)。
+
 ## 3.0.0-dev.28 KCC 编译速度与条件分支
 
 2026-12-27，`3e0c32e` 减少词法分析和目标文件写入时的内存分配。KCC 在编译时计算安全的整数常量表达式，并把部分短分支编译成 x86-64 条件移动或 Wasm `select`。编译缓存标识更新为 `kcc-int-v4`。继续使用 `--release --kcc` 启用，默认构建和外部工具链的选择规则不变。
