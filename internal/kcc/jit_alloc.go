@@ -61,18 +61,22 @@ func (l *regionCompiler) alloc(e *expression, t proofType) jitPlace {
 	var init *expression
 	op, previous := "alloc", 0
 	switch e.op {
-	case "new", "make_unique":
+	case "new", "make_unique", "make_unique_for_overwrite":
 		t = e.typ
 		jitSignature(t, at)
 		length, n := e.x, 1
 		init = e.y
-		if e.op == "make_unique" {
-			init = &expression{at: at, op: "list"}
+		if e.op != "new" {
+			if e.op == "make_unique" {
+				init = &expression{at: at, op: "list"}
+			}
 			if t.slice {
 				argCount(e, 1)
 				length = e.args[0]
-			} else {
+			} else if init != nil {
 				init.args = e.args
+			} else {
+				argCount(e, 0)
 			}
 		}
 		if t.slice {
@@ -102,7 +106,7 @@ func (l *regionCompiler) alloc(e *expression, t proofType) jitPlace {
 		op = "tryAlloc"
 		if e.op == "realloc" {
 			argCount(e, 2)
-			old := l.expr(e.args[0], t)
+			old := l.argument(e.args[0], t)
 			if old.size == jitHeap && old.index == 0 {
 				op, previous = "resize", old.base
 			} else if old.size != 0 {
@@ -121,8 +125,9 @@ func (l *regionCompiler) alloc(e *expression, t proofType) jitPlace {
 	return p
 }
 
-// Use exactly the count accepted by allocationCount. Never evaluate the
-// potentially overflowing product of the count and sizeof(T) at runtime.
+// Recover the count directly from n * sizeof(T). For previously saved
+// byte counts the proof has established exact divisibility and ruled out
+// overflow. Use the saved value, even if n has changed since the store.
 func (l *regionCompiler) allocationLength(e *expression, k kind) int {
 	var count, bytes *expression
 	switch e.op {
@@ -143,8 +148,16 @@ func (l *regionCompiler) allocationLength(e *expression, k kind) int {
 		count, bytes = bytes, count
 	}
 	if count != nil {
-		if bytes.op == "sizeof" && l.sizeof(bytes) == byteWidth(k) || e.op == "calloc" && bytes.op == "literal" && bytes.literal == byteWidth(k) {
+		if bytes.op == "sizeof" && l.sizeof(bytes) == byteWidth(k) {
 			return l.number(count)
+		}
+		if e.op == "calloc" {
+			n := l.number(count)
+			if bytes.op != "literal" {
+				// Its value is known but evaluation can still trap.
+				l.number(bytes)
+			}
+			return n
 		}
 	} else {
 		if bytes.op == "sizeof" {
@@ -154,8 +167,8 @@ func (l *regionCompiler) allocationLength(e *expression, k kind) int {
 			return l.literal(u64, bytes.literal/byteWidth(k))
 		}
 	}
-	e.at.fail("分配大小必须与整数元素的大小匹配")
-	return 0
+	size := l.convert(l.number(e.args[len(e.args)-1]), u64)
+	return l.binaryAt(e.at, opDiv, size, l.literal(u64, byteWidth(k)))
 }
 
 func (l *regionCompiler) free(at token, p jitPlace) {

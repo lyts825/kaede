@@ -46,7 +46,7 @@ func needsRegions(src jitir.Source, err error) bool {
 			if next, _, _ := src.Token(i + 1); err != nil && (next == "&" || next == "*" || len(next) != 0 && letter(next[0])) {
 				return true
 			}
-		case "make_unique", "unique_ptr":
+		case "make_unique", "make_unique_for_overwrite", "unique_ptr":
 			if next, _, _ := src.Token(i + 1); next == "<" && i > 0 {
 				if prev, _, _ := src.Token(i - 1); prev == "::" {
 					return true

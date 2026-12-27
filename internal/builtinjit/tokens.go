@@ -61,7 +61,7 @@ func tokenize(source string, checked, interactive bool) ([]token, bool) {
 			}
 		} else if checked && tag == scanner.Ident && !regions {
 			switch t.s {
-			case "void", "new", "delete", "malloc", "calloc", "realloc", "free", "make_unique", "unique_ptr":
+			case "void", "new", "delete", "malloc", "calloc", "realloc", "free", "make_unique", "make_unique_for_overwrite", "unique_ptr":
 				regions = true
 			}
 		} else if checked && tag == scanner.Int {

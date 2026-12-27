@@ -2,6 +2,11 @@ package kcc
 
 import "kaede/internal/kcc/jitir"
 
+func temporaryOwner(e *expression) bool {
+	return e.op == "make_unique" || e.op == "make_unique_for_overwrite" ||
+		e.op == "call" && e.callee.result.mode == uniqueForm
+}
+
 func (l *regionCompiler) number(e *expression) int {
 	return l.read(e.at, l.expr(e, proofType{}))
 }
@@ -106,7 +111,7 @@ func (l *regionCompiler) expr(e *expression, want proofType) jitPlace {
 		dst := l.allocate(l.slots[x])
 		l.jitEvent(at, jitir.Instruction{Op: "abs", X: x, Dst: dst})
 		return l.scalarSlot(dst)
-	case "new", "malloc", "realloc", "calloc", "make_unique":
+	case "new", "malloc", "realloc", "calloc", "make_unique", "make_unique_for_overwrite":
 		return l.alloc(e, want)
 	case "move":
 		return l.expr(e.args[0], want)

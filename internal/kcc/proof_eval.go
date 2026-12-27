@@ -190,10 +190,6 @@ func (s *proofState) reference(e *expression) []outcome {
 	return s.single(value{typ: t, ref: p})
 }
 
-func temporaryOwner(e *expression) bool {
-	return e.op == "make_unique" || e.op == "call" && e.callee.result.mode == uniqueForm
-}
-
 // A returned pointer can itself be the operand of a dereference or subscript.
 // Carry each return path forward separately, including a possible null result.
 func (s *proofState) indirectRead(e *expression) []outcome {
