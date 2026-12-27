@@ -125,7 +125,7 @@ func (s *proofState) declareLocal(stmt *statement) paths {
 		if t.mode == referenceForm || t.mode == pointerForm && t.fixed {
 			v.at.fail("引用或常量指针必须初始化")
 		}
-		s.vars[v] = cell{ready: t.mode == uniqueForm}
+		s.mutableVars()[v] = cell{ready: t.mode == uniqueForm}
 		return paths{s}
 	}
 	var out paths

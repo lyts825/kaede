@@ -285,7 +285,7 @@ func (s *proofState) heapMethod(e *expression) []outcome {
 			s.access(e.at, b.ref, true)
 		}
 		out.owns, out.canFree = b.owns, b.canFree
-		s.vars[v] = cell{ready: true}
+		s.mutableVars()[v] = cell{ready: true}
 	}
 	return s.single(out)
 }

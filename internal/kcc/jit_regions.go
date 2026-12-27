@@ -37,8 +37,30 @@ func needsRegions(src jitir.Source, err error) bool {
 			if depth <= 0 && !src.Block {
 				return false
 			}
-		case "new", "delete", "malloc", "calloc", "realloc", "free", "make_unique", "unique_ptr":
+		case "new", "delete":
 			return true
+		case "make_unique", "unique_ptr":
+			if next, _, _ := src.Token(i + 1); next == "<" && i > 0 {
+				if prev, _, _ := src.Token(i - 1); prev == "::" {
+					return true
+				}
+			}
+		case "malloc", "calloc", "realloc", "free":
+			if next, _, _ := src.Token(i + 1); next == "(" && (src.Block || depth > 0) {
+				// A numeric helper or variable with this spelling was valid
+				// before heap support. Only treat actual intrinsics as such.
+				if i > 0 {
+					if prev, _, _ := src.Token(i - 1); prev == "::" {
+						return true
+					}
+				}
+				if src.Lookup != nil {
+					if _, found := src.Lookup(s); found {
+						continue
+					}
+				}
+				return true
+			}
 		case "*", "&", "[", "void":
 			if depth == 0 && !src.Block && (s == "void" && i == 0 || s != "void" && (err != nil || params)) {
 				return true
@@ -64,7 +86,11 @@ func (p *proofParser) jitNumericCall(e *expression, qualified bool) bool {
 	}
 	switch t.s {
 	case "malloc", "calloc", "realloc", "free":
-		return false
+		if p.jit.Lookup == nil {
+			return false
+		}
+		_, numeric := p.jit.Lookup(t.s)
+		return numeric
 	}
 	if p.jit.Borrow != nil {
 		if callee, ok := p.jit.Borrow(t.s).(*procedure); ok {

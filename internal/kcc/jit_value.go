@@ -39,6 +39,15 @@ func (l *regionCompiler) argument(e *expression, t proofType) jitPlace {
 			e.at.fail("引用需要整数左值")
 		}
 	}
+	// A borrow can outlive the expression that selected its element.
+	// Freeze the index here, not on every immediate load or store.
+	if t.mode != numberForm && p.index != 0 {
+		x := p.index - 1
+		// Even a fresh literal can be consumed by a later constant fold.
+		tmp := l.allocate(u64)
+		l.emit(inst{op: opMov, dst: tmp, x: x})
+		p.index = tmp + 1
+	}
 	return p
 }
 
@@ -220,8 +229,6 @@ func (l *regionCompiler) sizeof(e *expression) int64 {
 	return byteWidth(t.k)
 }
 
-// Freeze a dynamic subscript when the borrow is formed. Reassigning the
-// caller's index cannot later retarget a reference.
 func (l *regionCompiler) indexAt(at token, p jitPlace, x int) jitPlace {
 	if i, ok := l.literalAt(x); ok && i == 0 {
 		return p
@@ -232,11 +239,12 @@ func (l *regionCompiler) indexAt(at token, p jitPlace, x int) jitPlace {
 		return p
 	}
 	if p.index != 0 {
-		at.fail("请直接指定借用元素的下标，不能叠加动态偏移")
+		// The proof checked both offsets against the remaining extent.
+		// Their sum is measured from the descriptor's original base and
+		// still passes the native unsigned bounds guard before use.
+		x = l.binaryAt(at, opAdd, l.convert(p.index-1, u64), l.convert(x, u64))
 	}
-	tmp := l.allocate(u64)
-	l.emit(inst{op: opMov, dst: tmp, x: x})
-	p.index = tmp + 1
+	p.index = x + 1
 	return p
 }
 

@@ -32,7 +32,7 @@ func (s *proofState) newVector(v *variable, m contents) {
 	p.obj.vector = true
 	b := s.vars[v]
 	b.ref = p
-	s.vars[v] = b
+	s.mutableVars()[v] = b
 	s.mem[p.obj] = m
 }
 
@@ -89,7 +89,7 @@ func (s *proofState) declareContainer(stmt *statement) paths {
 		// A default-constructed span has no dependency on a local owner.
 		obj := &region{at: s.site(v.at), label: v.at.s, k: t.k, array: true}
 		s.mem[obj] = contents{all: true}
-		s.vars[v] = cell{ready: true, ref: view{obj: obj, ro: t.readonly, limited: true}}
+		s.mutableVars()[v] = cell{ready: true, ref: view{obj: obj, ro: t.readonly, limited: true}}
 		return paths{s}
 	}
 	if t.mode == vectorForm && (e == nil || e.op == "list" || e.op == "construct" && (len(e.args) != 1 || e.args[0].v == nil || !containerType(e.args[0].v.typ.mode))) {

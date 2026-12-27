@@ -63,7 +63,7 @@ type cell struct {
 	ref                  view
 	ready, moved, active bool
 	owns, canFree        bool
-	movedAt              proofSite
+	movedAt              *proofSite
 }
 
 type value struct {
@@ -97,25 +97,46 @@ func (v value) address(at token) view {
 
 type proofState struct {
 	rangeProof
-	c        *checker
-	vars     map[*variable]cell
-	mem      map[*region]contents
-	flow     string
-	exitAt   token
-	result   value
-	hasLoans bool
+	c          *checker
+	vars       map[*variable]cell
+	mem        map[*region]contents
+	flow       string
+	exitAt     token
+	result     value
+	hasLoans   bool
+	sharedVars bool
 }
 
 func newProofState(c *checker) *proofState {
 	return &proofState{c: c, vars: make(map[*variable]cell), mem: make(map[*region]contents)}
 }
 func (s *proofState) fork(at token) *proofState {
+	s.chargeFork(at)
+	return s.forkRanges(s.rangeProof.copy())
+}
+
+// Account for a branch before proving either direction. Storage sharing
+// must not raise the analysis budget for long chains of conditions.
+func (s *proofState) chargeFork(at token) {
 	s.c.charge(at, 256+len(s.vars)+len(s.mem)+len(s.limits)+len(s.edges)+len(s.computed)+len(s.excluded))
+}
+
+func (s *proofState) forkRanges(ranges rangeProof) *proofState {
+	s.sharedVars = true
 	d := *s
-	d.rangeProof = s.rangeProof.copy()
-	d.vars = maps.Clone(s.vars)
+	d.rangeProof = ranges
 	d.mem = maps.Clone(s.mem)
 	return &d
+}
+
+// Scalar stores update object contents, not bindings. Keep the binding
+// table shared until a path actually declares, moves or retires a loan.
+func (s *proofState) mutableVars() map[*variable]cell {
+	if s.sharedVars {
+		s.vars = maps.Clone(s.vars)
+		s.sharedVars = false
+	}
+	return s.vars
 }
 
 func (s *proofState) retire(live liveSet) {
@@ -126,7 +147,7 @@ func (s *proofState) retire(live liveSet) {
 	for v, b := range s.vars {
 		if b.active && !live[v] && v.fn == f {
 			b.active = false
-			s.vars[v] = b
+			s.mutableVars()[v] = b
 		}
 	}
 }
@@ -304,7 +325,7 @@ func (s *proofState) store(at token, p view, n number) {
 func (s *proofState) stackCell(v *variable, length number, all bool) view {
 	obj := &region{at: s.site(v.at), label: v.at.s, k: v.typ.k, logical: v.typ.logical, array: v.typ.mode == arrayForm}
 	p := view{obj: obj, one: !obj.array, ro: v.typ.readonly}
-	s.vars[v] = cell{ref: p, ready: true}
+	s.mutableVars()[v] = cell{ref: p, ready: true}
 	s.mem[obj] = contents{length: length, all: all}
 	return p
 }
@@ -324,8 +345,10 @@ func (s *proofState) take(at token, v value) {
 		at.unsafe("不能移交只读独占指针")
 	}
 	b.moved, b.active, b.owns, b.canFree = true, false, false, false
-	b.movedAt = s.site(at)
-	s.vars[v.from] = b
+	// Keep the location out of every live cell until the first move.
+	site := s.site(at)
+	b.movedAt = &site
+	s.mutableVars()[v.from] = b
 }
 
 func (s *proofState) bind(at token, dst *variable, v value, param bool) {
@@ -414,7 +437,7 @@ func (s *proofState) bindCell(dst *variable, b cell) {
 		s.hasLoans = true
 		b.ref.obj.borrowed = true
 	}
-	s.vars[dst] = b
+	s.mutableVars()[dst] = b
 }
 
 func (s *proofState) dropOwner(at token, v *variable, b cell) {
@@ -450,7 +473,7 @@ func (s *proofState) leave(block *statement) {
 		if !ok {
 			continue
 		}
-		delete(s.vars, v)
+		delete(s.mutableVars(), v)
 		s.dropOwner(at, v, b)
 		if v.typ.mode != numberForm && v.typ.mode != arrayForm && v.typ.mode != vectorForm {
 			continue

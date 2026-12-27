@@ -415,6 +415,7 @@ func (s *proofState) condition(e *expression) (yes, no paths) {
 			return
 		}
 		a, b := q.common(x.n, y.n)
+		q.chargeFork(e.at)
 		// Exact integer comparisons cannot split a path. In particular
 		// this avoids cloning the entire state on each unrolled iteration.
 		if a.id == nil && b.id == nil {
@@ -425,12 +426,20 @@ func (s *proofState) condition(e *expression) (yes, no paths) {
 			}
 			return
 		}
-		other := q.fork(e.at)
-		if q.assume(a, b, op) {
+		// Assumptions affect only numeric facts. Clone the memory state
+		// only when both outcomes are actually possible.
+		other := q.rangeProof.copy()
+		taken := q.assume(a, b, op)
+		if taken {
 			yes = append(yes, q)
 		}
 		if other.assume(a, b, opposite[op]) {
-			no = append(no, other)
+			if taken {
+				q = q.forkRanges(other)
+			} else {
+				q.rangeProof = other
+			}
+			no = append(no, q)
 		}
 	}
 	if opposite[op] != "" {

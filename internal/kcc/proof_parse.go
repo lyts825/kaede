@@ -374,34 +374,63 @@ func sameSignature(a, b *procedure) bool {
 	return true
 }
 
+// Most scopes contain only a few variables. The declaration list is
+// already needed for destruction. Add an index only for larger scopes
+// and the REPL's virtual globals, which have no local destructor.
+func (p *proofParser) scopeVar(i int, name string) *variable {
+	if m := p.namesInScope[i]; m != nil {
+		return m[name]
+	}
+	for _, v := range p.blocks[i].vars {
+		if v.at.s == name {
+			return v
+		}
+	}
+	return nil
+}
+
+func (p *proofParser) indexScope(i int) map[string]*variable {
+	m := p.namesInScope[i]
+	if m == nil {
+		m = make(map[string]*variable, len(p.blocks[i].vars)+1)
+		for _, v := range p.blocks[i].vars {
+			m[v.at.s] = v
+		}
+		p.namesInScope[i] = m
+	}
+	return m
+}
+
 func (p *proofParser) addVar(v *variable) {
 	v.fn = p.fn
 	if v.at.s == "" {
 		p.fn.at.fail("函数定义需要参数名")
 	}
-	m := p.namesInScope[len(p.namesInScope)-1]
-	if m[v.at.s] != nil {
+	i := len(p.blocks) - 1
+	if p.scopeVar(i, v.at.s) != nil {
 		v.at.fail("%s 重复声明", v.at.s)
 	}
 	p.vars++
 	if p.vars > 1024 {
 		v.at.fail("函数局部变量超过 1024 个")
 	}
-	m[v.at.s] = v
-	b := p.blocks[len(p.blocks)-1]
+	b := p.blocks[i]
+	if len(b.vars) >= 8 || p.namesInScope[i] != nil {
+		p.indexScope(i)[v.at.s] = v
+	}
 	b.vars = append(b.vars, v)
 }
 
 func (p *proofParser) findVar(name string) *variable {
 	for i := len(p.namesInScope) - 1; i >= 0; i-- {
-		if v := p.namesInScope[i][name]; v != nil {
+		if v := p.scopeVar(i, name); v != nil {
 			return v
 		}
 	}
 	if p.jit != nil && p.jit.regions && p.jit.Block && p.jit.Global != nil {
 		if g, ok := p.jit.Global(name); ok {
 			v := &variable{at: token{s: name, line: 1, column: 1}, typ: proofType{k: kind(g.Type), readonly: g.Constant}, fn: p.fn}
-			p.namesInScope[0][name] = v
+			p.indexScope(0)[name] = v
 			p.fn.params = append(p.fn.params, v)
 			return v
 		}
@@ -411,7 +440,7 @@ func (p *proofParser) findVar(name string) *variable {
 
 func (p *proofParser) beginBlock() *statement {
 	s := &statement{op: "block", at: p.here()}
-	p.namesInScope = append(p.namesInScope, make(map[string]*variable))
+	p.namesInScope = append(p.namesInScope, nil)
 	p.blocks = append(p.blocks, s)
 	return s
 }
@@ -831,9 +860,11 @@ func (p *proofParser) readUnary() *expression {
 				p.expect("::")
 				e.at = p.pop()
 			}
-			if !qualified && p.findVar(at.s) != nil {
-				e.op = "name"
+			if !qualified {
 				e.v = p.findVar(at.s)
+			}
+			if e.v != nil {
+				e.op = "name"
 			} else {
 				p.readCall(e, qualified)
 			}
