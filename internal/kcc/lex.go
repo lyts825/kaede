@@ -24,7 +24,7 @@ func letter(b byte) bool {
 
 var punctuation = func() [256]bool {
 	var t [256]bool
-	for _, b := range "{}(),;?:+-*/%<>=!&|^~" {
+	for _, b := range "{}[](),;?:+-*/%<>=!&|^~" {
 		t[b] = true
 	}
 	return t

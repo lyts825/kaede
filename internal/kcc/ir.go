@@ -128,18 +128,24 @@ func (f function) validInst(i inst) bool {
 // Jump indices have already been checked. The one-past-end label is legal
 // only on dead edges. A reachable edge there would lack a return value.
 func fallsThrough(code []inst) bool {
-	seen := make([]bool, len(code))
+	return reachablePCs(code)[len(code)]
+}
+
+// Include the one-past-end label. Both IR validation and the borrow
+// checker need the same fallthrough, branch and return semantics.
+func reachablePCs(code []inst) []bool {
+	seen := make([]bool, len(code)+1)
 	pending := []int{0}
 	for len(pending) != 0 {
 		pc := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
-		if pc == len(code) {
-			return true
-		}
 		if seen[pc] {
 			continue
 		}
 		seen[pc] = true
+		if pc == len(code) {
+			continue
+		}
 		i := code[pc]
 		if i.op >= opJmp && i.op <= opJnz {
 			pending = append(pending, i.to)
@@ -148,5 +154,5 @@ func fallsThrough(code []inst) bool {
 			pending = append(pending, pc+1)
 		}
 	}
-	return false
+	return seen
 }

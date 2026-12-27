@@ -243,6 +243,11 @@ func (p *parser) expression(minPrec int) int {
 func (p *parser) primary() int {
 	t := p.pop()
 	switch t.s {
+	case "*":
+		name := p.pop()
+		return p.read(name, p.place(name, true))
+	case "&":
+		t.fail("局部地址只能用于初始化借用，不能作为整数或返回值")
 	case "(":
 		if scalarStart(p.here().s) {
 			k := p.scalar()
@@ -292,33 +297,46 @@ func (p *parser) primary() int {
 	if digit(t.s[0]) {
 		return p.integer(t)
 	}
-	return p.lookup(t).slot
+	return p.read(t, p.place(t, false))
 }
 
 // Keep mutations in statements and for clauses. Expressions never change
 // an operand that another subexpression might still read.
 func (p *parser) action() {
+	op := p.here()
+	prefix := p.accept("++") || p.accept("--")
+	paren := p.accept("(")
+	deref := p.accept("*")
 	name := p.pop()
-	var op token
-	if name.s == "++" || name.s == "--" {
-		op, name = name, p.pop()
-	} else {
-		op = p.pop()
+	b := p.place(name, deref)
+	if paren {
+		p.expect(")")
 	}
-	b := p.lookup(name)
+	if !prefix {
+		op = p.pop()
+		if deref && !paren && (op.s == "++" || op.s == "--") {
+			op.fail("不支持指针自增减，请用 (*%s)%s 修改整数", name.s, op.s)
+		}
+	}
 	if b.constant {
+		if b.life != nil {
+			name.unsafe("不能通过只读借用 %s 修改 %s", name.s, b.life.owner)
+		}
 		name.fail("不能修改常量 %s", name.s)
 	}
 	var x int
 	switch op.s {
 	case "++", "--":
-		x = p.binary(singleOperators[op.s[0]].op, b.slot, p.literal(i32, 1))
+		x = p.binary(singleOperators[op.s[0]].op, p.read(name, b), p.literal(i32, 1))
 	case "=":
 		x = p.expression(1)
 	case "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=":
-		x = p.binary(binaryOperator(op.s[:len(op.s)-1]).op, b.slot, p.expression(1))
+		x = p.binary(binaryOperator(op.s[:len(op.s)-1]).op, p.read(name, b), p.expression(1))
 	default:
 		op.fail("需要赋值或自增减运算符，读到 %q", op.s)
+	}
+	if len(p.memory) != 0 {
+		p.record(access{at: name, source: b, write: true})
 	}
 	p.emit(inst{op: opMov, dst: b.slot, x: x})
 }

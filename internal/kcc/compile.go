@@ -11,13 +11,17 @@ import (
 // ABI forms part of the build cache key. Bump it when lowering, code generation
 // or the object format changes in a way that can affect previously built code.
 const (
-	ABI            = "kcc-int-v7"
+	ABI            = "kcc-int-v8"
 	MaxSourceBytes = 1 << 20
 )
 
 // ErrUnsupported is the only error a caller may handle by compiling the
 // original translation unit with another compiler. Never hide a backend bug.
 var ErrUnsupported = errors.New("KCC_UNSUPPORTED")
+
+// A violation diagnosed in the checked subset must never trigger native
+// fallback. In particular, native C allows aliasing that KCC rules out.
+var ErrMemorySafety = errors.New("KCC_MEMORY_SAFETY")
 
 // Compile produces one relocatable object in memory. It neither invokes the
 // host toolchain nor loads or executes any of the generated instructions.
@@ -31,12 +35,16 @@ func CompileUnit(source []byte, cpp bool, target string) ([]byte, error) {
 	return compile(source, cpp, target, true)
 }
 
-func compile(source []byte, cpp bool, target string, project bool) ([]byte, error) {
-	var windows bool
+// Check runs the same front end without requiring a KCC object. This is
+// useful for project entry points that require native CRT initialization.
+func Check(source []byte, cpp bool, target string) error {
+	_, err := checkedFunctions(source, cpp, target)
+	return err
+}
+
+func checkedFunctions(source []byte, cpp bool, target string) ([]function, error) {
 	switch target {
-	case platform.WindowsTarget, platform.MSVCTarget:
-		windows = true
-	case platform.LinuxTarget, platform.WASITarget:
+	case platform.WindowsTarget, platform.MSVCTarget, platform.LinuxTarget, platform.WASITarget:
 	default:
 		return nil, fmt.Errorf("%w: 目标 %s", ErrUnsupported, target)
 	}
@@ -44,9 +52,18 @@ func compile(source []byte, cpp bool, target string, project bool) ([]byte, erro
 		return nil, fmt.Errorf("%w: 源码超过 1 MiB", ErrUnsupported)
 	}
 	funcs, err := parse(source, cpp, !cpp && target == platform.MSVCTarget)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrMemorySafety) {
 		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
 	}
+	return funcs, err
+}
+
+func compile(source []byte, cpp bool, target string, project bool) ([]byte, error) {
+	funcs, err := checkedFunctions(source, cpp, target)
+	if err != nil {
+		return nil, err
+	}
+	windows := target == platform.WindowsTarget || target == platform.MSVCTarget
 	for j := range funcs {
 		reduceSeries(&funcs[j], target == platform.WASITarget)
 	}

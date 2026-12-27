@@ -5,6 +5,8 @@ const maxFunctions = 256
 type binding struct {
 	slot     int
 	constant bool
+	life     *lifetime
+	array    *localArray
 }
 
 // Small lexical scopes share a stack. Index larger scopes to avoid
@@ -43,6 +45,7 @@ type parser struct {
 	function
 	cpp, msvcC     bool
 	current        token
+	indirectResult token
 	lexer          lexer
 	scopes         []scope
 	locals         []local
@@ -50,6 +53,7 @@ type parser struct {
 	depth, emitted int
 	names          map[string]bool
 	constants      map[int]constantValue // Immutable integer locals in this function only.
+	memory         []access
 }
 
 func parse(source []byte, cpp, msvcC bool) (out []function, err error) {
@@ -162,8 +166,18 @@ func (p *parser) definition(external bool) function {
 	if cap(slots) < 16 {
 		slots = make([]kind, 0, hint)
 	}
+	qualified := p.accept("const")
 	p.function = function{result: p.scalar(), code: code, slots: slots}
 	p.constants = nil
+	p.memory = p.memory[:0]
+	p.indirectResult = token{}
+	if p.here().s == "*" || p.cpp && p.here().s == "&" {
+		// Parse the body to distinguish a dangling return from an
+		// unsupported interface. Never lower a pointer return as an int.
+		p.indirectResult = p.pop()
+	} else if qualified {
+		p.here().fail("不支持 const 整数返回类型")
+	}
 	name := p.pop()
 	p.name = identifier(name)
 	if p.names[p.name] {
@@ -193,7 +207,10 @@ func (p *parser) definition(external bool) function {
 			}
 			constant := p.accept("const")
 			k := p.scalar()
-			p.declare(p.pop(), binding{p.allocate(k), constant})
+			if t := p.here(); t.s == "*" || t.s == "&" {
+				t.fail("无法证明外部指针或引用的生命周期，请按值传入整数")
+			}
+			p.declare(p.pop(), binding{slot: p.allocate(k), constant: constant})
 			p.params++
 			if p.accept(")") {
 				break
@@ -206,6 +223,12 @@ func (p *parser) definition(external bool) function {
 			name.fail("函数 %s 存在缺少返回值的路径", p.name)
 		}
 		p.emit(inst{op: opRet, x: p.literal(i32, 0)})
+	}
+	if len(p.memory) != 0 {
+		p.checkMemory()
+	}
+	if t := p.indirectResult; t.s != "" {
+		t.fail("KCC 不支持返回指针或引用")
 	}
 	f := p.function
 	f.code = f.code[:len(f.code):len(f.code)]
@@ -273,7 +296,10 @@ func (p *parser) lookup(t token) binding {
 		if j := s.find(locals, t.s); j >= 0 {
 			b := locals[j].binding
 			if b.slot < 0 {
-				t.fail("变量 %s 尚未初始化", t.s)
+				t.unsafe("变量 %s 尚未初始化", t.s)
+			}
+			if b.array != nil {
+				return p.element(t, b.array)
 			}
 			return b
 		}
@@ -288,26 +314,49 @@ func (p *parser) lookup(t token) binding {
 func (p *parser) declaration() {
 	constant := p.accept("const")
 	k := p.scalar()
+	if !constant {
+		constant = p.accept("const")
+	}
 	for {
+		ptr := p.accept("*")
+		ref := !ptr && p.cpp && p.accept("&")
+		if ptr {
+			p.accept("const") // All pointer bindings are fixed in this subset.
+		}
 		name := p.pop()
 		// The new name hides any outer binding even in its initializer.
 		p.declare(name, binding{slot: -1})
-		p.expect("=")
-		x := p.expression(1)
-		dst := p.allocate(k)
-		if constant && p.foldLiteral(x, k, opMov) {
-			if p.constants == nil {
-				p.constants = make(map[int]constantValue)
-			}
-			last := p.code[len(p.code)-1]
-			p.constants[dst] = constantValue{last.value, last.x == foldedExpression}
+		var b binding
+		switch {
+		case ptr || ref:
+			b = p.borrow(name, k, constant, ptr)
+		case p.accept("["):
+			b = p.array(name, k, constant)
+		case !constant && (p.here().s == ";" || p.here().s == ","):
+			b = p.uninitialized(name, k)
+		default:
+			p.expect("=")
+			b = p.initialized(k, constant)
 		}
-		p.emit(inst{op: opMov, dst: dst, x: x})
-		p.locals[len(p.locals)-1].binding = binding{dst, constant}
+		p.locals[len(p.locals)-1].binding = b
 		if !p.accept(",") {
 			return
 		}
 	}
+}
+
+func (p *parser) initialized(k kind, constant bool) binding {
+	x := p.expression(1)
+	dst := p.allocate(k)
+	if constant && p.foldLiteral(x, k, opMov) {
+		if p.constants == nil {
+			p.constants = make(map[int]constantValue)
+		}
+		last := p.code[len(p.code)-1]
+		p.constants[dst] = constantValue{last.value, last.x == foldedExpression}
+	}
+	p.emit(inst{op: opMov, dst: dst, x: x})
+	return binding{slot: dst, constant: constant}
 }
 
 // A true result means control cannot reach the following statement.
@@ -375,6 +424,9 @@ func (p *parser) statement() bool {
 		return false
 	case "return":
 		p.pop()
+		if p.indirectResult.s != "" {
+			p.rejectIndirectReturn()
+		}
 		x := p.convert(p.expression(1), p.result)
 		p.expect(";")
 		p.emit(inst{op: opRet, x: x})
