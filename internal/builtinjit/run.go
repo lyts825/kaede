@@ -100,37 +100,31 @@ func (a *image) run(ctx context.Context, slots []uint64, out io.Writer) (err err
 
 // execute 执行已映射的代码。脚本和 Wasm 循环共用取消检查和受限的恢复入口。
 // Scripts and Wasm loops share cancellation checks and compiler-owned resumption points.
-func (a *image) execute(ctx context.Context, addr uintptr, slots []uint64, out io.Writer) (err error) {
-	// 合并连续的 << 写操作。std::endl 和所有退出路径都刷新已产生的输出。
-	// Coalesce insertions. Flush on std::endl and on all exits, including traps.
-	var buffer *bufio.Writer
+func (a *image) execute(ctx context.Context, addr uintptr, slots []uint64, out io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	id := enterCode(addr, &slots[0])
+	if id == 0 {
+		return nil
+	}
+	return a.resume(ctx, addr, slots, out, id)
+}
+
+// Set up output and heap state only if native code actually signals an event.
+func (a *image) resume(ctx context.Context, addr uintptr, slots []uint64, out io.Writer, id uint32) (err error) {
+	var output scriptOutput
 	defer func() {
-		if buffer != nil {
-			if e := buffer.Flush(); e != nil && err == nil {
-				err = e
-			}
+		if e := output.flush(out); e != nil && err == nil {
+			err = e
 		}
 	}()
-	entry := addr
 	var heap *heapArena
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		id := enterCode(entry, &slots[0])
-		if id == 0 {
-			if heap != nil {
-				if len(heap.live) != 0 {
-					return errors.New("KCC JIT 退出时仍有未释放的堆对象")
-				}
-				copy(heap.frame, slots)
-			}
-			return nil
-		}
-		if int(id) > len(a.events) {
+	for id != 0 {
+		if id > uint32(len(a.events)) {
 			return errors.New("内置 JIT 返回了无效事件")
 		}
-		e := a.events[id-1]
+		e := &a.events[id-1]
 		switch e.op {
 		case "trap":
 			return fmt.Errorf("%d:%d: %s", e.at.line, e.at.column, e.text)
@@ -138,38 +132,97 @@ func (a *image) execute(ctx context.Context, addr uintptr, slots []uint64, out i
 			if heap == nil {
 				heap = &heapArena{frame: slots}
 			}
-			slots, err = heap.apply(slots, e)
+			slots, err = heap.apply(slots, *e)
 			if err != nil {
 				return fmt.Errorf("%d:%d: %w", e.at.line, e.at.column, err)
 			}
 		case "print", "echo", "endl":
-			text := e.text
-			if e.unsigned {
-				n := slots[e.x.slot]
-				if e.x.kind == integer {
-					n = uint64(uint32(n))
-				}
-				text = strconv.FormatUint(n, 10)
-			} else if e.x.kind != invalid {
-				text = format(slots[e.x.slot], e.x.kind, e.op == "echo")
-			}
-			if e.op == "echo" {
-				text += "\n"
-			}
-			if buffer == nil {
-				buffer = bufio.NewWriter(out)
-			}
-			if _, err := buffer.WriteString(text); err != nil {
+			if err := output.write(out, e, slots); err != nil {
 				return err
 			}
-			if e.op == "endl" {
-				if err := buffer.Flush(); err != nil {
-					return err
-				}
-			}
 		}
-		entry = addr + uintptr(e.resume)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		id = enterCode(addr+uintptr(e.resume), &slots[0])
 	}
+	if heap != nil {
+		if len(heap.live) != 0 {
+			return errors.New("KCC JIT 退出时仍有未释放的堆对象")
+		}
+		copy(heap.frame, slots)
+	}
+	return nil
+}
+
+// Keep a single short insertion until exit. A stream still gets a full
+// buffer and flushes on std::endl, errors and normal completion.
+type scriptOutput struct {
+	first  string
+	buffer *bufio.Writer
+}
+
+func (o *scriptOutput) flush(out io.Writer) error {
+	if o.buffer != nil {
+		return o.buffer.Flush()
+	}
+	if o.first != "" {
+		n, err := io.WriteString(out, o.first)
+		if err == nil && n != len(o.first) {
+			return io.ErrShortWrite
+		}
+		return err
+	}
+	return nil
+}
+
+func (o *scriptOutput) write(out io.Writer, e *event, slots []uint64) error {
+	text := e.text
+	if e.x.kind != invalid {
+		n := slots[e.x.slot]
+		if e.unsigned && e.x.kind == integer {
+			n = uint64(uint32(n))
+		}
+		if o.buffer != nil && e.op == "print" && e.x.kind != real && o.buffer.Available() >= 20 {
+			// All decimal 64-bit integers, including the sign, fit here.
+			buf := o.buffer.AvailableBuffer()
+			if e.unsigned {
+				buf = strconv.AppendUint(buf, n, 10)
+			} else {
+				buf = strconv.AppendInt(buf, int64(n), 10)
+			}
+			_, err := o.buffer.Write(buf)
+			return err
+		}
+		if e.unsigned {
+			text = strconv.FormatUint(n, 10)
+		} else {
+			text = format(n, e.x.kind, e.op == "echo")
+		}
+	}
+	if e.op == "echo" {
+		text += "\n"
+	}
+	if o.buffer == nil {
+		if _, buffered := out.(*bufio.Writer); !buffered && o.first == "" && e.op != "endl" && len(text) <= 256 {
+			o.first = text
+			return nil
+		}
+		o.buffer = bufio.NewWriter(out)
+		if o.first != "" {
+			if _, err := o.buffer.WriteString(o.first); err != nil {
+				return err
+			}
+			o.first = ""
+		}
+	}
+	if _, err := o.buffer.WriteString(text); err != nil {
+		return err
+	}
+	if e.op == "endl" {
+		return o.buffer.Flush()
+	}
+	return nil
 }
 
 // cout 默认保留六位有效数字。会话里的裸表达式显示可往返转换的浮点精度。
