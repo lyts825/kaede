@@ -226,6 +226,14 @@ kaede-vm --wasm-cache guide.wasm
 
 缓存位于 Windows 的 `%LOCALAPPDATA%\kaede-wasm-v1` 或 Linux 的 `$XDG_CACHE_HOME/kaede-wasm-v1`。Linux 未设置 `XDG_CACHE_HOME` 时使用 `~/.cache/kaede-wasm-v1`。这个目录与工程的 `--cache-dir` 分开。**请保持缓存私有，禁止向应用挂载缓存目录、其父目录或子目录。** 清理前先退出使用缓存的进程，移除 `kaede-wasm-v1` 后可重新生成缓存。
 
+## 3.0.0-dev.40 KCC 脚本 JIT
+
+2026-12-27，`ed2a297` 和 `b6b8eba` 把 KCC 的编译期检查接入原内置 JIT 的机器码生成器。`4665901` 为 `run` 和 `repl` 增加[自动、指定和按函数混合三种模式](internal/builtinjit/README.md)。`69c68d7` 接入动态下标证明。`e0f9693` 和 `79bb524` 减少会话复制和引擎回退时的额外开销。
+
+原生构建、单独的 `--jit`、`--jit=builtin` 和 Wasm 的 `--engine` 保留原用法。要让所有函数通过 KCC 检查，可指定 `--jit=kcc`。同一函数中不能混用浮点运算和局部借用，脚本也不支持堆分配。
+
+Windows 和 WSL Ubuntu 各通过 68 项命令行检查。原内置引擎在两端各有 2,048 个样例与 `dev.38` 的机器码、常量和事件信息一致。8 组整数循环的 KCC 版本加入可写引用后机器码没有变化。详见[编译和执行耗时](internal/builtinjit/README.md#performance)。
+
 ## 3.0.0-dev.38 编译期内存检查
 
 2026-12-27，`9a98d88` 在 KCC 中加入[局部借用和数组检查](internal/kcc/README.md#memory-safe)。`aeef78f` 为 `compile`、`build`、`run` 和 `test` 加入 `--memory-safe`。KCC 报告内存错误时会停止编译。缓存标识更新为 `kcc-int-v8`，旧版 KCC 对象会重新编译。
