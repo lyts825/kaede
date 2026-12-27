@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"kaede/internal/builtinjit"
 	"kaede/internal/model"
 	"kaede/internal/toolchain"
 	"kaede/internal/wasirun"
@@ -103,17 +104,17 @@ var commands = []command{
 		name: "run", group: "构建与运行",
 		usage:       "run [目标|脚本文件] [选项] [-- 参数...]\n      kaede run <应用.wasm> [选项] [-- 参数...]",
 		description: "构建并运行工程目标，或直接运行 C/C++ 文件和 WASI 应用",
-		flags:       buildFlags + " compiler kcc memory-safe jit with script edition no-ide cmake cmake-define timeout engine wasm-cache max-threads allow-dir allow-write-dir allow-manage-dir allow-env",
-		notes:       "工程入口由 kaede.toml 的 project.build-system 决定，可用 --cmake 临时切换到原生 CMake 读取。\n热缓存命中且无编译动作时静默启动程序。传入 .cpp/.c 等源文件（或 --script）进入单文件脚本模式，支持 -w/--with 临时依赖。\n单文件 C++ 默认按原生方式构建。--jit 使用 clang-repl，支持纯头文件依赖。\n--jit=builtin 在 Windows 和 Linux x86-64 上直接编译数值型 C++ 子集，不加载外部依赖。",
-		examples:    "kaede run\nkaede run app -- --help\nkaede run hello.cpp\nkaede run hello.cpp --jit\nkaede run sum.cpp --jit=builtin --timeout 2s\nkaede run --with fmt hello.cpp -- arg1\nkaede run --env-name portable\nkaede run ./demo.wasm -- arg1",
+		flags:       buildFlags + " compiler kcc memory-safe jit jit-stats with script edition no-ide cmake cmake-define timeout engine wasm-cache max-threads allow-dir allow-write-dir allow-manage-dir allow-env",
+		notes:       "工程入口由 kaede.toml 的 project.build-system 决定，可用 --cmake 临时切换到原生 CMake 读取。\n热缓存命中且无编译动作时静默启动程序。传入 .cpp/.c 等源文件（或 --script）进入单文件脚本模式，支持 -w/--with 临时依赖。\n单文件 C++ 默认按原生方式构建。--jit 使用 clang-repl，支持纯头文件依赖。\nWindows 和 Linux x86-64 支持 --jit=kcc 和 --jit=builtin。--jit=auto 先用 KCC 检查整份脚本，--jit=hybrid 逐函数选择。\n--memory-safe 要求所有函数通过 KCC 检查。内置 JIT 不加载外部依赖。",
+		examples:    "kaede run\nkaede run app -- --help\nkaede run hello.cpp\nkaede run hello.cpp --jit\nkaede run sum.cpp --jit=auto --jit-stats\nkaede run sum.cpp --jit=kcc --timeout 2s\nkaede run sum.cpp --jit=hybrid\nkaede run sum.cpp --jit=builtin\nkaede run --with fmt hello.cpp -- arg1\nkaede run --env-name portable\nkaede run ./demo.wasm -- arg1",
 	},
 	{
 		name: "repl", group: "构建与运行",
-		usage:       "repl [--jit=builtin] [--edition 标准] [-w 包名...] [选项]",
+		usage:       "repl [--jit=auto|kcc|builtin|hybrid|clang] [--edition 标准] [-w 包名...] [选项]",
 		description: "交互执行 C++，复用会话内的函数和变量",
-		flags:       "jit timeout with edition cache-dir registry-dir quiet" + lockNetFlags,
-		notes:       "默认使用 clang-repl 和 C++20，可重复指定 --with 加载纯头文件库。用 %quit 退出。\n--jit=builtin 使用内置数值子集。输入表达式可直接查看值，用 %reset 清空会话。\n可通过 KAEDE_CLANG_REPL 指定 clang-repl 的绝对路径。只运行你信任的代码。",
-		examples:    "kaede repl\nkaede repl --jit=builtin\nkaede repl --with cpx/optimize --with cpx/autodiff --offline",
+		flags:       "jit jit-stats memory-safe timeout with edition cache-dir registry-dir quiet" + lockNetFlags,
+		notes:       "默认使用 clang-repl 和 C++20，可重复指定 --with 加载纯头文件库。用 %quit 退出。\n--jit=auto 每次输入选择一次。--jit=hybrid 按函数选择，--jit=kcc 和 --jit=builtin 固定后端。\n内置会话支持 %reset。--memory-safe 要求每次输入都通过 KCC 检查。\n可通过 KAEDE_CLANG_REPL 指定 clang-repl 的绝对路径。只运行你信任的代码。",
+		examples:    "kaede repl\nkaede repl --jit=hybrid --jit-stats\nkaede repl --jit=builtin\nkaede repl --with cpx/optimize --with cpx/autodiff --offline",
 	},
 	{
 		name: "test", group: "构建与运行",
@@ -562,8 +563,8 @@ func parse(cmd command, args []string) (options, error) {
 		// 后端只允许用等号指定，保留 --jit 文件.cpp 原有的位置参数语义。
 		// An optional backend must use '=' so bare --jit never consumes the script path.
 		if k == "jit" && assigned {
-			if v != "builtin" && v != "clang" {
-				return o, usageError("--jit 仅接受 --jit=builtin、--jit=clang 或不带值的 --jit")
+			if !builtinjit.Mode(v).Valid() && v != "clang" {
+				return o, usageError("--jit 可用 auto、kcc、builtin、hybrid 或 clang，请用等号指定。单独的 --jit 使用 clang-repl")
 			}
 		} else if !takesValue {
 			if assigned {
@@ -714,8 +715,12 @@ func parse(cmd command, args []string) (options, error) {
 	if cmd.name == "exec" && len(o.with) != 0 && o.values["workspace-package"] != "" {
 		return o, usageError("exec --with 创建独立的临时环境，无法用 --workspace-package 选择工作区成员")
 	}
-	if o.values["memory-safe"] != "" && o.values["jit"] != "" {
-		return o, usageError("--memory-safe 与 --jit 不能同时使用")
+	if o.values["jit-stats"] != "" && !inProcessJIT(o) {
+		return o, usageError("--jit-stats 需要 --jit=auto、--jit=kcc、--jit=builtin 或 --jit=hybrid")
+	}
+	if o.values["memory-safe"] != "" && (o.values["jit"] != "" || cmd.name == "repl") &&
+		(!inProcessJIT(o) || o.values["jit"] == "builtin") {
+		return o, usageError("JIT 的 --memory-safe 需要 --jit=kcc、--jit=auto 或 --jit=hybrid")
 	}
 	if o.values["kcc"] != "" && o.values["jit"] != "" {
 		return o, usageError("--kcc 与 --jit 不能同时使用")

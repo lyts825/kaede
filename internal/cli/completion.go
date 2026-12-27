@@ -28,11 +28,20 @@ func completionCommand(args []string, out io.Writer) error {
 	}
 }
 
+// A bare --jit is valid. Never suggest a separated argument that the
+// command would interpret as the source file.
+const jitCompletions = "auto kcc builtin hybrid clang"
+
 // commandOptionList 展开命令声明中的长短选项，并附上通用帮助、颜色与诊断格式选项。
 func commandOptionList(cmd command) []string {
 	var opts []string
 	for key := range strings.FieldsSeq(cmd.flags) {
 		opts = append(opts, "--"+key)
+		if key == "jit" {
+			for mode := range strings.FieldsSeq(jitCompletions) {
+				opts = append(opts, "--jit="+mode)
+			}
+		}
 		if s := optionSpecs[key].short; s != 0 {
 			opts = append(opts, "-"+string(s))
 		}
@@ -208,6 +217,8 @@ func zshArguments(cmd command) string {
 		value := ""
 		if optionTakesValue(cmd, key) {
 			value = ":value:"
+		} else if key == "jit" {
+			value = "=-::backend:(" + jitCompletions + ")"
 		}
 		fmt.Fprintf(&options, " '--%s%s'", key, value)
 		if spec.short != 0 {
@@ -257,6 +268,8 @@ func writeFishCompletion(w io.Writer) error {
 			}
 			if optionTakesValue(cmd, key) {
 				short += " -r"
+			} else if key == "jit" {
+				short += " -f -a '" + jitCompletions + "'"
 			}
 			fmt.Fprintf(&b, "complete -c kaede -n '__fish_seen_subcommand_from %s'%s -l %s -d %q\n",
 				cmd.name, short, key, spec.description)

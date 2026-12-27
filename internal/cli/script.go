@@ -471,7 +471,7 @@ func runScriptCommand(ctx context.Context, scriptArg string, forwarded []string,
 	if !info.Mode().IsRegular() {
 		return usageError("脚本路径 %q 应指向普通源文件", scriptArg)
 	}
-	if o.values["jit"] == "builtin" && info.Size() > builtinjit.MaxSource {
+	if inProcessJIT(o) && info.Size() > builtinjit.MaxSource {
 		return usageError("内置 JIT 脚本不能超过 %d 字节", builtinjit.MaxSource)
 	}
 	srcBytes, err := os.ReadFile(absScript)
@@ -515,7 +515,7 @@ func runScriptWorkspace(ctx context.Context, in scriptInput, forwarded []string,
 	} else if model.CXXLevel(edition) == 0 {
 		return usageError("C++ 脚本不支持标准 %q", edition)
 	}
-	if o.values["jit"] == "builtin" {
+	if inProcessJIT(o) {
 		return runBuiltin(ctx, in, forwarded, edition, o, out, errOut)
 	}
 

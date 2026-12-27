@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,20 +12,24 @@ import (
 	"slices"
 	"strings"
 	"text/scanner"
-	"time"
 
 	"kaede/internal/builtinjit"
+	"kaede/internal/kcc"
 	"kaede/internal/model"
 )
+
+func inProcessJIT(o options) bool {
+	return builtinjit.Mode(o.values["jit"]).Valid()
+}
 
 // 内置后端不创建脚本工作区，也不读取外部工具、注册表或依赖锁。
 // The built-in backend needs no script workspace, external tools, registries or dependency locks.
 func validateBuiltinOptions(o options) error {
 	for _, key := range slices.Sorted(maps.Keys(o.values)) {
 		switch key {
-		case "jit", "script", "edition", "timeout", "quiet", "offline":
+		case "jit", "jit-stats", "memory-safe", "script", "edition", "timeout", "quiet", "offline":
 		default:
-			return usageError("--jit=builtin 不支持 --%s", key)
+			return usageError("--jit=%s 不支持 --%s", o.values["jit"], key)
 		}
 	}
 	if !builtinjit.Supported {
@@ -38,35 +43,50 @@ func runBuiltin(ctx context.Context, in scriptInput, args []string, edition stri
 		return usageError("内置 JIT 需要 C++11 或更高标准")
 	}
 	if len(args) != 0 {
-		return usageError("--jit=builtin 只支持无参数的 int main()")
+		return usageError("--jit=%s 只支持无参数的 int main()", o.values["jit"])
 	}
 	m := in.meta
 	if len(m.Dependencies)+len(m.Defines)+len(m.SystemLibraries)+len(m.Profiles)+len(m.Registries)+len(m.Mirrors) != 0 {
-		return usageError("--jit=builtin 的脚本元数据只支持 edition，含依赖或宏时请用 --jit 或原生编译")
+		return usageError("--jit=%s 的脚本元数据只支持 edition，含依赖或宏时请用 --jit 或原生编译", o.values["jit"])
 	}
 	if in.repl {
 		return builtinREPL(ctx, os.Stdin, out, errOut, o, isTerminalWriter(os.Stdin))
 	}
-	return builtinEval(ctx, nil, in.path, string(in.source), out, o.timeout)
+	return builtinEval(ctx, nil, in.path, string(in.source), out, errOut, o)
 }
 
-func builtinEval(ctx context.Context, s *builtinjit.Session, path, source string, out io.Writer, timeout time.Duration) error {
+func builtinEval(ctx context.Context, s *builtinjit.Session, path, source string, out, errOut io.Writer, o options) error {
+	timeout := o.timeout
 	if timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
+	opt := builtinjit.Options{
+		Mode:       builtinjit.Mode(o.values["jit"]),
+		Frontend:   kcc.ParseJIT,
+		MemorySafe: o.values["memory-safe"] != "",
+	}
+	var stats builtinjit.Stats
+	if o.values["jit-stats"] != "" {
+		opt.Stats = &stats
+	}
 	var err error
 	if s == nil {
-		err = builtinjit.Run(ctx, source, out)
+		err = builtinjit.RunWithOptions(ctx, source, out, opt)
 	} else {
-		err = s.Eval(ctx, source, out)
+		err = s.EvalWithOptions(ctx, source, out, opt)
+	}
+	if stats.Engine != "" {
+		if reportErr := json.NewEncoder(errOut).Encode(stats); reportErr != nil && err == nil {
+			return phase("RUN_FAILED", reportErr)
+		}
 	}
 	if err == nil {
 		return nil
 	}
 	var syntax *builtinjit.CompileError
-	if errors.As(err, &syntax) {
+	if errors.As(err, &syntax) || errors.Is(err, kcc.ErrUnsupported) || errors.Is(err, kcc.ErrMemorySafety) {
 		return phase("BUILD_FAILED", fmt.Errorf("%s:%w", path, err))
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
@@ -184,7 +204,7 @@ func builtinREPL(ctx context.Context, in io.Reader, out, errOut io.Writer, o opt
 			if state.more(v.line) {
 				continue
 			}
-			err := builtinEval(ctx, &session, "<repl>", source.String(), out, o.timeout)
+			err := builtinEval(ctx, &session, "<repl>", source.String(), out, errOut, o)
 			source.Reset()
 			state = continuation{}
 			if err != nil {

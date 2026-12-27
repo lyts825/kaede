@@ -29,7 +29,7 @@ func validateJITOptions(o options) error {
 	if !isScriptPath(file) || scriptUsesC(file) {
 		return usageError("--jit 仅支持单个 C++ 源文件，例如 kaede run hello.cpp --jit")
 	}
-	if o.values["jit"] == "builtin" {
+	if inProcessJIT(o) {
 		return validateBuiltinOptions(o)
 	}
 	for _, key := range slices.Sorted(maps.Keys(o.values)) {
@@ -46,12 +46,12 @@ func replCommand(ctx context.Context, executable string, o options, out, errOut 
 	if len(o.positional) != 0 {
 		return usageError("repl 不接受文件名，请用 kaede run 文件.cpp --jit")
 	}
-	if o.values["jit"] == "builtin" {
+	if inProcessJIT(o) {
 		if err := validateBuiltinOptions(o); err != nil {
 			return err
 		}
 	} else if o.timeout > 0 {
-		return usageError("repl 只在 --jit=builtin 下支持 --timeout")
+		return usageError("repl 的 --timeout 需要 --jit=auto、--jit=kcc、--jit=builtin 或 --jit=hybrid")
 	}
 	// 只用当前目录区分会话锁，绝不读取同名脚本。
 	// Use the caller's directory to scope the lock without reading a namesake file.
