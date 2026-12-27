@@ -25,6 +25,33 @@ func (s *proofState) checkCount(at token, n number, k kind, positive bool) {
 	}
 }
 
+// Follow the value saved in a byte-count variable, never the current value
+// of the variable that originally supplied the length. Only products whose
+// range fitted the result type were entered in computed. A narrowing or a
+// possibly wrapping multiplication therefore cannot recover an old bound.
+func (s *proofState) savedCount(at token, bytes number, k kind) (number, bool) {
+	width := byteWidth(k)
+	if n, ok := s.exact(bytes); ok && n >= 0 && n%width == 0 {
+		return constantNumber(bytes.k, n/width), true
+	}
+	if bytes.id == nil || bytes.off != 0 {
+		return number{}, false
+	}
+	s.c.charge(at, len(s.computed))
+	for calc, result := range s.computed {
+		if calc.op != "*" || result.id != bytes.id || result.off != bytes.off {
+			continue
+		}
+		if n, ok := s.exact(calc.y); ok && n == width {
+			return calc.x, true
+		}
+		if n, ok := s.exact(calc.x); ok && n == width {
+			return calc.y, true
+		}
+	}
+	return number{}, false
+}
+
 // Recover the element count before multiplying by sizeof. Even if the native
 // size_t product would wrap to a small positive value, the bound is checked
 // against the original count and the destination element width.
@@ -77,16 +104,20 @@ func (s *proofState) allocationCount(e *expression, k kind) number {
 		}
 		return s.integer(count)
 	}
-	if bytes.op == "literal" {
-		width := byteWidth(k)
-		n, ok := s.exact(s.integer(bytes))
-		if ok && n >= 0 && n%width == 0 {
-			if count == nil {
-				return constantNumber(s.c.size, n/width)
-			}
-			if e.op == "calloc" && n == width {
-				return s.integer(count)
-			}
+	if count == nil {
+		if n, ok := s.savedCount(bytes.at, s.integer(bytes), k); ok {
+			return n
+		}
+	} else if e.op == "calloc" {
+		if width, ok := s.exact(s.integer(bytes)); ok && width == byteWidth(k) {
+			return s.integer(count)
+		}
+	} else {
+		// A numeric scale instead of sizeof may be multiplied in a
+		// narrower type than size_t. Analyze the actual expression.
+		product := e.args[len(e.args)-1]
+		if n, ok := s.savedCount(product.at, s.integer(product), k); ok {
+			return n
 		}
 	}
 	bytes.at.fail("无法证明分配的字节数，请使用 元素数 * sizeof(元素类型) 或 calloc(元素数, sizeof(元素类型))")
@@ -116,7 +147,7 @@ func (s *proofState) allocateHeap(e *expression, want proofType) []outcome {
 				s.releasable(at, previous, "malloc")
 			}
 		}
-	case "new", "make_unique":
+	case "new", "make_unique", "make_unique_for_overwrite":
 		t = e.typ
 		family = "new"
 		array = t.slice
@@ -128,6 +159,13 @@ func (s *proofState) allocateHeap(e *expression, want proofType) []outcome {
 				count = s.integer(e.x)
 			}
 			init = e.y
+		} else if e.op == "make_unique_for_overwrite" {
+			if array {
+				argCount(e, 1)
+				count = s.integer(e.args[0])
+			} else {
+				argCount(e, 0)
+			}
 		} else {
 			init = &expression{at: at, op: "list"}
 			if array {

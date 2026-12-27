@@ -18,7 +18,7 @@ func (s *proofState) typeOf(e *expression) proofType {
 	switch e.op {
 	case "name":
 		return e.v.typ
-	case "literal", "cast", "new", "make_unique", "move", "jitCall", "first", "last", "subspan":
+	case "literal", "cast", "new", "make_unique", "make_unique_for_overwrite", "move", "jitCall", "first", "last", "subspan":
 		return e.typ
 	case "null":
 		return proofType{mode: pointerForm}
@@ -218,7 +218,7 @@ func (s *proofState) indirectRead(e *expression) []outcome {
 		}
 		p := q.elementAt(e.at, v.ref, i)
 		out = append(out, outcome{q, numeric(q.load(e.at, p))})
-		if temporaryOwner(e.x) {
+		if v.owns && v.from == nil && v.typ.mode == uniqueForm {
 			q.access(e.at, v.ref, true)
 			delete(q.mem, v.ref.obj)
 		}
@@ -305,7 +305,7 @@ func (s *proofState) evalPaths(e *expression, want proofType) []outcome {
 			}
 		}
 		return vals
-	case "new", "malloc", "calloc", "realloc", "make_unique":
+	case "new", "malloc", "calloc", "realloc", "make_unique", "make_unique_for_overwrite":
 		return s.allocateHeap(e, want)
 	case "get", "move", "release", "reset", "free":
 		return s.heapMethod(e)
