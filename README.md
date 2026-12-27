@@ -57,10 +57,13 @@ kaede-vm --engine hybrid --jit-stats examples/kcc/.kaede/dist/wasm32-wasip1/rele
 kaede run examples/jit-sum.cpp --jit=auto --jit-stats
 kaede run examples/jit-kcc.cpp --jit=kcc --memory-safe
 kaede run examples/jit-hybrid.cpp --jit=hybrid --jit-stats
+kaede run examples/jit-heap.cpp --jit=kcc --memory-safe --jit-stats
 kaede repl --jit=hybrid
 ```
 
-前两条输出 `338350`。第三条输出 `19.5`，另在标准错误中报告 KCC 编译了 1 个函数，原内置引擎编译了 2 个函数。需要检查所有函数时，指定 `--jit=kcc` 或给自动、混合模式加上 `--memory-safe`。发现内存错误后会停止编译。详见[模式选择、检查范围和性能对照](internal/builtinjit/README.md)。
+前两条输出 `338350`。第三条输出 `19.5`，另在标准错误中报告 KCC 编译了 1 个函数，原内置引擎编译了 2 个函数。第四条运行[堆数组示例](examples/jit-heap.cpp)，通过借用填充 100 个整数并求和，输出 `5050`。
+
+需要检查所有函数时，指定 `--jit=kcc` 或给自动、混合模式加上 `--memory-safe`。发现内存错误或无法证明借用安全时，脚本会在执行前停止。详见[模式选择、检查范围和性能对照](internal/builtinjit/README.md)。
 
 ## 内置 C++ 即时编译
 
@@ -230,7 +233,7 @@ kaede-vm --wasm-cache guide.wasm
 
 2026-12-27，`ed2a297` 和 `b6b8eba` 把 KCC 的编译期检查接入原内置 JIT 的机器码生成器。`4665901` 为 `run` 和 `repl` 增加[自动、指定和按函数混合三种模式](internal/builtinjit/README.md)。`69c68d7` 接入动态下标证明。`e0f9693` 和 `79bb524` 减少会话复制和引擎回退时的额外开销。
 
-原生构建、单独的 `--jit`、`--jit=builtin` 和 Wasm 的 `--engine` 保留原用法。要让所有函数通过 KCC 检查，可指定 `--jit=kcc`。同一函数中不能混用浮点运算和局部借用，脚本也不支持堆分配。
+原生构建、单独的 `--jit`、`--jit=builtin` 和 Wasm 的 `--engine` 保留原用法。要让所有函数通过 KCC 检查，可指定 `--jit=kcc`。`dev.40` 的脚本尚不支持堆分配和跨函数借用。
 
 Windows 和 WSL Ubuntu 各通过 68 项命令行检查。原内置引擎在两端各有 2,048 个样例与 `dev.38` 的机器码、常量和事件信息一致。8 组整数循环的 KCC 版本加入可写引用后机器码没有变化。详见[编译和执行耗时](internal/builtinjit/README.md#performance)。
 

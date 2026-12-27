@@ -208,7 +208,7 @@ KCC 原生后端、`--jit=builtin` 的 C++ 脚本和 Wasm 混合引擎复用[常
 
 Wasm 混合引擎还能处理前导零计数、尾随零计数、置位计数和短整数符号扩展。缺少 BMI1 时，尾随零计数使用位扫描指令。缺少 POPCNT 时，含置位计数的循环交回解释器。在关闭 SSE4.1 的测试中，混合引擎仍能运行示例，整模块 `compiler` 引擎报告 `TARGET_UNSUPPORTED`。
 
-[C++ 脚本 JIT](../builtinjit/README.md) 可以用 `--jit=kcc` 指定 KCC。它在生成机器码前检查局部借用、初始化和定长数组下标，随后将借用映射到原变量的值槽。脚本目前只允许按值传递整数，不能跨函数传递借用或分配堆内存。
+[C++ 脚本 JIT](../builtinjit/README.md) 可以用 `--jit=kcc` 指定 KCC。它在生成机器码前检查初始化、数组边界、堆对象的所有权和借用。涉及指针或引用的调用会按实参检查，借用只在已验证的 KCC 函数之间传递。只传递整数值的函数仍可作为混合编译的接口。详见[堆对象与跨函数借用](../builtinjit/README.md#heap)。
 
 用 `--jit=auto` 自动选择引擎，或用 `--jit=hybrid` 按函数选择。两者都可以加 `--memory-safe` 要求所有函数通过 KCC 检查。原内置引擎仍用 `--jit=builtin`。工程使用 `--kcc` 生成对象，运行 Wasm 时可另加 `--engine hybrid`。脚本的溢出检查、Wasm 的整数回绕规则和原生 C/C++ 的语言规则分别保留。
 
