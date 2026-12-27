@@ -1,6 +1,11 @@
 package kcc
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+var errNullable = errors.New("可空指针需要检查所有使用路径")
 
 func (t token) unsafe(format string, args ...any) {
 	panic(parseError{fmt.Errorf("%d:%d: %w: %s", t.line, t.column, ErrMemorySafety, fmt.Sprintf(format, args...))})
@@ -33,6 +38,9 @@ type access struct {
 }
 
 func (p *parser) record(a access) {
+	if p.proved {
+		return
+	} // Region and initialization checks ran on the complete source.
 	pc := p.emit(inst{op: opAccess, x: len(p.memory)})
 	p.memory = append(p.memory, a)
 	if l := a.source.life; l != nil {
@@ -61,9 +69,15 @@ func (p *parser) borrow(name token, k kind, readonly, pointer bool) binding {
 	address := pointer && p.accept("&")
 	t := p.pop()
 	if pointer && !address && (t.s == "0" || t.s == "nullptr" || t.s == "NULL") {
-		t.unsafe("借用 %s 不能绑定到空指针", name.s)
+		if p.proved {
+			t.fail("可空指针需要原生后端")
+		}
+		panic(parseError{fmt.Errorf("%d:%d: %w", t.line, t.column, errNullable)})
 	}
 	b := p.lookup(t)
+	if b.indexed != nil {
+		t.fail("动态元素的借用需要原生后端")
+	}
 	if b.pointer() != (pointer && !address) {
 		t.fail("借用 %s 需要同类型的局部整数或指针", name.s)
 	}
@@ -97,6 +111,11 @@ func (p *parser) place(name token, deref bool) binding {
 }
 
 func (p *parser) read(name token, b binding) int {
+	if b.indexed != nil {
+		dst := p.allocate(p.slots[b.slot])
+		p.indexAccess(b.indexed, dst, false)
+		return dst
+	}
 	if len(p.memory) != 0 {
 		p.record(access{at: name, source: b})
 	}

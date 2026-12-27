@@ -1,0 +1,110 @@
+package kcc
+
+import "slices"
+
+// Only whole integer elements are modeled. A partial-byte write cannot
+// establish initialization of an integer. An unproved byte count stops the
+// check, including a possibly wrapped multiplication on a 32-bit target.
+func (s *proofState) bulkOperand(e *expression) view {
+	v := s.plain(e)
+	if v.typ.mode != pointerForm && v.typ.mode != arrayForm {
+		e.at.fail("内存操作需要已知容量的指针或数组")
+	}
+	s.object(e.at, v.ref)
+	return v.ref
+}
+func (s *proofState) bulkRange(at token, p view, n number, write bool) contents {
+	m := s.access(at, p, write)
+	if !s.less(n, p.extent(m), false) {
+		at.unsafe("内存操作可能越界，长度超过 %s 的可用容量", p.obj.label)
+	}
+	return m
+}
+
+func (s *proofState) prefixInitialized(at token, m contents, n number) bool {
+	if m.all || s.less(n, m.prefix, false) {
+		return true
+	}
+	top := s.span(n).hi
+	if !top.IsInt64() || top.Int64() > int64(len(m.entries)) {
+		return false
+	}
+	s.c.charge(at, len(m.entries))
+	indices := make(map[int64]bool)
+	for _, el := range m.entries {
+		i, ok := s.exact(el.index)
+		if ok && i >= 0 && i < top.Int64() {
+			indices[i] = true
+		}
+	}
+	return int64(len(indices)) == top.Int64()
+}
+
+func (s *proofState) bulkMemory(e *expression) []outcome {
+	argCount(e, 3)
+	at := e.at
+	dst := s.bulkOperand(e.args[0])
+	n := s.allocationCount(e, dst.obj.k)
+	s.checkCount(at, n, dst.obj.k, false)
+	d := s.bulkRange(at, dst, n, true)
+	dst.limit, dst.limited = n, true
+	end := s.offset(at, dst.index, n)
+	nothing := s.single(value{typ: proofType{mode: voidForm}})
+	empty := s.equal(n, num(0))
+	fill := unknownNumber(dst.obj.k)
+	if e.op == "memset" {
+		if s.equal(s.integer(e.args[1]), num(0)) {
+			fill = constantNumber(dst.obj.k, 0)
+		}
+	} else {
+		src := s.bulkOperand(e.args[1])
+		if src.obj.k != dst.obj.k {
+			at.fail("源和目标必须具有相同的整数元素类型")
+		}
+		m := s.bulkRange(at, src, n, false)
+		src.limit, src.limited = n, true
+		if empty {
+			return nothing
+		}
+		if e.op == "memcpy" && s.overlap(dst, src) {
+			at.unsafe("memcpy 的源和目标可能重叠，请使用 memmove")
+		}
+		if src.one {
+			fill = s.load(at, src)
+		} else if !s.prefixInitialized(at, m, s.offset(at, src.index, n)) {
+			at.unsafe("复制范围内的 %s 尚未全部初始化", src.obj.label)
+		}
+	}
+	if empty {
+		return nothing
+	}
+	if dst.one && s.equal(n, num(1)) {
+		s.store(at, dst, fill)
+		return nothing
+	}
+	// A bulk write also invalidates saved index/length values, including
+	// conditional zero-byte writes that may or may not have happened.
+	d.entries = slices.Clone(d.entries)
+	for i, entry := range d.entries {
+		if s.less(entry.index, dst.index, true) || s.less(end, entry.index, false) {
+			continue
+		}
+		if s.less(dst.index, entry.index, false) && s.less(entry.index, end, true) && e.op == "memset" {
+			d.entries[i].n = fill
+		} else {
+			d.entries[i].n = unknownNumber(dst.obj.k)
+		}
+	}
+	if !dst.one && !d.all && s.less(dst.index, d.prefix, false) {
+		if s.less(d.length, end, false) {
+			d.all = true
+		} else if s.less(d.prefix, end, false) {
+			d.prefix = end
+		}
+	}
+	if !d.all && len(d.written) < 256 {
+		d.written = append(slices.Clone(d.written), segment{dst.index, end})
+	}
+	s.mem[dst.obj] = d
+	return nothing
+}
