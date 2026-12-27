@@ -98,7 +98,7 @@ func (a *image) scriptLoop(code []instruction, targets []int, test int, frame []
 	if incoming != 0 {
 		return false
 	}
-	path := make([]instruction, 0, end-test)
+	path := make([]instruction, 0, end-test+2)
 	pc := test + 1
 	for steps := 0; pc > test; steps++ {
 		if pc >= end || steps >= end-test {
@@ -138,7 +138,7 @@ func (a *image) scriptLoop(code []instruction, targets []int, test int, frame []
 		path = append(path, ins)
 	}
 	path = append(path, cmp)
-	t := numericLoop{slots: maxLoopLocals, cost: end - pc, checked: true, body: make([]instruction, 0, len(path))}
+	t := numericLoop{slots: maxLoopLocals, cost: end - pc, checked: true}
 	if !t.renameScript(path, first) {
 		return false
 	}
@@ -209,6 +209,10 @@ func (t *numericLoop) proveUnitStep(test instruction, prefix []instruction) {
 // Slots allocated before the condition may remain visible after the loop.
 // Remap these to frame inputs and keep body temporaries private to each iteration.
 func (t *numericLoop) renameScript(path []instruction, limit int) bool {
+	// Each input emits at most one instruction. Compact this private
+	// path in place, saving the original condition before overwriting it.
+	condition := path[len(path)-1].dst.slot
+	t.body = path[:0]
 	current := make(map[int]value, len(path))
 	input := func(x value) (value, bool) {
 		if x.kind == invalid {
@@ -274,6 +278,6 @@ func (t *numericLoop) renameScript(path []instruction, limit int) bool {
 	for i, v := range t.inputs {
 		t.outputs[i] = current[v.slot]
 	}
-	t.cond = current[path[len(path)-1].dst.slot]
+	t.cond = current[condition]
 	return true
 }

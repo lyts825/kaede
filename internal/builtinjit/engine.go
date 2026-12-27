@@ -239,9 +239,9 @@ func (c *compiler) checkedBody(p *selection, block bool, end int) (*jitir.Body, 
 		Token: func(i int) (string, int, int) {
 			t := c.tokens[min(i, end)]
 			if i >= end {
-				return "", t.line, t.column
+				return "", int(t.line), int(t.column)
 			}
-			return t.s, t.line, t.column
+			return t.s, int(t.line), int(t.column)
 		},
 		Lookup: func(name string) (jitir.Type, bool) {
 			f := c.functions[name]

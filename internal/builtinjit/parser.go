@@ -92,6 +92,9 @@ func (c *compiler) builtinUnit() bool {
 	c.expect("(")
 	c.accept("void")
 	c.expect(")")
+	// main is the last definition. Its remaining tokens provide a bounded
+	// estimate without scanning another function or growing from one op.
+	c.code = make([]instruction, 0, min(64, len(c.tokens)/2+4))
 	c.result = c.literal(integer, 0)
 	c.body(true)
 	if c.here().tag != scanner.EOF {

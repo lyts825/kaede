@@ -22,7 +22,7 @@ func tokenize(source string, checked, interactive bool) ([]token, bool) {
 	lex.Mode = scanner.ScanIdents | scanner.ScanInts | scanner.ScanFloats | scanner.ScanStrings | scanner.ScanChars | scanner.ScanComments | scanner.SkipComments
 	lex.Error = func(s *scanner.Scanner, msg string) {
 		p := s.Pos()
-		position{p.Line, p.Column}.fail("%s", msg)
+		sourcePosition(p.Line, p.Column).fail("%s", msg)
 	}
 	// Dense expressions often have about three tokens per five bytes. Bound the
 	// initial reservation so a long comment cannot inflate a REPL input.
@@ -30,7 +30,7 @@ func tokenize(source string, checked, interactive bool) ([]token, bool) {
 	regions := false
 	for {
 		tag := lex.Scan()
-		t := token{position: position{lex.Line, lex.Column}, tag: tag}
+		t := token{position: sourcePosition(lex.Line, lex.Column), tag: tag}
 		// A script owns its source until execution finishes. REPL names
 		// and function bodies may survive for much longer than one input.
 		if interactive {

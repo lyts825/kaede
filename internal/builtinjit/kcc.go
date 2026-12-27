@@ -58,7 +58,7 @@ func (c *compiler) lowerChecked(b *jitir.Body, block bool) {
 	for pc := 0; pc < b.Len(); pc++ {
 		labels[pc] = len(c.code)
 		v := b.Instruction(pc)
-		pos := position{v.Line, v.Column}
+		pos := sourcePosition(v.Line, v.Column)
 		if pos.line == 0 {
 			pos = at
 		}

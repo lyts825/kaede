@@ -18,7 +18,13 @@ const (
 	maxDepth  = 128
 )
 
-type position struct{ line, column int }
+// A source has at most MaxSource bytes. Positions fit in 32 bits even
+// at EOF and are repeated in every token, instruction and runtime event.
+type position struct{ line, column int32 }
+
+func sourcePosition(line, column int) position {
+	return position{int32(line), int32(column)}
+}
 
 type CompileError struct {
 	position
