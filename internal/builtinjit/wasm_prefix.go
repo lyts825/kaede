@@ -196,6 +196,28 @@ func (f *WasmFunction) adjustSeed(stack []uint64, v uint64, remove bool) uint64 
 	return v
 }
 
+// The only observable output is the final accumulator. Include every
+// parameter read by the body or initializer, including select conditions.
+// SSA temporaries start above all parameter bits. A separable seed is
+// applied after lookup, so it never needs a separate history.
+func (f *WasmFunction) prefixInputs(state int) uint8 {
+	t := &f.loops[0]
+	var mask uint8 = 1 << t.outputs[state].slot
+	for _, i := range f.code[:len(f.code)-7] {
+		mask |= 1 << i.x.slot
+	}
+	for _, i := range t.body {
+		mask |= 1<<i.x.slot | 1<<i.y.slot
+		if i.op == "select" {
+			mask |= 1 << i.target
+		}
+	}
+	if f.seedOp != "" {
+		mask &^= 1 << state
+	}
+	return mask & ((1 << f.params) - 2) // exclude n and all locals
+}
+
 func (f *WasmFunction) prefixArgs(stack []uint64) [3]uint64 {
 	// The matched mix reads only the bound and the effective initial
 	// value. The latter can be a constant even if a parameter is reused
@@ -204,14 +226,12 @@ func (f *WasmFunction) prefixArgs(stack []uint64) [3]uint64 {
 		return [3]uint64{f.mix.initial(stack)}
 	}
 	var args [3]uint64
-	for j := 1; j < f.params; j++ {
+	for inputs := f.keyMask; inputs != 0; inputs &= inputs - 1 {
+		j := bits.TrailingZeros8(inputs)
 		args[j-1] = stack[j]
 		if f.loops[0].inputs[j].kind == integer {
 			args[j-1] = uint64(uint32(stack[j]))
 		}
-	}
-	if f.seedOp != "" {
-		args[f.prefix.state-1] = 0
 	}
 	return args
 }

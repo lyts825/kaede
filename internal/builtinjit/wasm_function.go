@@ -25,6 +25,7 @@ type WasmFunction struct {
 	prefix                *loopPrefix
 	mix                   *multiplyMix
 	seedOp                string
+	keyMask               uint8
 	xorStep               uint32
 	evicted               *prefixResults
 	wasmExecutable
@@ -323,7 +324,7 @@ func (f *WasmFunction) ready() bool { return f.entry != 0 || f.precompiled() }
 
 func (f *WasmFunction) Close() error {
 	f.mix, f.prefix, f.evicted = nil, nil, nil
-	f.seedOp, f.xorStep = "", 0
+	f.seedOp, f.keyMask, f.xorStep = "", 0, 0
 	return f.wasmExecutable.Close()
 }
 
@@ -338,6 +339,9 @@ func (f *WasmFunction) Compile() error {
 			f.xorStep = f.xorStride(index, state)
 		} else if f.seedOp == "" {
 			f.mix = f.planMultiplyMix(index, state)
+		}
+		if f.mix == nil {
+			f.keyMask = f.prefixInputs(state)
 		}
 		if f.precompiled() {
 			f.prefix = &loopPrefix{index: index, state: state}
