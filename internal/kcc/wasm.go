@@ -65,17 +65,25 @@ func wasmBody(f function) ([]byte, error) {
 	if err := f.validate(); err != nil {
 		return nil, err
 	}
+	n := len(f.slots)
+	state := make([]int, 3*n)
 	w := wasmEmitter{
 		function: f,
-		refs:     make([]int, len(f.slots)),
-		inline:   make([]int, len(f.slots)),
-		ids:      make([]int, len(f.slots)),
+		refs:     state[:n],
+		inline:   state[n : 2*n],
+		ids:      state[2*n:],
+		locals:   make([]byte, 0, min(16, n)),
+		ops:      make([]byte, 0, 3*len(f.code)),
 	}
 	for s := range f.params {
 		w.local(s)
 	}
-	for _, i := range f.code {
-		i.visitSlots(func(s *int) { w.refs[*s]++ })
+	for pc := range f.code {
+		for _, s := range f.code[pc].operands() {
+			if s != nil {
+				w.refs[*s]++
+			}
+		}
 	}
 	blocks, err := w.blocks(blockStarts(f.code))
 	if err != nil {
@@ -96,7 +104,7 @@ func wasmBody(f function) ([]byte, error) {
 		rest = rest[n:]
 		count++
 	}
-	header := append(wasmUint(nil, count), groups...)
+	header := append(wasmUint(make([]byte, 0, len(w.ops)+len(groups)+16), count), groups...)
 	return wasmControl(header, blocks)
 }
 
@@ -112,7 +120,7 @@ func (w *wasmEmitter) local(s int) int {
 // Never move a read across another statement, jump target or local write.
 // The original, unallocated IR keeps each temporary distinct.
 func (w *wasmEmitter) straight(start, end int) []byte {
-	var roots []int
+	roots := make([]int, 0, 8)
 	fold := func(s int) {
 		if len(roots) == 0 || s < w.params || w.refs[s] != 2 {
 			return
@@ -128,17 +136,20 @@ func (w *wasmEmitter) straight(start, end int) []byte {
 		if i.op == opConst && w.refs[i.dst] == 1 {
 			continue // Unused after literal propagation.
 		}
-		if i.op >= opAdd && i.op <= opGE {
+		if i.op == opSelect {
+			fold(i.to)
+		}
+		if i.op >= opAdd && i.op <= opSelect {
 			fold(i.y)
 		}
 		if i.op != opConst && i.op != opJmp {
 			fold(i.x)
 		}
-		if i.op <= opGE {
+		if i.op <= opSelect {
 			roots = append(roots, pc)
 		}
 	}
-	w.ops = nil
+	base := len(w.ops)
 	for _, pc := range roots {
 		i := w.code[pc]
 		w.compute(i)
@@ -147,7 +158,8 @@ func (w *wasmEmitter) straight(start, end int) []byte {
 	if term := w.code[end-1]; term.op >= opJz {
 		w.get(term.x)
 	}
-	return w.ops
+	// Each block owns its slice. Appending a rotated test must not overwrite its neighbor.
+	return w.ops[base:len(w.ops):len(w.ops)]
 }
 
 func (w *wasmEmitter) get(s int) {
@@ -196,6 +208,14 @@ func (w *wasmEmitter) compute(i inst) {
 	}
 	w.get(i.x)
 	switch i.op {
+	case opSelect:
+		w.get(i.y)
+		w.get(i.to)
+		if w.slots[i.to].wide() {
+			w.ops = append(w.ops, 0x50, 0x45) // i64.eqz, i32.eqz
+		}
+		w.ops = append(w.ops, 0x1b) // select
+		return
 	case opMov:
 		w.convert(k, dst)
 		return

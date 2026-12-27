@@ -80,17 +80,19 @@ func (a *x86) constant(k kind, r location, value int64) {
 	}
 }
 
-func emit(f function, windows bool) (symbol, error) {
-	if err := f.validate(); err != nil {
+func emit(src function, windows bool) (symbol, error) {
+	if err := src.validate(); err != nil {
 		return symbol{}, err
 	}
-	if len(f.slots) > maxFrameSlots {
-		return symbol{}, fmt.Errorf("函数 %q 需要超过 %d 个栈槽", f.name, maxFrameSlots)
+	if len(src.slots) > maxFrameSlots {
+		return symbol{}, fmt.Errorf("函数 %q 需要超过 %d 个栈槽", src.name, maxFrameSlots)
 	}
 
-	f.code = x86LoopLayout(f.code)
+	f := src
+	var layout [64]inst // short loops can be rotated without heap storage
+	f.code = x86LoopLayout(f.code, layout[:])
 	homes, steps := x86Plan(f)
-	var a x86
+	a := x86{code: make([]byte, 0, 24+5*len(f.code))}
 	frame := 0
 	if len(f.slots) != 0 {
 		frame = len(f.slots)*8 | 8 // RSP is 8 mod 16 at entry.
@@ -130,13 +132,7 @@ func emit(f function, windows bool) (symbol, error) {
 		case opJz, opJnz:
 			cc := p.condition
 			if cc == 0 {
-				k := f.slots[i.x]
-				if p.x < stack {
-					a.rm(k, p.x, p.x, 0x85)
-				} else {
-					a.rm(k, 7, p.x, 0x83)
-					a.put(0)
-				}
+				a.test(f.slots[i.x], p.x)
 				cc = 0x85
 			}
 			if i.op == opJz {
@@ -159,13 +155,22 @@ func emit(f function, windows bool) (symbol, error) {
 	}
 	a.put(0xc3)
 	if len(a.code) > math.MaxInt32 {
-		return symbol{}, fmt.Errorf("函数 %q 超过 x86-64 相对跳转范围", f.name)
+		return symbol{}, fmt.Errorf("函数 %q 超过 x86-64 相对跳转范围", src.name)
 	}
 	for _, j := range jumps {
 		rel := offsets[j.to] - (j.disp + 4)
 		binary.LittleEndian.PutUint32(a.code[j.disp:], uint32(rel))
 	}
-	return symbol{name: f.name, code: a.code, frame: frame}, nil
+	return symbol{name: src.name, code: a.code, frame: frame}, nil
+}
+
+func (a *x86) test(k kind, x location) {
+	if x < stack {
+		a.rm(k, x, x, 0x85)
+	} else {
+		a.rm(k, 7, x, 0x83)
+		a.put(0)
+	}
 }
 
 func conditionCode(op opcode, k kind) byte {
@@ -178,12 +183,12 @@ func conditionCode(op opcode, k kind) byte {
 
 func (a *x86) divide(k kind, i inst, p x86Step) location {
 	a.move(k, ax, p.x)
-	if p.literal != nil {
-		if code, ok := appendDivision(a.code, k, uint64(*p.literal), i.op == opRem); ok {
-			a.code = code
+	if p.hasLiteral {
+		if plan, ok := p.division(k); ok {
+			a.code = plan.Append(a.code, byte(ax), i.op == opRem)
 			return ax
 		}
-		a.constant(k, cx, *p.literal)
+		a.constant(k, cx, p.literal)
 		p.y = cx
 	}
 	if k.unsigned() {
@@ -207,28 +212,28 @@ func (a *x86) divide(k kind, i inst, p x86Step) location {
 func (a *x86) binary(k kind, op opcode, r location, p x86Step) {
 	group := [...]location{opAdd: 0, opOr: 1, opAnd: 4, opSub: 5, opXor: 6, opEQ: 7}
 	var n int64
-	if p.literal != nil {
-		n = *p.literal
+	if p.hasLiteral {
+		n = p.literal
 		if !k.wide() {
 			n = int64(int32(n))
 		}
 		if n != int64(int32(n)) {
 			// 64-bit ALU instructions sign-extend their imm32 operand.
 			a.constant(k, dx, n)
-			p.y, p.literal = dx, nil
+			p.y, p.hasLiteral = dx, false
 		}
 	}
 	if op >= opEQ {
 		op = opEQ // cmp
 		r = p.x
-		if r >= stack && p.literal == nil {
+		if r >= stack && !p.hasLiteral {
 			r = ax
 			a.move(k, r, p.x)
 		}
-	} else if op != opMul || p.literal == nil {
+	} else if op != opMul || !p.hasLiteral {
 		a.move(k, r, p.x)
 	}
-	if p.literal != nil {
+	if p.hasLiteral {
 		code, field, src := byte(0x81), group[op], r
 		if op == opMul {
 			// imul dst, src, imm has a separate destination.
@@ -261,6 +266,20 @@ func (a *x86) compute(i inst, slots []kind, p x86Step) {
 	}
 	k := slots[i.x]
 	switch i.op {
+	case opSelect:
+		cc := p.condition
+		if cc == 0 {
+			a.test(slots[i.to], p.pred)
+			cc = 0x85
+		}
+		// Read both inputs before overwriting a shared destination.
+		// MOV preserves the comparison flags, including on stack spills.
+		if r == p.x {
+			cc ^= 1
+			p.x, p.y = p.y, p.x
+		}
+		a.move(k, r, p.y)
+		a.rm(k, r, p.x, 0x0f, cc-0x40) // Jcc -> CMOVcc
 	case opMov:
 		if k == i32 && dst.wide() {
 			a.rm(i64, r, p.x, 0x63) // movsxd
@@ -294,10 +313,10 @@ func (a *x86) compute(i inst, slots []kind, p x86Step) {
 				ext = 5
 			}
 		}
-		if p.literal != nil {
+		if p.hasLiteral {
 			a.move(k, r, p.x)
 			a.rm(k, ext, r, 0xc1)
-			a.put(byte(*p.literal))
+			a.put(byte(p.literal))
 		} else {
 			if r == cx {
 				r = ax
@@ -309,7 +328,7 @@ func (a *x86) compute(i inst, slots []kind, p x86Step) {
 	default:
 		// An assignment can overwrite the right operand. Commute when
 		// possible, otherwise keep the difference in AX until both reads.
-		if p.literal == nil && r == p.y && p.x != p.y {
+		if !p.hasLiteral && r == p.y && p.x != p.y {
 			if i.op == opSub {
 				r = ax
 			} else {

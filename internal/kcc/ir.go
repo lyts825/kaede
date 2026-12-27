@@ -39,8 +39,9 @@ const (
 	opLE
 	opGT
 	opGE
-	opJmp // pc = to
-	opJz  // if x == 0, pc = to
+	opSelect // dst = to != 0 ? x : y, where to is a predicate slot
+	opJmp    // pc = to
+	opJz     // if x == 0, pc = to
 	opJnz
 	opRet // return x, already converted to result
 )
@@ -96,13 +97,13 @@ func (f function) validate() error {
 
 func (f function) validInst(i inst) bool {
 	valid := func(s int) bool { return s >= 0 && s < len(f.slots) }
-	if i.op <= opGE && !valid(i.dst) {
+	if i.op <= opSelect && !valid(i.dst) {
 		return false
 	}
 	if i.op != opConst && i.op != opJmp && !valid(i.x) {
 		return false
 	}
-	if i.op >= opAdd && i.op <= opGE {
+	if i.op >= opAdd && i.op <= opSelect {
 		if !valid(i.y) || (i.op != opShl && i.op != opShr && f.slots[i.x] != f.slots[i.y]) {
 			return false
 		}
@@ -114,6 +115,8 @@ func (f function) validInst(i inst) bool {
 		return f.slots[i.dst] == f.slots[i.x]
 	case i.op <= opGE:
 		return f.slots[i.dst] == i32
+	case i.op == opSelect:
+		return valid(i.to) && f.slots[i.dst] == f.slots[i.x]
 	case i.op <= opJnz:
 		return i.to >= 0 && i.to <= len(f.code)
 	case i.op == opRet:

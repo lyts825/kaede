@@ -1,7 +1,8 @@
 package kcc
 
-// Both ABIs leave R8-R11 free across a leaf function. AX, CX and DX are
-// scratch for arithmetic, shifts and division. Higher numbers denote spills.
+// Both ABIs leave R8-R11 free across a leaf function. AX is scratch;
+// CX and DX are also available when no instruction needs them as scratch.
+// Higher numbers denote spills.
 type location uint16
 
 const (
@@ -12,10 +13,11 @@ const (
 )
 
 type x86Step struct {
-	dst, x, y location
-	skip      bool
-	condition byte   // nonzero on a comparison and its fused branch
-	literal   *int64 // immediate right operand
+	dst, x, y, pred location
+	skip            bool
+	condition       byte // shared by a comparison and a branch or select
+	hasLiteral      bool
+	literal         int64 // immediate right operand
 }
 
 type x86Slot struct {
@@ -32,23 +34,29 @@ func x86Plan(f function) ([]location, []x86Step) {
 	leaders := blockStarts(f.code)
 	once := make([]int, len(f.code))
 	start := 0
-	for pc, i := range f.code {
+	for pc := range f.code {
+		i := &f.code[pc]
 		if leaders[pc] {
 			start = pc
 		}
 		p := &steps[pc]
-		i.visitSlots(func(s *int) {
+		for _, s := range i.operands() {
+			if s == nil {
+				continue
+			}
 			v := &slots[*s]
 			place := stack + location(*s)
 			switch s {
 			case &i.dst:
 				p.dst = place
 				v.def = pc + 1
-				return
+				continue
 			case &i.x:
 				p.x = place
 			case &i.y:
 				p.y = place
+			case &i.to:
+				p.pred = place
 			}
 			if v.def <= start {
 				v.liveIn = true
@@ -57,7 +65,7 @@ func x86Plan(f function) ([]location, []x86Step) {
 			} else {
 				once[v.def-1] = -1
 			}
-		})
+		}
 	}
 
 	// Walk backwards to forward a producer through a chain of moves.
@@ -70,12 +78,21 @@ func x86Plan(f function) ([]location, []x86Step) {
 			use, q := f.code[u], &steps[u]
 			switch {
 			case i.op == opConst && use.op >= opAdd && use.op <= opGE && use.y == i.dst:
-				q.literal = &f.code[pc].value
+				q.literal, q.hasLiteral = i.value, true
 				q.y = 0
 				p.skip = true
 			case u != next:
 				// Only constants can span other instructions.
-			case i.op >= opEQ && (use.op == opJz || use.op == opJnz):
+			case use.op == opSelect && use.to == i.dst:
+				p.dst, q.pred = ax, ax
+				switch i.op {
+				case opEQ, opNE, opLT, opLE, opGT, opGE:
+					p.condition = conditionCode(i.op, f.slots[i.x])
+					q.condition = p.condition
+				case opAnd, opOr, opXor, opAdd, opSub:
+					q.condition = 0x85 // the ALU already set ZF
+				}
+			case i.op >= opEQ && i.op <= opGE && (use.op == opJz || use.op == opJnz):
 				p.condition = conditionCode(i.op, f.slots[i.x])
 				q.condition = p.condition
 				p.dst, q.x = 0, 0
@@ -84,6 +101,9 @@ func x86Plan(f function) ([]location, []x86Step) {
 				q.skip = true
 			case use.x == i.dst:
 				p.dst, q.x = ax, ax
+			case commutative(use.op):
+				// The emitter can swap commutative inputs if AX is also the result.
+				p.dst, q.y = ax, ax
 			default:
 				p.dst, q.y = cx, cx
 			}
@@ -92,18 +112,42 @@ func x86Plan(f function) ([]location, []x86Step) {
 			next = pc
 		}
 	}
-	return x86Allocate(slots, steps), steps
+	return x86Allocate(f, slots, steps), steps
+}
+
+func commutative(op opcode) bool {
+	return op == opAdd || op == opMul || op == opAnd || op == opOr || op == opXor
 }
 
 // Score only the remaining accesses, preferring values that survive branches.
 // Assign winners in slot order so the first two arguments cannot overwrite
 // Win64 R8/R9 and the third cannot overwrite R9 before the fourth is saved.
-func x86Allocate(slots []x86Slot, steps []x86Step) []location {
-	for _, p := range steps {
+func x86Allocate(f function, slots []x86Slot, steps []x86Step) []location {
+	freeCX, freeDX := true, true
+	for pc, p := range steps {
 		if p.skip {
 			continue
 		}
-		for _, operand := range [...]location{p.x, p.y, p.dst} {
+		i := f.code[pc]
+		switch i.op {
+		case opDiv, opRem:
+			freeCX = false
+			if plan, ok := p.division(f.slots[i.x]); !ok || plan.WideMultiply() {
+				freeDX = false
+			}
+		case opShl, opShr:
+			if !p.hasLiteral {
+				freeCX = false // variable shifts use CL
+			}
+		default:
+			if p.hasLiteral && f.slots[i.x].wide() && int64(int32(p.literal)) != p.literal {
+				freeDX = false // a wide immediate needs a register
+			}
+		}
+		if p.dst == cx {
+			freeCX = false
+		}
+		for _, operand := range [...]location{p.x, p.y, p.pred, p.dst} {
 			if operand >= stack {
 				slots[operand-stack].weight++
 			}
@@ -116,7 +160,15 @@ func x86Allocate(slots []x86Slot, steps []x86Step) []location {
 			slots[s].weight *= 8
 		}
 	}
-	regs := [...]location{10, 11, 8, 9}
+	// Extra homes follow all four incoming parameters, so saving arguments
+	// cannot destroy a later argument that still lives in CX or DX.
+	regs := []location{10, 11, 8, 9, 0, 0}[:4]
+	if freeDX {
+		regs = append(regs, dx)
+	}
+	if freeCX {
+		regs = append(regs, cx)
+	}
 	for range regs {
 		best := -1
 		for s, v := range slots {
@@ -138,10 +190,24 @@ func x86Allocate(slots []x86Slot, steps []x86Step) []location {
 	}
 	for pc := range steps {
 		p := &steps[pc]
-		for _, operand := range [...]*location{&p.x, &p.y, &p.dst} {
+		for _, operand := range [...]*location{&p.x, &p.y, &p.pred, &p.dst} {
 			if *operand >= stack {
 				*operand = homes[*operand-stack]
 			}
+		}
+	}
+	// Writes to a 32-bit register clear its upper half. A widened local
+	// forwarded in AX can therefore feed the ALU directly. Exclude stack
+	// slots and incoming arguments, whose upper halves may be unspecified.
+	for pc := 0; pc+1 < len(steps); pc++ {
+		i, p := f.code[pc], &steps[pc]
+		if i.op != opMov || p.skip || p.dst != ax || p.x >= stack || i.x < f.params ||
+			f.slots[i.x] != u32 || !f.slots[i.dst].wide() {
+			continue
+		}
+		if q := &steps[pc+1]; !q.skip && !q.hasLiteral && q.y == ax && commutative(f.code[pc+1].op) {
+			q.y = p.x
+			p.skip = true
 		}
 	}
 	return homes
@@ -151,7 +217,7 @@ func x86Allocate(slots []x86Slot, steps []x86Step) []location {
 // the bottom and jump to it once on entry. This preserves zero trips and
 // evaluation order. Restrict rotation to three straight-line blocks with
 // no other entry points. In particular, break and continue stay untouched.
-func x86LoopLayout(code []inst) []inst {
+func x86LoopLayout(code, scratch []inst) []inst {
 	var refs []int
 	var out []inst
 	prev := [4]int{-1, -1, -1, -1}
@@ -188,7 +254,7 @@ loops:
 			}
 		}
 		if out == nil {
-			out = append([]inst(nil), code...)
+			out = append(scratch[:0], code...)
 		}
 		// Keep PC numbering outside the loop. Both jumps to the next
 		// instruction are fallthroughs and cost no machine instructions.

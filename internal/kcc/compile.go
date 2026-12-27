@@ -10,7 +10,7 @@ import (
 // ABI forms part of the build cache key. Bump it when lowering, code generation
 // or the object format changes in a way that can affect previously built code.
 const (
-	ABI            = "kcc-int-v3"
+	ABI            = "kcc-int-v4"
 	MaxSourceBytes = 1 << 20
 )
 

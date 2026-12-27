@@ -2,11 +2,10 @@ package kcc
 
 import "kaede/internal/x86div"
 
-// The native emitter owns AX, CX and DX across integer division.
-func appendDivision(code []byte, k kind, divisor uint64, rem bool) ([]byte, bool) {
-	plan, ok := x86div.New(divisor, k.wide(), k.unsigned())
-	if !ok {
-		return code, false
+// Allocation and emission must agree on which fixed divisors need RDX:RAX.
+func (p x86Step) division(k kind) (x86div.Plan, bool) {
+	if !p.hasLiteral {
+		return x86div.Plan{}, false
 	}
-	return plan.Append(code, 0, rem), true
+	return x86div.New(uint64(p.literal), k.wide(), k.unsigned())
 }

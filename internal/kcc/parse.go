@@ -20,7 +20,7 @@ type parser struct {
 	loop           *loop
 	depth, emitted int
 	names          map[string]bool
-	constants      map[int]int64 // Immutable integer locals in this function only.
+	constants      map[int]constantValue // Immutable integer locals in this function only.
 }
 
 func parse(source []byte, cpp, msvcC bool) (out []function, err error) {
@@ -90,11 +90,15 @@ func (p *parser) allocate(k kind) int {
 	return len(p.slots) - 1
 }
 
-func (p *parser) emit(ins inst) int {
+func (p *parser) chargeInstruction() {
 	p.emitted++
-	if p.emitted > 32768 {
+	if p.emitted > 32768 || len(p.code) >= 32768 {
 		p.here().fail("中间指令超过 32768 条")
 	}
+}
+
+func (p *parser) emit(ins inst) int {
+	p.chargeInstruction()
 	p.code = append(p.code, ins)
 	return len(p.code) - 1
 }
@@ -105,7 +109,16 @@ func (p *parser) definition(external bool) function {
 	if len(p.names) >= 256 {
 		p.here().fail("函数超过 256 个")
 	}
-	p.function = function{result: p.scalar()}
+	// Reuse the unused tails of the previous function's storage. Cap each
+	// returned slice at its own length so later appends cannot cross functions.
+	code, slots := p.code[len(p.code):], p.slots[len(p.slots):]
+	if cap(code) < 16 {
+		code = make([]inst, 0, min(1024, len(p.tokens)/2))
+	}
+	if cap(slots) < 16 {
+		slots = make([]kind, 0, min(1024, len(p.tokens)/2))
+	}
+	p.function = function{result: p.scalar(), code: code, slots: slots}
 	p.constants = nil
 	name := p.pop()
 	p.name = identifier(name)
@@ -149,7 +162,10 @@ func (p *parser) definition(external bool) function {
 		}
 		p.emit(inst{op: opRet, x: p.literal(i32, 0)})
 	}
-	return p.function
+	f := p.function
+	f.code = f.code[:len(f.code):len(f.code)]
+	f.slots = f.slots[:len(f.slots):len(f.slots)]
+	return f
 }
 
 func scalarStart(s string) bool {
@@ -211,9 +227,10 @@ func (p *parser) declaration() {
 		dst := p.allocate(k)
 		if constant && p.foldLiteral(x, k, opMov) {
 			if p.constants == nil {
-				p.constants = make(map[int]int64)
+				p.constants = make(map[int]constantValue)
 			}
-			p.constants[dst] = p.code[len(p.code)-1].value
+			last := p.code[len(p.code)-1]
+			p.constants[dst] = constantValue{last.value, last.x == foldedExpression}
 		}
 		p.emit(inst{op: opMov, dst: dst, x: x})
 		p.scopes[len(p.scopes)-1][name.s] = binding{dst, constant}
@@ -261,11 +278,14 @@ func (p *parser) statement() bool {
 	case "if":
 		p.pop()
 		p.expect("(")
+		start := len(p.code)
 		other := p.emit(inst{op: opJz, x: p.expression(1)})
+		fresh := len(p.slots)
 		p.expect(")")
 		yes := p.statement()
 		if !p.accept("else") {
 			p.patch(other)
+			p.selectValue(start, other, fresh, false)
 			return false
 		}
 		var end int
@@ -276,6 +296,7 @@ func (p *parser) statement() bool {
 		no := p.statement()
 		if !yes {
 			p.patch(end)
+			p.selectValue(start, other, fresh, true)
 		}
 		return yes && no
 	case "while", "for":

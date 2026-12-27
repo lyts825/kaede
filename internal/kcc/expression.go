@@ -95,13 +95,13 @@ func (p *parser) foldLiteral(x int, k kind, op opcode) bool {
 	} else if op == opNot {
 		v = ^v
 	}
-	switch k {
-	case i32:
-		v = int64(int32(v))
-	case u32:
-		v = int64(uint32(v))
+	p.slots[x], last.value = k, literalValue(k, v)
+	// A unary operation or conversion on a folded binary expression would
+	// have emitted an instruction. A declaration has already allocated its
+	// destination and charges its own move.
+	if last.x == foldedExpression && x == len(p.slots)-1 {
+		p.chargeInstruction()
 	}
-	p.slots[x], last.value = k, v
 	return true
 }
 
@@ -119,9 +119,21 @@ func (p *parser) binary(op opcode, x, y int) int {
 	// operand stack even when the declaration precedes the loop.
 	if op == opDiv || op == opRem {
 		if n, ok := p.constants[y]; ok {
-			y = p.literal(p.slots[y], n)
+			if n.folded {
+				// Keep the original conversions in the budget. The copy of
+				// the newly folded divisor is introduced only by lowering.
+				x = p.convert(x, max(p.slots[x], p.slots[y]))
+				y = p.allocate(p.slots[y])
+				p.code = append(p.code, inst{op: opConst, dst: y, x: foldedExpression, value: n.value})
+			} else {
+				y = p.literal(p.slots[y], n.value)
+			}
 		}
 	}
+	// Capture the inputs before conversions. Only two fresh, adjacent
+	// literals can be removed without crossing a control-flow boundary.
+	end, left, right := len(p.code), x, y
+	fresh := left+1 == right && right == len(p.slots)-1
 	k := p.slots[x]
 	if op != opShl && op != opShr {
 		// The four kinds are ordered by the usual arithmetic conversions:
@@ -134,12 +146,30 @@ func (p *parser) binary(op opcode, x, y int) int {
 	}
 	dst := p.allocate(k)
 	p.emit(inst{op: op, dst: dst, x: x, y: y})
-	return dst
+	// Emit first so even a completely folded expression consumes its
+	// original instruction budget, including any implicit conversions.
+	if !fresh || end < 2 || op < opAdd || op > opShr {
+		return dst
+	}
+	a, b := p.code[end-2], p.code[end-1]
+	if a.op != opConst || a.dst != left || b.op != opConst || b.dst != right {
+		return dst
+	}
+	v, ok := foldInteger(op, k, a.value, b.value)
+	if !ok {
+		return dst
+	}
+	p.slots = p.slots[:left+1]
+	p.slots[left] = k
+	p.code = p.code[:end-1]
+	p.code[end-2] = inst{op: opConst, dst: left, x: foldedExpression, value: v}
+	return left
 }
 
 func (p *parser) expression(minPrec int) int {
 	p.enter()
 	defer func() { p.depth-- }()
+	start := len(p.code)
 	x := p.primary()
 	for {
 		operator := operators[p.here().s]
@@ -166,6 +196,7 @@ func (p *parser) expression(minPrec int) int {
 	}
 	if minPrec == 1 && p.accept("?") {
 		other := p.emit(inst{op: opJz, x: x})
+		fresh := len(p.slots)
 		yes := p.expression(1)
 		first := p.emit(inst{op: opMov, x: yes})
 		end := p.emit(inst{op: opJmp})
@@ -176,6 +207,7 @@ func (p *parser) expression(minPrec int) int {
 		p.code[first].dst = x
 		p.emit(inst{op: opMov, dst: x, x: no})
 		p.patch(end)
+		p.selectValue(start, other, fresh, true)
 	}
 	return x
 }

@@ -1,17 +1,21 @@
 package kcc
 
-// visitSlots visits each operand in read-before-write order. Jump targets and
+// operands lists the slots in read-before-write order. Jump targets and
 // immediates share no namespace with stack slots.
-func (i *inst) visitSlots(visit func(*int)) {
+func (i *inst) operands() (slots [4]*int) {
 	if i.op != opConst && i.op != opJmp {
-		visit(&i.x)
+		slots[0] = &i.x
 	}
-	if i.op >= opAdd && i.op <= opGE {
-		visit(&i.y)
+	if i.op >= opAdd && i.op <= opSelect {
+		slots[1] = &i.y
 	}
-	if i.op <= opGE {
-		visit(&i.dst)
+	if i.op == opSelect {
+		slots[2] = &i.to
 	}
+	if i.op <= opSelect {
+		slots[3] = &i.dst
+	}
+	return slots
 }
 
 // reuseSlots keeps parameters and values crossing a basic block boundary in
@@ -27,7 +31,10 @@ func reuseSlots(f *function) {
 		if leaders[pc] {
 			block++
 		}
-		f.code[pc].visitSlots(func(s *int) {
+		for _, s := range f.code[pc].operands() {
+			if s == nil {
+				continue
+			}
 			l := &life[*s]
 			if l.block == 0 {
 				l.block = block
@@ -35,7 +42,7 @@ func reuseSlots(f *function) {
 				l.block = -1
 			}
 			l.last = pc
-		})
+		}
 	}
 	var frame []kind
 	for s, k := range f.slots {
@@ -50,9 +57,12 @@ func reuseSlots(f *function) {
 	var free [4][]int
 	for pc := range f.code {
 		// Free only after visiting all operands, including repeated reads (x*x).
-		var release [3]int
+		var release [4]int
 		n := 0
-		f.code[pc].visitSlots(func(s *int) {
+		for _, s := range f.code[pc].operands() {
+			if s == nil {
+				continue
+			}
 			l, k := &life[*s], f.slots[*s]
 			if l.physical < 0 {
 				if size := len(free[k]); size > 0 {
@@ -69,7 +79,7 @@ func reuseSlots(f *function) {
 				l.last = -1
 			}
 			*s = l.physical
-		})
+		}
 		for _, s := range release[:n] {
 			k := frame[s]
 			free[k] = append(free[k], s)

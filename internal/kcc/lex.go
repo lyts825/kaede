@@ -1,14 +1,16 @@
 package kcc
 
 import (
+	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
 
 type token struct {
 	s            string
-	line, column int
+	line, column int32 // Both fit within MaxSourceBytes + 1.
 }
 
 type parseError struct{ error }
@@ -52,57 +54,102 @@ func identifier(t token) string {
 
 // Translation phases before comment removal can turn the next line into
 // part of a comment. Reject ambiguous inputs even inside ignored text.
-func checkSource(src string) {
-	for line, rest := 1, src; rest != ""; line++ {
-		s, next, nl := strings.Cut(rest, "\n")
-		// MSVC and GNU drivers can disagree on where a // comment ends.
-		if i := strings.IndexByte(s, '\r'); i >= 0 {
-			token{line: line, column: utf8.RuneCountInString(s[:i]) + 1}.fail("不支持单独的回车符，请使用 LF 或 CRLF")
+func checkSource(source []byte) {
+	// Check the whole input before lexing to preserve the diagnostic order.
+	// Most files need no line-by-line diagnostics or newline normalization.
+	if bytes.IndexByte(source, 0) < 0 && bytes.IndexByte(source, '\\') < 0 &&
+		!bytes.Contains(source, []byte("??")) && utf8.Valid(source) {
+		cr := bytes.Count(source, []byte{'\r'})
+		if cr == 0 || cr == bytes.Count(source, []byte("\r\n")) {
+			return
 		}
-		bad := strings.IndexByte(s, 0)
-		if bad < 0 && !utf8.ValidString(s) {
-			for i, r := range s {
-				if _, size := utf8.DecodeRuneInString(s[i:]); r == utf8.RuneError && size == 1 {
+	}
+	for line, rest := int32(1), source; len(rest) > 0; line++ {
+		s, next, nl := bytes.Cut(rest, []byte{'\n'})
+		if nl {
+			s = bytes.TrimSuffix(s, []byte{'\r'})
+		}
+		at := func(i int) token { return token{line: line, column: int32(utf8.RuneCount(s[:i])) + 1} }
+		// MSVC and GNU drivers can disagree on where a // comment ends.
+		if i := bytes.IndexByte(s, '\r'); i >= 0 {
+			at(i).fail("不支持单独的回车符，请使用 LF 或 CRLF")
+		}
+		bad := bytes.IndexByte(s, 0)
+		if bad < 0 && !utf8.Valid(s) {
+			for i := 0; i < len(s); {
+				r, size := utf8.DecodeRune(s[i:])
+				if r == utf8.RuneError && size == 1 {
 					bad = i
 					break
 				}
+				i += size
 			}
 		}
 		if bad >= 0 {
-			token{line: line, column: utf8.RuneCountInString(s[:bad]) + 1}.fail("源码包含 NUL 或无效的 UTF-8")
+			at(bad).fail("源码包含 NUL 或无效的 UTF-8")
 		}
-		if i := strings.Index(s, "??"); i >= 0 {
-			token{line: line, column: utf8.RuneCountInString(s[:i]) + 1}.fail("不支持可能的三字符组")
+		if i := bytes.Index(s, []byte("??")); i >= 0 {
+			at(i).fail("不支持可能的三字符组")
 		}
-		if tail := strings.TrimRight(s, " \t\v\f"); nl && strings.HasSuffix(tail, "\\") {
-			token{line: line, column: utf8.RuneCountInString(tail)}.fail("不支持反斜杠续行")
+		if tail := bytes.TrimRight(s, " \t\v\f"); nl && bytes.HasSuffix(tail, []byte{'\\'}) {
+			at(len(tail) - 1).fail("不支持反斜杠续行")
 		}
 		rest = next
 	}
 }
 
 func lex(source []byte) []token {
-	src := strings.TrimPrefix(string(source), "\ufeff")
-	src = strings.ReplaceAll(src, "\r\n", "\n")
+	const maxTokens = 131072
+	src := bytes.TrimPrefix(source, []byte("\ufeff"))
 	checkSource(src)
+	var text string
 	var tokens []token
-	line, column := 1, 1
+	line, column := int32(1), int32(1)
 	for len(src) > 0 {
+		// Only comments can contain non-ASCII text or span multiple lines.
+		switch src[0] {
+		case ' ', '\t', '\f', '\v', '\r':
+			column++
+			src = src[1:]
+			continue
+		case '\n':
+			line++
+			column = 1
+			src = src[1:]
+			continue
+		case '/':
+			if bytes.HasPrefix(src, []byte("//")) {
+				n := bytes.IndexByte(src, '\n')
+				if n < 0 {
+					column += int32(utf8.RuneCount(src))
+					src = nil
+				} else {
+					line++
+					column = 1
+					src = src[n+1:]
+				}
+				continue
+			}
+			if bytes.HasPrefix(src, []byte("/*")) {
+				i := bytes.Index(src[2:], []byte("*/"))
+				if i < 0 {
+					token{line: line, column: column}.fail("块注释未结束")
+				}
+				comment := src[:i+4]
+				if lines := bytes.Count(comment, []byte{'\n'}); lines > 0 {
+					line += int32(lines)
+					last := bytes.LastIndexByte(comment, '\n')
+					column = 1 + int32(utf8.RuneCount(comment[last+1:]))
+				} else {
+					column += int32(utf8.RuneCount(comment))
+				}
+				src = src[len(comment):]
+				continue
+			}
+		}
 		t := token{line: line, column: column}
 		n := 1
 		switch {
-		case strings.HasPrefix(src, "//"):
-			n = strings.IndexByte(src, '\n')
-			if n < 0 {
-				n = len(src)
-			}
-		case strings.HasPrefix(src, "/*"):
-			i := strings.Index(src[2:], "*/")
-			if i < 0 {
-				t.fail("块注释未结束")
-			}
-			n = i + 4
-		case strings.IndexByte(" \t\n\v\f", src[0]) >= 0:
 		case letter(src[0]), digit(src[0]):
 			for n < len(src) && (letter(src[n]) || digit(src[n])) {
 				n++
@@ -114,18 +161,16 @@ func lex(source []byte) []token {
 			if digit(src[0]) && n < len(src) && (src[n] == '+' || src[n] == '-') && strings.IndexByte("eEpP", src[n-1]) >= 0 {
 				t.fail("预处理数字中含有相邻的正负号")
 			}
-			t.s = src[:n]
-		case strings.HasPrefix(src, "\"C\""):
+		case bytes.HasPrefix(src, []byte("\"C\"")):
 			if len(src) > 3 && letter(src[3]) {
 				t.fail("语言链接字符串后需要分隔符")
 			}
 			n = 3
-			t.s = src[:n]
-		case src[0] == '#' || strings.HasPrefix(src, "%:"):
+		case src[0] == '#' || bytes.HasPrefix(src, []byte("%:")):
 			t.fail("不支持预处理指令")
 		case strings.IndexByte("{}(),;?:+-*/%<>=!&|^~", src[0]) >= 0:
 			if len(src) >= 2 {
-				switch src[:2] {
+				switch string(src[:2]) {
 				case "<<", ">>":
 					n = 2
 					if len(src) >= 3 && src[2] == '=' {
@@ -134,26 +179,31 @@ func lex(source []byte) []token {
 				case "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "&&", "||", "==", "!=", "<=", ">=":
 					n = 2
 				case "<:", "<%", ":>", "%>", "::", "->":
-					t.fail("不支持运算符 %q", src[:2])
+					t.fail("不支持运算符 %q", string(src[:2]))
 				}
 			}
-			t.s = src[:n]
 		default:
-			r, _ := utf8.DecodeRuneInString(src)
+			r, _ := utf8.DecodeRune(src)
 			t.fail("不支持字符 %q", r)
 		}
-		if t.s != "" {
-			if len(tokens) >= 131072 {
-				t.fail("词法单元超过 131072 个")
-			}
-			tokens = append(tokens, t)
+		if len(tokens) >= maxTokens {
+			t.fail("词法单元超过 131072 个")
 		}
-		if i := strings.LastIndexByte(src[:n], '\n'); i >= 0 {
-			line += strings.Count(src[:n], "\n")
-			column = 1 + utf8.RuneCountInString(src[i+1:n])
-		} else {
-			column += utf8.RuneCountInString(src[:n])
+		// Defer copying the source and reserving token storage until the first
+		// real token. Header-only and comment-only files need neither.
+		if len(tokens) == 0 {
+			text = string(src)
+			tokens = make([]token, 0, min(512, len(src)/3+6))
+		} else if len(tokens) == cap(tokens) {
+			// Estimate density from the consumed prefix, with a bounded growth
+			// factor for inputs whose remaining bytes are mostly comments.
+			more := int(int64(len(tokens))*int64(len(src))/int64(len(text)-len(src))) + 2
+			tokens = slices.Grow(tokens, min(more, 32*len(tokens), maxTokens+1-len(tokens)))
 		}
+		start := len(text) - len(src)
+		t.s = text[start : start+n]
+		tokens = append(tokens, t)
+		column += int32(n)
 		src = src[n:]
 	}
 	return append(tokens, token{line: line, column: column})

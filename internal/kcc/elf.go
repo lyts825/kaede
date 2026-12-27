@@ -5,7 +5,7 @@ import (
 	"encoding/binary"
 )
 
-func elfObject(funcs []objectFunction, text []byte) ([]byte, error) {
+func elfObject(obj objectLayout) ([]byte, error) {
 	const (
 		textIndex = iota + 1 // section zero is reserved
 		symtabIndex
@@ -14,52 +14,75 @@ func elfObject(funcs []objectFunction, text []byte) ([]byte, error) {
 		stackIndex
 		sectionCount
 	)
-	header := elf.Header64{
-		Ident: [elf.EI_NIDENT]byte{0x7f, 'E', 'L', 'F', byte(elf.ELFCLASS64), byte(elf.ELFDATA2LSB), byte(elf.EV_CURRENT)},
-		Type:  uint16(elf.ET_REL), Machine: uint16(elf.EM_X86_64), Version: uint32(elf.EV_CURRENT),
-		Ehsize: uint16(binary.Size(elf.Header64{})), Shentsize: uint16(binary.Size(elf.Section64{})),
-		Shnum: sectionCount, Shstrndx: shstrtabIndex,
+	// ELF64's file and section headers are 64 bytes each. Align .text to
+	// 16 bytes and pad between sections so no symbol includes the padding.
+	const headerSize, sectionSize = 64, 64
+	const textOff = headerSize + sectionSize*sectionCount
+	symOff := (textOff + obj.textSize + 7) &^ 7
+	symSize := (uint64(len(obj.symbols)) + 1) * elf.Sym64Size
+	strOff := symOff + symSize
+	shstrOff := strOff + 1 + obj.nameSize
+	sections := [sectionCount]struct {
+		name             string
+		kind             elf.SectionType
+		off, size, align uint64
+	}{
+		textIndex:     {".text", elf.SHT_PROGBITS, textOff, obj.textSize, 16},
+		symtabIndex:   {".symtab", elf.SHT_SYMTAB, symOff, symSize, 8},
+		strtabIndex:   {".strtab", elf.SHT_STRTAB, strOff, 1 + obj.nameSize, 1},
+		shstrtabIndex: {".shstrtab", elf.SHT_STRTAB, shstrOff, 0, 1},
+		stackIndex:    {".note.GNU-stack", elf.SHT_PROGBITS, 0, 0, 1},
 	}
-	header.Shoff = uint64(header.Ehsize)
-	names := objectStrings{0}
-	syms := make([]elf.Sym64, len(funcs)+1) // STN_UNDEF, then global definitions
-	for i, f := range funcs {
-		syms[i+1] = elf.Sym64{
-			Name: names.add(f.name), Info: elf.ST_INFO(elf.STB_GLOBAL, elf.STT_FUNC),
-			Shndx: textIndex, Value: uint64(f.offset), Size: uint64(len(f.code)),
+	for i := range sections {
+		sections[shstrtabIndex].size += uint64(len(sections[i].name)) + 1
+	}
+	size := shstrOff + sections[shstrtabIndex].size
+	sections[stackIndex].off = size
+
+	// Elf64_Ehdr, followed directly by the Elf64_Shdr table.
+	out := make([]byte, size)
+	le := binary.LittleEndian
+	copy(out, elf.ELFMAG)
+	out[elf.EI_CLASS] = byte(elf.ELFCLASS64)
+	out[elf.EI_DATA] = byte(elf.ELFDATA2LSB)
+	out[elf.EI_VERSION] = byte(elf.EV_CURRENT)
+	le.PutUint16(out[16:], uint16(elf.ET_REL))
+	le.PutUint16(out[18:], uint16(elf.EM_X86_64))
+	le.PutUint32(out[20:], uint32(elf.EV_CURRENT))
+	le.PutUint64(out[40:], headerSize)    // e_shoff
+	le.PutUint16(out[52:], headerSize)    // e_ehsize
+	le.PutUint16(out[58:], sectionSize)   // e_shentsize
+	le.PutUint16(out[60:], sectionCount)  // e_shnum
+	le.PutUint16(out[62:], shstrtabIndex) // e_shstrndx
+
+	shNames := objectSection{data: out[shstrOff:]}
+	for i, s := range sections {
+		h := out[headerSize+i*sectionSize:]
+		le.PutUint32(h, shNames.addName(s.name))
+		le.PutUint32(h[4:], uint32(s.kind))
+		le.PutUint64(h[24:], s.off)
+		le.PutUint64(h[32:], s.size)
+		le.PutUint64(h[48:], s.align)
+		switch i {
+		case textIndex:
+			le.PutUint64(h[8:], uint64(elf.SHF_ALLOC|elf.SHF_EXECINSTR))
+		case symtabIndex:
+			le.PutUint32(h[40:], strtabIndex) // sh_link
+			le.PutUint32(h[44:], 1)           // first global symbol
+			le.PutUint64(h[56:], elf.Sym64Size)
 		}
 	}
 
-	// Header and section headers are 64 bytes each. Keep .text aligned to
-	// 16 bytes and pad *between* sections so no symbol includes padding.
-	textOff := header.Shoff + uint64(header.Shentsize)*sectionCount
-	end := textOff + uint64(len(text))
-	pad := make([]byte, -end&7)
-	symOff := end + uint64(len(pad))
-	symSize := uint64(len(syms)) * elf.Sym64Size
-	strOff := symOff + symSize
-	shstrOff := strOff + uint64(len(names))
-	sectionNames := objectStrings{0}
-	sections := [sectionCount]elf.Section64{
-		textIndex: {
-			Name: sectionNames.add(".text"), Type: uint32(elf.SHT_PROGBITS),
-			Flags: uint64(elf.SHF_ALLOC | elf.SHF_EXECINSTR), Off: textOff, Size: uint64(len(text)), Addralign: 16,
-		},
-		symtabIndex: {
-			Name: sectionNames.add(".symtab"), Type: uint32(elf.SHT_SYMTAB), Off: symOff, Size: symSize,
-			Link: strtabIndex, Info: 1, Addralign: 8, Entsize: elf.Sym64Size,
-		},
-		strtabIndex: {
-			Name: sectionNames.add(".strtab"), Type: uint32(elf.SHT_STRTAB), Off: strOff, Size: uint64(len(names)), Addralign: 1,
-		},
-		shstrtabIndex: {
-			Name: sectionNames.add(".shstrtab"), Type: uint32(elf.SHT_STRTAB), Off: shstrOff, Addralign: 1,
-		},
-		stackIndex: {
-			Name: sectionNames.add(".note.GNU-stack"), Type: uint32(elf.SHT_PROGBITS), Addralign: 1,
-		},
+	text := objectSection{data: out[textOff:symOff]}
+	names := objectSection{data: out[strOff:shstrOff], pos: 1}
+	syms := out[symOff+elf.Sym64Size : strOff] // skip STN_UNDEF
+	for _, f := range obj.symbols {
+		le.PutUint32(syms, names.addName(f.name))
+		syms[4] = elf.ST_INFO(elf.STB_GLOBAL, elf.STT_FUNC)
+		le.PutUint16(syms[6:], textIndex)
+		le.PutUint64(syms[8:], uint64(text.addCode(f.code)))
+		le.PutUint64(syms[16:], uint64(len(f.code)))
+		syms = syms[elf.Sym64Size:]
 	}
-	sections[shstrtabIndex].Size = uint64(len(sectionNames))
-	sections[stackIndex].Off = shstrOff + uint64(len(sectionNames))
-	return encodeObject(header, sections, text, pad, syms, []byte(names), []byte(sectionNames))
+	return out, nil
 }

@@ -166,6 +166,9 @@ func wasmScopes(blocks []wasmBlock) ([][]wasmScope, error) {
 }
 
 func wasmControl(out []byte, blocks []wasmBlock) ([]byte, error) {
+	if len(blocks) == 1 && blocks[0].next < 0 {
+		return append(append(out, blocks[0].ops...), 0x0b), nil
+	}
 	wasmRotate(blocks)
 	starts, err := wasmScopes(blocks)
 	if err != nil {
