@@ -36,13 +36,17 @@ kaede run --project examples/kcc --release --kcc --frozen -v
 
 在 `build`、`run` 和 `test` 中，`--kcc` 按源文件启用内置编译器。工程默认沿用原来的构建方式。要单独生成目标文件，请用 `kaede compile`。可用参数、回退条件和链接要求见 [KCC 设计与使用说明](internal/kcc/README.md)。
 
-要在编译期检查局部借用、初始化和固定数组下标，可以单独编译[折扣示例](examples/kcc/borrow.c)。`--memory-safe` 会拒绝超出 [KCC 检查范围](internal/kcc/README.md#memory-safe)的工作区源码。上面的混合工程含有标准库头文件，无法通过严格检查。
+要检查堆分配、动态下标和跨函数借用，可以运行[内存检查示例](examples/kcc/memory/kaede.toml)。C 函数分配并初始化数组，C++ 入口用两段只读视图求和，在最后一次读取后释放内存。程序成功时以状态码 0 退出。
 
 ```sh
-kaede compile examples/kcc/borrow.c --memory-safe -o .kaede/borrow.o
+kaede compile --check-only examples/kcc/memory/src/sequence.c examples/kcc/memory/src/main.cpp --json
+kaede run --project examples/kcc/memory --release --memory-safe --frozen
+kaede compile examples/kcc/lookup.c --memory-safe --backend builtin -o .kaede/lookup.o
 ```
 
-配置好 WASI SDK 35 后，同一工程也可以交给混合引擎运行。KCC 直接生成 Wasm 目标文件。SDK 负责编译标准库入口和链接。`kaede-vm` 可单独报告热点循环的编译次数和回退次数。
+`--check-only` 只做联合分析。`--memory-safe` 要求工作区的源码通过 [KCC 检查](internal/kcc/README.md#memory-safe)，通过后可由原生工具链生成代码。[动态查表示例](examples/kcc/lookup.c)和[局部借用示例](examples/kcc/borrow.c)也能直接由内置后端生成目标文件。
+
+配置好 WASI SDK 35 后，上面的平方和工程可以交给混合引擎运行。KCC 直接生成 Wasm 目标文件。SDK 负责编译标准库入口和链接。`kaede-vm` 可单独报告热点循环的编译次数和回退次数。
 
 ```sh
 kaede run --project examples/kcc --release --kcc --frozen --target wasm32-wasip1 --engine hybrid -v
@@ -212,6 +216,12 @@ kaede-vm --wasm-cache guide.wasm
 每次运行仍会检查模块、导入和权限。引擎选择只在启动前发生，每次调用只执行一次应用。多线程模块始终使用编译器。
 
 缓存位于 Windows 的 `%LOCALAPPDATA%\kaede-wasm-v1` 或 Linux 的 `$XDG_CACHE_HOME/kaede-wasm-v1`。Linux 未设置 `XDG_CACHE_HOME` 时使用 `~/.cache/kaede-wasm-v1`。这个目录与工程的 `--cache-dir` 分开。**请保持缓存私有，禁止向应用挂载缓存目录、其父目录或子目录。** 清理前先退出使用缓存的进程，移除 `kaede-wasm-v1` 后可重新生成缓存。
+
+## 3.0.0-dev.39 堆所有权、动态下标与跨函数借用
+
+2026-12-28，`dc818c6` 为 KCC 加入[堆对象、数组范围和生命周期检查](internal/kcc/README.md#memory-safe)，缓存标识更新为 `kcc-int-v9`。`d797ca8` 新增 `compile --check-only`。工程启用 `--memory-safe` 后会在复用缓存前联合检查源码。通过检查的代码可以交给原生后端，内置后端支持部分动态下标。
+
+Windows 和 WSL Ubuntu 通过相关测试，均可运行 [C 与 C++ 混合示例](examples/kcc/memory/kaede.toml)。两端为动态查表函数生成的四种目标文件逐字节一致。检查限于可见调用路径和受支持的整数缓冲区，不能推断外部函数的行为。
 
 ## 3.0.0-dev.38 编译期内存检查
 

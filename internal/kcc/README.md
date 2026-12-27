@@ -8,46 +8,64 @@ KCC 位于 Go 的 `internal/kcc` 包中。它只随 Kaede 提供，不安装全�
 
 ## 在编译期检查内存访问
 
-从仓库根目录编译[折扣示例](../../examples/kcc/borrow.c)。`--memory-safe` 要求 KCC 检查整个源文件。检查失败时，命令返回错误，保留原有目标文件。
+在仓库根目录运行下面两条命令。第一条联合检查 C 和 C++ 两个文件，不生成目标文件，也不执行程序。第二条检查、编译并运行[同一工程](../../examples/kcc/memory/kaede.toml)。
 
 ```sh
+kaede compile --check-only examples/kcc/memory/src/sequence.c examples/kcc/memory/src/main.cpp --json
+kaede run --project examples/kcc/memory --release --memory-safe --frozen
+```
+
+[分配函数](../../examples/kcc/memory/src/sequence.c)先限制元素个数，再分配并填入整数 1 至 6。分配失败时返回空指针。[调用方](../../examples/kcc/memory/src/main.cpp)先判空，再用 `std::span` 把数组分成两段，分别求和。最后一次读取完成后，调用方释放内存。两段之和等于 21 时程序以状态码 0 退出。
+
+要单独试用内置后端，可以编译[动态下标示例](../../examples/kcc/lookup.c)和[局部借用示例](../../examples/kcc/borrow.c)。
+
+```sh
+kaede compile examples/kcc/lookup.c --memory-safe --backend builtin -o .kaede/lookup.o
 kaede compile examples/kcc/borrow.c --memory-safe -o .kaede/borrow.o
 ```
 
-示例先通过只读指针 `current` 比较价格，最后一次读取后再通过 `remaining` 修改价格。两次借用可以写在同一个代码块中。KCC 按控制流判断每次借用在哪里结束。
-
-下面的代码会触发 `KCC_MEMORY_SAFETY`。第 3 行修改了 `balance`，第 4 行仍通过 `view` 读取它。诊断会标出这两处和第 2 行的借用位置。
-
-```c
-int bad(int balance) {
-    const int *view = &balance;
-    balance += 1;
-    return *view;
-}
-```
-
-如果要返回新余额，可以先修改 `balance`，再创建 `view`。如果要保留原值，在修改前把 `*view` 复制到整数变量中。
+`channel_limit` 在读数组前排除了负数和大于等于 4 的下标。去掉判断后，KCC 无法证明每次读取都在数组内，严格检查会停止。借用示例先通过只读指针 `current` 比较价格，最后一次读取后再通过 `remaining` 修改价格。两次借用可以写在同一个代码块中。
 
 ### 检查规则
 
-| 写法 | KCC 的检查 |
+| 对象或操作 | KCC 检查什么 |
 | --- | --- |
-| `int x;` | 每条能到达读取或借用位置的路径都要先给 `x` 赋值。复合赋值和自增减也会读取原值 |
-| `const int *p = &x;` 或 C++ 的 `const int &r = x;` | 允许多个只读借用。借用期间仍可读取 `x`，不能修改它 |
-| `int *p = &x;` 或 C++ 的 `int &r = x;` | 可写借用独占该整数。最后一次使用前，只能通过这个借用读写它 |
-| `int *q = p;` | 可写借用移交给 `q`。后续路径不能再用 `p`。只读借用可以复制 |
-| `int a[3] = {1, 2};` | 末尾元素补零。KCC 分别跟踪各元素的初始化和借用。下标必须能在编译期确定，范围为 0 至 2 |
-| `return &x;` | 返回局部变量或按值参数的地址会留下悬空指针。KCC 拒绝这种返回，也拒绝返回指向局部对象的引用 |
+| 整数、数组元素 | 每条到达读取位置的路径都要先初始化。复合赋值和自增减会读取原值 |
+| 指针、C++ 引用 | 同一范围允许多个只读借用，写入要求独占访问。借用可在最后一次使用后结束。移交可写借用后不能继续用旧变量 |
+| `malloc`、`calloc`、`realloc`、`free` | 检查分配大小、空指针、未初始化读取、泄漏、重复释放和释放后使用。`realloc` 失败时旧对象仍有效，成功时旧指针失效 |
+| `new`、`new[]`、`std::unique_ptr` | 区分 `delete` 和 `delete[]`，检查析构、`std::move`、`get`、`release` 和 `reset` 对借用和所有权的影响 |
+| 动态下标 | 依据分支、短路条件和循环证明 `0 <= i && i < n`。下标、长度或其别名改变后重新判断。C 变长栈数组需要证明长度在 1 至 4096 之间 |
+| `std::vector`、`std::span` | 容器按当前元素数检查，预留容量不会增加元素。切片按自己的长度检查，修改容器结构时检查尚在使用的借用 |
+| `memcpy`、`memmove`、`memset` | 按完整整数元素检查范围。复制源必须已初始化，`memcpy` 还要求源与目标不重叠 |
+| 函数调用 | 结合实参的来源、长度和所有权检查函数体，跟踪返回的借用和被调方的释放。拒绝返回局部对象的地址、引用或视图 |
 
-[借用检查器](memory.go)沿可达路径反向查找借用或赋值，包含循环回跳、`break` 和 `continue`。它不推断两个条件之间的数学关系，可能拒绝依赖条件相关性的代码。检查通过后，KCC 删除检查标记，直接读写对应的整数槽。生成的程序无需运行时借用计数。
+例如，下面的 `read_after_drop` 在 `drop` 释放内存后读取了第一个元素。即便两个函数分别位于不同的文件，联合检查也能识别这次访问。要保留原值，可以先用整数变量保存 `p[0]`，再调用 `drop`。
 
-### 如何选择编译方式
+```c
+#include <stdlib.h>
 
-- 单文件用 `kaede compile file.c --memory-safe`。这会选用 `--backend builtin`，不能同时指定 `--backend native` 或 `--compiler`。
-- 工程用 `kaede build --memory-safe -v`。`run` 和 `test` 也支持这个选项。工作区的源文件必须通过检查。调试信息或运行库入口需要原生工具链时，KCC 先检查源码，再交给驱动编译。工程外的依赖和系统库不在检查范围内。
-- 只用 `--kcc` 构建混合工程，或用默认的 `compile`，超出 KCC 能力的源码仍可交给原生编译器。KCC 一旦报告 `KCC_MEMORY_SAFETY`，构建就会停止。普通工程构建不自动启用 KCC。
+void drop(int *p) {
+    free(p);
+}
 
-**检查范围限于 KCC 的整数子集。** 局部指针和引用只能在声明时绑定，类型必须与所借用的整数一致。支持长度为 1 至 4096 的一维[局部数组](array.go)，实际容量还受目标栈槽和指令数限制。KCC 不接受动态下标、指针运算、指针参数、堆分配、函数调用、头文件或自定义宏。严格模式遇到这些写法会报 `KCC_UNSUPPORTED`。这些规则不提供完整 C/C++ 工程的内存安全保证。
+int read_after_drop(void) {
+    int *p = calloc(4, sizeof *p);
+    if (!p) return 0;
+    drop(p);
+    return p[0];
+}
+```
+
+### 选择检查方式
+
+- `compile --check-only` 接收一个或多个源文件，不能指定 `-o`。调用其他文件中的函数时，要同时提供定义。`--json` 的成功结果包含 `"backend": "analysis"` 和 `"memory_checked": true`。
+- `compile file.c --memory-safe` 检查单个文件。内置后端可以直接生成部分整数函数的目标文件。堆分配或函数调用等写法通过检查后，Kaede 会将已检查的源码副本交给原生工具链。加上 `--backend builtin` 可限定只用内置后端。严格检查不能与单文件的 `--backend native` 或 `--compiler` 同用。
+- `build`、`run` 和 `test` 加上 `--memory-safe` 后，构建器在复用缓存前联合检查每个链接目标的工作区源码，并核对源码摘要。工程可以用 `--compiler` 选择原生工具链。外部依赖和系统库不在检查范围内。
+- 仅使用 `--kcc` 的混合工程和默认的单文件编译允许原生工具链接手不支持的写法。KCC 报告 `KCC_MEMORY_SAFETY` 时会停止编译。需要对无法证明安全的访问也报错时，请用严格模式。
+
+**适用范围**　检查面向整数及其一维缓冲区。KCC 识别部分标准头文件和常用操作，不展开自定义宏，不支持任意类型转换、递归、重载或缺少定义的外部调用。没有可见调用方时，KCC 无法推断裸指针参数的容量与生命周期。单个文件最多 1 MiB，联合检查最多 1024 个文件、16 MiB。超过分析预算或遇到不支持的写法时，严格模式报告 `KCC_UNSUPPORTED`。失败时不会覆盖原有目标文件。
+
+检查结论限于给定源码、目标平台和可见调用路径。原生工具链仍会检查语言和链接规则。外部调用方、并发访问和完整 C/C++ 语义超出检查范围，不能据此推断程序具有 Rust 安全代码的全部保证。
 
 ## 运行混合工程
 
@@ -90,7 +108,7 @@ kaede-vm --engine hybrid --jit-stats examples/kcc/.kaede/dist/wasm32-wasip1/rele
 
 ## 单独生成目标文件
 
-`kaede compile` 一次处理一个源文件，生成对象后停止。它不运行生成的代码。下面三条命令可在同一台机器上执行，分别生成 Linux、Windows 和 Wasm 对象，无需安装对应的汇编器或交叉编译器。
+生成目标文件时，`kaede compile` 一次处理一个源文件，生成对象后停止。它不运行生成的代码。下面三条命令可在同一台机器上执行，分别生成 Linux、Windows 和 Wasm 对象，无需安装对应的汇编器或交叉编译器。
 
 ```sh
 kaede compile -c examples/kcc/src/squares.c -o .kaede/squares.o --target x86_64-unknown-linux-gnu --backend builtin
@@ -105,14 +123,15 @@ g++ -std=c++20 examples/kcc/src/main.cpp .kaede/squares.o -o .kaede/squares
 ./.kaede/squares
 ```
 
-| 单文件选项 | 行为 |
+| 编译选项 | 行为 |
 | --- | --- |
-| `--memory-safe` | 要求通过[编译期内存检查](#memory-safe)，单文件不回退 |
+| `--check-only` | 联合检查源文件，不调用原生工具链，不生成目标文件 |
+| `--memory-safe` | 要求通过[编译期内存检查](#memory-safe)。检查后可以使用原生后端生成代码 |
 | `--backend auto` 或省略 | 先尝试 KCC。如果源码或选项超出支持范围，原生驱动从头编译同一文件。内存检查报错时停止 |
 | `--backend builtin` | 只用 KCC。超出范围时报告 `KCC_UNSUPPORTED`，语法诊断带行号和列号 |
 | `--backend native` | 直接用原生工具链，便于和 KCC 对照 |
 | `--compiler gcc` 等 | 单文件模式下直接指定原生工具链，不能与 `--backend builtin` 同用 |
-| `--json` | 输出源文件、实际目标、后端、编译器和目标文件路径。发生回退时另有 `fallback_reason` |
+| `--json` | 输出源文件、实际目标、后端和编译器。严格检查通过后包含 `memory_checked`。生成目标文件时包含路径，发生回退时另有 `fallback_reason` |
 
 单文件模式只编译显式提供的源文件和参数。它不解析依赖图，不自动给文件附加工程头文件和宏。要重放工程配置，请使用 `build`。原生编译优先用指定工具链或工程绑定。缺少这两项时使用随包工具链。没有内置工具链的开发构建会自检本机候选。
 
@@ -137,7 +156,7 @@ g++ -std=c++20 examples/kcc/src/main.cpp .kaede/squares.o -o .kaede/squares
 
 ## 编译过程
 
-1. [词法分析](lex.go) 识别标识符、整数、注释和运算符。遇到预处理指令、反斜杠续行或单独的回车符时，交给原生驱动处理。
+1. [词法分析](lex.go) 识别标识符、整数、注释和运算符。[内存检查器](proof.go)对局部借用和常量下标使用[函数内检查](memory.go)。遇到动态访问或调用时，它会分析[整数范围](proof_range.go)和[跨函数借用](proof_call.go)。只有部分标准头文件可参与严格检查。
 2. [语句解析](parse.go) 和[表达式解析](expression.go) 检查作用域、初始化和整数转换，生成[带类型的中间指令](ir.go)。KCC 保留短路逻辑的跳转。对部分简短的条件赋值和三元表达式，KCC 可以[先算出两个候选值](select.go)，再按条件选取结果。
 3. x86-64 后端在同一基本块内[复用临时栈槽](slots.go)，[分配寄存器](x86_plan.go)时优先保留频繁读取、跨分支使用的整数值。如果指令不占用 RCX 或 RDX，KCC 可用空闲的寄存器保存局部变量。紧跟比较的跳转或条件移动可以直接使用标志位。简单计数循环只在入口检查一次是否需要执行，随后在循环末尾判断是否继续。
 4. [原生机器码生成器](x86.go) 按目标选择传参寄存器，回填跳转位移。[对象写入器](object.go) 先计算各节大小，再按源码顺序把函数和符号写入同一块缓冲区。Windows 对象还包含栈展开记录和重定位。
@@ -150,7 +169,7 @@ g++ -std=c++20 examples/kcc/src/main.cpp .kaede/squares.o -o .kaede/squares
 
 `x += a > b ? a : b` 可以用 x86-64 的 `CMOVcc` 或 Wasm 的 `select` 选择较大值。消除循环体内的条件跳转后，混合引擎更容易识别热点循环。如果分支仍含除法、取余或会改写其他外部变量的语句，KCC 保留跳转。例如，`d ? x / d : 0` 在 `d` 为零时会跳过除法。
 
-`dev.38` 将 KCC 的缓存标识更新为 `kaede/kcc-int-v8/tokens-v1`。首次构建会重新编译旧版 KCC 对象，确保新检查生效。无需清空缓存。
+`dev.39` 将 KCC 的缓存标识更新为 `kaede/kcc-int-v9/tokens-v1`。首次构建会重新编译旧版 KCC 对象，无需清空缓存。
 
 ### 缓存何时命中
 
@@ -223,14 +242,14 @@ Wasm 混合引擎还能处理前导零计数、尾随零计数、置位计数和
 
 Windows 工程的 `main` 由原生工具链编译，以便初始化运行库。单独生成含 `main` 的 COFF 文件时，KCC 不指定默认运行库。直接交给 MSVC 链接器可能缺少启动符号。构建可执行程序时，建议用工程模式。
 
-### 自研核心支持范围
+### 内置目标文件生成器的支持范围
 
 - 函数可以有 0 至 4 个具名整数参数。支持 C 的外部函数、C++ 的 `extern "C"` 函数和无参数的 `int main()`。每个源文件可定义多个函数。
-- 整数类型包括 32 位的 `int`、`unsigned int` 和 64 位的 `long long`、`unsigned long long`。支持 `const`、先声明后赋值、局部借用和固定长度数组。详见[检查规则](#memory-safe)。
+- 整数类型包括 32 位的 `int`、`unsigned int` 和 64 位的 `long long`、`unsigned long long`。支持 `const`、先声明后赋值、局部借用和固定长度数组。通过[范围检查](#memory-safe)后，最多 128 个元素的数组可以用动态下标读写，实际容量还受指令数和栈槽限制。
 - 支持算术、比较、移位、位运算、短路逻辑和条件表达式。控制流包括 `if`、`else`、`for`、`while`、`break`、`continue` 和 `return`。赋值和自增减只用于独立语句或 `for` 子句。
 - 每个源文件最多 1 MiB、131,072 个词法单元、256 个函数和 32,768 条中间指令。解析嵌套最多 128 层，x86-64 函数复用后最多 480 个栈槽。Wasm 函数的参数与局部变量合计最多 4,096 个，控制块最多嵌套 512 层。Wasm 的 `main` 交给 WASI SDK 处理。
 
-混合模式下，超出上述范围的指针或数组、函数调用、模板、浮点数和头文件会让整个翻译单元转交原生编译器。工程里的第三方依赖、生成源码、模块、预编译头、动态库、多线程 WASI 和需要运行时检测或链接时优化的目标沿用原构建路径。严格模式会拒绝无法检查的工作区源码。
+混合模式下，超出上述范围的指针或数组、函数调用、模板、浮点数和头文件会让整个翻译单元转交原生编译器。工程里的第三方依赖、生成源码、模块、预编译头、动态库、多线程 WASI 和需要运行时检测或链接时优化的目标沿用原构建路径。严格模式只允许将已通过检查的工作区源码交给原生工具链。
 
 **只对语言规则有定义的输入比较结果。** KCC 的原生对象没有脚本 JIT 的溢出检查或执行时限。应避免除零、有符号溢出和非法移位。MSVC 目标的 C 源码中，介于 2,147,483,648 和 4,294,967,295 之间的无后缀十进制整数可能有不同的类型。可用 `LL` 或 `U` 后缀明确类型，或交给原生编译器。
 
