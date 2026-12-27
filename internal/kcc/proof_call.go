@@ -1,18 +1,48 @@
 package kcc
 
+// Moving an owner alongside other arguments is independent of evaluation
+// order only when none of them refers to the source binding. Ordinary loan
+// checks still apply if a different binding aliases the same allocation.
+func independentMove(args []*expression, pos int) bool {
+	if args[pos].op != "move" {
+		return false
+	}
+	uses := make(liveSet)
+	for i, e := range args {
+		if i != pos {
+			addUses(uses, e)
+		}
+	}
+	return !uses[args[pos].args[0].v]
+}
+
 // Check actual arguments before entering the callee. Scalar arguments get
 // independent stack cells. References and pointer parameters retain the
 // caller's region, extent and loan chain. No pointer effect is guessed from
 // the name of a function or from the const qualifier of its result.
 func (s *proofState) runCall(e *expression) []outcome {
 	f := e.callee
+	decl := s.c.stack[len(s.c.stack)-1].unit.funcs[e.at.s]
 	args := make([]value, len(e.args))
 	for i, arg := range e.args {
 		want := f.params[i].typ
-		if arg.effects && len(e.args) > 1 {
+		if arg.effects && len(e.args) > 1 && !independentMove(e.args, i) {
 			arg.at.fail("请将嵌套调用拆开，避免实参求值顺序影响借用")
 		}
-		vals := s.eval(arg, want)
+		if f.params[i].output != noOutput {
+			args[i] = s.outputArgument(f.params[i], e.args, i)
+			continue
+		}
+		bound := f.params[i].bound
+		if bound == (arrayBound{}) && decl != nil {
+			bound = decl.params[i].bound
+		}
+		var vals []outcome
+		if bound != (arrayBound{}) {
+			vals = s.arrayArgument(arg, want, bound, f, args)
+		} else {
+			vals = s.eval(arg, want)
+		}
 		if len(e.args) == 1 && (len(vals) != 1 || vals[0].s != s) {
 			var out []outcome
 			for _, o := range vals {
@@ -42,7 +72,9 @@ func (c *checker) invoke(s *proofState, f *procedure, at token, args []value) []
 	c.stack = append(c.stack, f)
 	for i, v := range f.params {
 		arg := args[i]
-		if v.typ.mode == numberForm {
+		if v.output != noOutput {
+			s.moveOutput(v, arg.from)
+		} else if v.typ.mode == numberForm {
 			p := s.stackCell(v, num(1), false)
 			p.ro = false
 			s.store(v.at, p, arg.integer(v.at))
@@ -64,6 +96,11 @@ func (c *checker) invoke(s *proofState, f *procedure, at token, args []value) []
 		r := q.result
 		if r.ref.obj != nil {
 			q.object(f.at, r.ref)
+		}
+		for i, v := range f.params {
+			if v.output != noOutput {
+				q.returnOutput(v, args[i].from)
+			}
 		}
 		q.flow, q.result = "", value{}
 		q.exitAt = token{}
@@ -92,12 +129,15 @@ func (s *proofState) returned(stmt *statement) paths {
 	for _, o := range s.eval(stmt.x, t) {
 		q, v := o.s, o.v
 		switch t.mode {
-		case vectorForm, vectorRefForm, spanForm:
+		case vectorForm, vectorRefForm, fixedArrayForm, fixedArrayRefForm, spanForm:
 			v = q.returnContainer(stmt.at, t, v)
 		case numberForm:
 			v = numeric(q.typedNumber(v.integer(stmt.at), t))
 		case pointerForm, referenceForm, uniqueForm:
 			p := v.address(stmt.at)
+			if t.mode == uniqueForm && v.typ.ownerRef {
+				stmt.at.unsafe("不能通过返回值移交借用的独占指针")
+			}
 			if t.mode == referenceForm && p.obj == nil {
 				stmt.at.unsafe("不能返回空引用")
 			}
@@ -108,7 +148,10 @@ func (s *proofState) returned(stmt *statement) paths {
 				stmt.at.fail("返回值的数组类型不一致")
 			}
 			if p.obj != nil {
-				if p.obj.k != t.k || p.ro && !t.readonly {
+				if t.mode == referenceForm && !p.obj.matches(t) {
+					stmt.at.unsafe("返回引用的类型转换会产生临时对象")
+				}
+				if !p.obj.matches(t) || p.ro && !t.readonly {
 					stmt.at.unsafe("返回指针的类型或只读约束不一致")
 				}
 				q.access(stmt.at, p, !t.readonly)

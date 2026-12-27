@@ -36,11 +36,11 @@ kaede run --project examples/kcc --release --kcc --frozen -v
 
 在 `build`、`run` 和 `test` 中，`--kcc` 按源文件启用内置编译器。工程默认沿用原来的构建方式。要单独生成目标文件，请用 `kaede compile`。可用参数、回退条件和链接要求见 [KCC 设计与使用说明](internal/kcc/README.md)。
 
-要检查堆分配、动态下标和跨函数借用，可以运行[内存检查示例](examples/kcc/memory/kaede.toml)。C 函数分配并初始化数组，C++ 入口用两段只读视图求和，在最后一次读取后释放内存。程序成功时以状态码 0 退出。
+要检查堆分配、动态下标和跨函数借用，可使用[独立检查器](cmd/kcc/README.md)或 Kaede。[内存检查示例](examples/kcc/memory/kaede.toml)已在 `[project]` 中启用 `memory-safe = true`。C 函数分配并初始化数组，C++ 入口用两段只读视图求和，在最后一次读取后释放内存。程序成功时以状态码 0 退出。
 
 ```sh
 kaede compile --check-only examples/kcc/memory/src/sequence.c examples/kcc/memory/src/main.cpp --json
-kaede run --project examples/kcc/memory --release --memory-safe --frozen
+kaede run --project examples/kcc/memory --release --frozen --compiler auto
 kaede compile examples/kcc/lookup.c --memory-safe --backend builtin -o .kaede/lookup.o
 ```
 
@@ -216,6 +216,12 @@ kaede-vm --wasm-cache guide.wasm
 每次运行仍会检查模块、导入和权限。引擎选择只在启动前发生，每次调用只执行一次应用。多线程模块始终使用编译器。
 
 缓存位于 Windows 的 `%LOCALAPPDATA%\kaede-wasm-v1` 或 Linux 的 `$XDG_CACHE_HOME/kaede-wasm-v1`。Linux 未设置 `XDG_CACHE_HOME` 时使用 `~/.cache/kaede-wasm-v1`。这个目录与工程的 `--cache-dir` 分开。**请保持缓存私有，禁止向应用挂载缓存目录、其父目录或子目录。** 清理前先退出使用缓存的进程，移除 `kaede-wasm-v1` 后可重新生成缓存。
+
+## 3.0.0-dev.43 KCC 编译期内存安全整合版
+
+2026-12-28，KCC 将局部借用、堆所有权、动态下标和跨文件生命周期检查整合到[同一个检查器](internal/kcc/README.md#memory-safe)。新增 C 数组形参的容量检查、定长视图、`std::array`、范围循环和[通过输出参数移交堆数组](examples/kcc/output.cpp)的检查。工程可在清单中开启严格模式，既有工程默认设置不变。
+
+独立检查器只做静态分析。Windows 和 Linux 均通过命令行及工程回归，覆盖四种目标平台。检查限于可见调用路径和受支持的整数缓冲区，无法证明安全时会停止。
 
 ## 3.0.0-dev.39 堆所有权、动态下标与跨函数借用
 

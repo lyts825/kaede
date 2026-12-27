@@ -2,68 +2,89 @@
 
 KCC 把 C 和 C++ 中的整数函数直接编译成 x86-64 或单线程 WebAssembly（Wasm）目标文件。一个源文件连同它包含的头文件称为一个翻译单元。Kaede 逐个选择编译器，最后用同一套工具链链接整个程序。
 
-KCC 位于 Go 的 `internal/kcc` 包中。它只随 Kaede 提供，不安装全局驱动，不改系统 `PATH`，也不接管 `CC` 或 `CXX`。
+KCC 位于 Go 的 `internal/kcc` 包中。Kaede 使用它检查和编译源文件。独立的 `kcc` 命令只提供编译期内存检查，无需安装外部工具链。两种入口都不会修改系统 `PATH`，也不接管 `CC` 或 `CXX`。
 
 <a id="memory-safe"></a>
 
 ## 在编译期检查内存访问
 
-在仓库根目录运行下面两条命令。第一条联合检查 C 和 C++ 两个文件，不生成目标文件，也不执行程序。第二条检查、编译并运行[同一工程](../../examples/kcc/memory/kaede.toml)。
+从仓库根目录构建[独立检查器](../../cmd/kcc/README.md)。在 Windows 上用 `go build -o kcc.exe ./cmd/kcc`，在 Linux 上用 `go build -o kcc ./cmd/kcc`。也可以使用已构建的程序。以下命令假定 `kcc` 已在当前命令搜索路径中。
+
+```sh
+kcc examples/kcc/memory/src/sequence.c examples/kcc/memory/src/main.cpp --json
+kcc examples/kcc/output.cpp
+```
+
+第一条命令联合检查两个文件。[C 函数](../../examples/kcc/memory/src/sequence.c)先限制分配长度，再倒序填入 1 至 32。分配失败时返回空指针。[C++ 入口](../../examples/kcc/memory/src/main.cpp)判空后，用 `first<16>()` 和 `last<16>()` 取得两个只读视图，分别求和。最后一次读取完成后，调用方释放数组。两段之和为 528 时程序以状态码 0 退出。
+
+第二条命令检查[输出参数示例](../../examples/kcc/output.cpp)。`double_samples` 从 `std::array` 读取 4 个值，依次写入独占缓冲区。函数通过 `release()` 移交所有权，调用方遍历定长 `std::span` 后释放数组。将 `release()` 改为 `get()` 会让输出指针指向函数返回时即将释放的内存，严格检查会拒绝该程序。
+
+### 在工程中启用检查
+
+在 `kaede.toml` 的 `[project]` 中设置 `memory-safe = true`。工作区根清单的设置适用于全部构建计划。成员包也可以为包含自己的计划开启检查。成员不能关闭根清单已开启的检查。
+
+```toml
+[project]
+memory-safe = true
+```
+
+[混合示例](../../examples/kcc/memory/kaede.toml)已启用此设置。使用同一源码版本构建的 Kaede 运行以下命令。第一条只分析源码。第二条选择本机的 C/C++ 工具链，编译并运行示例，需要支持 C++20 的标准库。第三条用内置后端编译[受边界条件保护的查表函数](../../examples/kcc/lookup.c)。
 
 ```sh
 kaede compile --check-only examples/kcc/memory/src/sequence.c examples/kcc/memory/src/main.cpp --json
-kaede run --project examples/kcc/memory --release --memory-safe --frozen
-```
-
-[分配函数](../../examples/kcc/memory/src/sequence.c)先限制元素个数，再分配并填入整数 1 至 6。分配失败时返回空指针。[调用方](../../examples/kcc/memory/src/main.cpp)先判空，再用 `std::span` 把数组分成两段，分别求和。最后一次读取完成后，调用方释放内存。两段之和等于 21 时程序以状态码 0 退出。
-
-要单独试用内置后端，可以编译[动态下标示例](../../examples/kcc/lookup.c)和[局部借用示例](../../examples/kcc/borrow.c)。
-
-```sh
+kaede run --project examples/kcc/memory --release --frozen --compiler auto
 kaede compile examples/kcc/lookup.c --memory-safe --backend builtin -o .kaede/lookup.o
-kaede compile examples/kcc/borrow.c --memory-safe -o .kaede/borrow.o
 ```
 
-`channel_limit` 在读数组前排除了负数和大于等于 4 的下标。去掉判断后，KCC 无法证明每次读取都在数组内，严格检查会停止。借用示例先通过只读指针 `current` 比较价格，最后一次读取后再通过 `remaining` 修改价格。两次借用可以写在同一个代码块中。
+`channel_limit` 在读取前排除负数和大于等于 4 的下标。去掉判断后，KCC 无法证明每次读取都在数组内。另一个[局部借用示例](../../examples/kcc/borrow.c)先通过只读指针 `current` 比较价格，最后一次读取后再通过 `remaining` 修改价格。两次借用可以写在同一个代码块中。
 
 ### 检查规则
 
 | 对象或操作 | KCC 检查什么 |
 | --- | --- |
 | 整数、数组元素 | 每条到达读取位置的路径都要先初始化。复合赋值和自增减会读取原值 |
-| 指针、C++ 引用 | 同一范围允许多个只读借用，写入要求独占访问。借用可在最后一次使用后结束。移交可写借用后不能继续用旧变量 |
-| `malloc`、`calloc`、`realloc`、`free` | 检查分配大小、空指针、未初始化读取、泄漏、重复释放和释放后使用。`realloc` 失败时旧对象仍有效，成功时旧指针失效 |
-| `new`、`new[]`、`std::unique_ptr` | 区分 `delete` 和 `delete[]`，检查析构、`std::move`、`get`、`release` 和 `reset` 对借用和所有权的影响 |
-| 动态下标 | 依据分支、短路条件和循环证明 `0 <= i && i < n`。下标、长度或其别名改变后重新判断。C 变长栈数组需要证明长度在 1 至 4096 之间 |
-| `std::vector`、`std::span` | 容器按当前元素数检查，预留容量不会增加元素。切片按自己的长度检查，修改容器结构时检查尚在使用的借用 |
+| 指针、C++ 引用 | 同一范围允许多个只读借用，写入要求独占访问。借用可以在最后一次使用后结束。移交可写借用后不能继续用旧变量 |
+| `malloc`、`calloc`、`realloc`、`free` | 检查分配大小、空指针、未初始化读取、泄漏、重复释放和释放后使用。按计算字节数时的长度判断容量。`realloc` 失败时旧对象仍有效，成功时旧指针失效 |
+| `new`、`new[]`、`std::unique_ptr` | 区分 `delete` 和 `delete[]`。检查析构、`std::move`、`get`、`release`、`reset` 和独占指针引用。`make_unique_for_overwrite` 返回的整数缓冲区须先写后读 |
+| 动态下标 | 依据分支、短路条件和循环证明 `0 <= i && i < n`。下标、长度或其别名改变后重新判断。C 变长栈数组的长度必须在 1 至 4096 之间 |
+| 分段初始化 | 根据循环的起点、终点、步长和提前退出路径判断已写入的区间。`i < n - 1` 的正向循环不能证明末项已初始化 |
+| C 数组形参 | 对 `int a[static n]` 检查非空和最小容量。以命名长度为边界检查函数体。普通 `int a[4]` 仍按指针处理 |
+| `std::vector`、`std::span` | 容器按当前元素数检查。预留容量不会增加元素。切片按自己的长度检查。定长视图还要证明长度匹配 |
+| `std::array`、范围 `for` | 区分值复制和引用，复制前检查所有元素。允许用 `fill` 或逐项写入来初始化数组。遍历期间不能使迭代器或借用失效 |
 | `memcpy`、`memmove`、`memset` | 按完整整数元素检查范围。复制源必须已初始化，`memcpy` 还要求源与目标不重叠 |
-| 函数调用 | 结合实参的来源、长度和所有权检查函数体，跟踪返回的借用和被调方的释放。拒绝返回局部对象的地址、引用或视图 |
+| 函数调用 | 按实参来源、长度和所有权检查函数体，跟踪借用、释放及返回值。拒绝让局部对象或临时对象的地址、引用或视图逃逸 |
 
-例如，下面的 `read_after_drop` 在 `drop` 释放内存后读取了第一个元素。即便两个函数分别位于不同的文件，联合检查也能识别这次访问。要保留原值，可以先用整数变量保存 `p[0]`，再调用 `drop`。
+### 通过输出参数移交堆内存
+
+C 的 `T **out` 需要传入具名指针的地址，C++ 的 `T *&out` 需要传入具名指针。调用期间被调方独占这个指针变量。KCC 按每条返回路径跟踪其内容。指针变量本身的地址有效，不代表其中保存的指针已初始化或非空。
 
 ```c
 #include <stdlib.h>
 
-void drop(int *p) {
-    free(p);
+static void make_buffer(int **out) {
+    *out = calloc(4, sizeof **out);
 }
 
-int read_after_drop(void) {
-    int *p = calloc(4, sizeof *p);
+int read_last(void) {
+    int *p;
+    make_buffer(&p);
     if (!p) return 0;
-    drop(p);
-    return p[0];
+    int value = p[3];
+    free(p);
+    return value;
 }
 ```
 
+把 `p[3]` 改为 `p[4]` 会越界。把 `free(p)` 移到读取之前会触发释放后使用。通过输出参数释放旧对象后，应将其置空或写入有效的新值。同一指针变量不能同时传给两个输出参数。检查器不支持任意多级指针运算。
+
 ### 选择检查方式
 
-- `compile --check-only` 接收一个或多个源文件，不能指定 `-o`。调用其他文件中的函数时，要同时提供定义。`--json` 的成功结果包含 `"backend": "analysis"` 和 `"memory_checked": true`。
-- `compile file.c --memory-safe` 检查单个文件。内置后端可以直接生成部分整数函数的目标文件。堆分配或函数调用等写法通过检查后，Kaede 会将已检查的源码副本交给原生工具链。加上 `--backend builtin` 可限定只用内置后端。严格检查不能与单文件的 `--backend native` 或 `--compiler` 同用。
-- `build`、`run` 和 `test` 加上 `--memory-safe` 后，构建器在复用缓存前联合检查每个链接目标的工作区源码，并核对源码摘要。工程可以用 `--compiler` 选择原生工具链。外部依赖和系统库不在检查范围内。
+- 独立 `kcc` 与 `kaede compile --check-only` 都接收一个或多个文件，严格检查但不执行程序。跨文件调用要同时提供定义。`--json` 的成功结果包含 `"backend": "analysis"` 和 `"memory_checked": true`。
+- `kaede compile file.c --memory-safe` 检查单个文件。内置后端可以直接生成部分整数函数的目标文件。堆分配或函数调用等写法通过检查后，Kaede 会将已检查的源码副本交给原生工具链。加上 `--backend builtin` 可限定只用内置后端。严格检查不能与单文件的 `--backend native` 或 `--compiler` 同用。
+- `kaede build`、`run` 和 `test` 可以用 `--memory-safe` 临时开启检查。构建器在复用缓存前联合检查每个链接目标的工作区源码，并核对源码摘要。工程可以用 `--compiler` 选择原生工具链。由 Kaede 管理的 CMake 原生构建也会读取工作区根清单的设置。外部依赖和系统库不在检查范围内。
 - 仅使用 `--kcc` 的混合工程和默认的单文件编译允许原生工具链接手不支持的写法。KCC 报告 `KCC_MEMORY_SAFETY` 时会停止编译。需要对无法证明安全的访问也报错时，请用严格模式。
 
-**适用范围**　检查面向整数及其一维缓冲区。KCC 识别部分标准头文件和常用操作，不展开自定义宏，不支持任意类型转换、递归、重载或缺少定义的外部调用。没有可见调用方时，KCC 无法推断裸指针参数的容量与生命周期。单个文件最多 1 MiB，联合检查最多 1024 个文件、16 MiB。超过分析预算或遇到不支持的写法时，严格模式报告 `KCC_UNSUPPORTED`。失败时不会覆盖原有目标文件。
+**适用范围**　检查面向整数及其一维缓冲区。KCC 识别部分标准头文件和常用操作，不展开自定义宏，不支持任意类型转换、递归、重载或缺少定义的外部调用。没有可见调用方时，KCC 无法推断裸指针参数的容量与生命周期。单个文件最多 1 MiB，联合检查最多 1,024 个文件、16 MiB。超过分析预算或遇到不支持的写法时，严格模式报告 `KCC_UNSUPPORTED`。失败时不会覆盖原有目标文件。
 
 检查结论限于给定源码、目标平台和可见调用路径。原生工具链仍会检查语言和链接规则。外部调用方、并发访问和完整 C/C++ 语义超出检查范围，不能据此推断程序具有 Rust 安全代码的全部保证。
 

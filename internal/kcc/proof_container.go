@@ -2,7 +2,9 @@ package kcc
 
 import "slices"
 
-func containerType(m form) bool { return m == vectorForm || m == vectorRefForm || m == spanForm }
+func containerType(m form) bool {
+	return m == vectorForm || m == vectorRefForm || m == spanForm || isFixedArray(m)
+}
 
 func (p view) extent(m contents) number {
 	if p.limited {
@@ -37,6 +39,9 @@ func (s *proofState) newVector(v *variable, m contents) {
 }
 
 func (s *proofState) containerView(at token, t proofType, v value) view {
+	if t.mode == fixedArrayRefForm {
+		matchFixedArray(at, t, v)
+	}
 	if t.mode == vectorRefForm && v.typ.mode != vectorForm && v.typ.mode != vectorRefForm {
 		at.fail("vector 引用必须绑定到具名 vector")
 	}
@@ -44,7 +49,7 @@ func (s *proofState) containerView(at token, t proofType, v value) view {
 		at.fail("span 需要数组、容器或明确长度的指针")
 	}
 	p := v.ref
-	if p.obj == nil || p.obj.k != t.k {
+	if !p.obj.matches(t) {
 		at.fail("容器元素类型不一致")
 	}
 	if p.ro && !t.readonly {
@@ -53,9 +58,15 @@ func (s *proofState) containerView(at token, t proofType, v value) view {
 	if v.typ.mode == vectorForm && v.from == nil {
 		at.unsafe("不能借用临时 vector，完整表达式结束后它将析构")
 	}
+	if v.typ.mode == fixedArrayForm && v.from == nil {
+		at.unsafe("不能借用临时 array，完整表达式结束后它将析构")
+	}
 	m := s.access(at, p, !t.readonly)
 	if t.mode == spanForm {
 		p.limit, p.limited = p.extent(m), true
+		if t.staticExtent && !s.equal(p.limit, num(t.extent)) {
+			at.unsafe("无法证明视图长度与 span 的静态长度 %d 一致", t.extent)
+		}
 	}
 	p.ro = t.readonly
 	return p
@@ -63,8 +74,14 @@ func (s *proofState) containerView(at token, t proofType, v value) view {
 
 func (s *proofState) bindContainer(at token, dst *variable, v value) {
 	t := dst.typ
+	if t.mode == fixedArrayForm {
+		m := s.copyFixedArray(at, t, v)
+		p := s.stackCell(dst, m.length, true)
+		s.mem[p.obj] = m
+		return
+	}
 	if t.mode == vectorForm {
-		if v.typ.mode != vectorForm && v.typ.mode != vectorRefForm || v.ref.obj == nil || t.k != v.ref.obj.k {
+		if v.typ.mode != vectorForm && v.typ.mode != vectorRefForm || !v.ref.obj.matches(t) {
 			at.fail("vector 需要同类型的初始值")
 		}
 		m := s.access(at, v.ref, false)
@@ -72,13 +89,26 @@ func (s *proofState) bindContainer(at token, dst *variable, v value) {
 		return
 	}
 	p := s.containerView(at, t, v)
-	p.via = &loan{parent: p.via, at: at}
+	p.via = &loan{parent: p.via, at: s.site(at)}
 	s.vars[dst] = cell{ref: p, ready: true, active: true}
 }
 
 func (s *proofState) declareContainer(stmt *statement) paths {
 	v, e := stmt.v, stmt.x
 	t := v.typ
+	if t.mode == fixedArrayForm && (e == nil || e.op == "list") {
+		return s.declareFixedArray(v, e)
+	}
+	if t.mode == spanForm && (e == nil || e.op == "list" && len(e.args) == 0) {
+		if t.staticExtent && t.extent != 0 {
+			v.at.unsafe("非空的定长 span 需要绑定到有效的存储区域")
+		}
+		// A default-constructed span has no dependency on a local owner.
+		obj := &region{at: s.site(v.at), label: v.at.s, k: t.k, nativeLong: t.nativeLong, array: true}
+		s.mem[obj] = contents{all: true}
+		s.vars[v] = cell{ready: true, ref: view{obj: obj, ro: t.readonly, limited: true}}
+		return paths{s}
+	}
 	if t.mode == vectorForm && (e == nil || e.op == "list" || e.op == "construct" && (len(e.args) != 1 || e.args[0].v == nil || !containerType(e.args[0].v.typ.mode))) {
 		m := contents{all: true, length: num(0)}
 		if e != nil && e.op == "list" {
@@ -90,10 +120,12 @@ func (s *proofState) declareContainer(stmt *statement) paths {
 			if len(e.args) < 1 || len(e.args) > 2 {
 				e.at.fail("vector 构造需要长度和可选初始值")
 			}
-			m.length = s.integer(e.args[0])
+			n := s.integer(e.args[0])
+			initial := constantNumber(t.k, 0)
 			if len(e.args) == 2 {
-				s.integer(e.args[1])
+				initial = s.convertNumber(s.integer(e.args[1]), t.k)
 			}
+			m = s.initialElements(e.at, n, initial, nil)
 		}
 		s.checkCount(v.at, m.length, t.k, false)
 		s.newVector(v, m)
@@ -104,7 +136,14 @@ func (s *proofState) declareContainer(stmt *statement) paths {
 	}
 	if e.op == "construct" || e.op == "list" {
 		if t.mode == spanForm && len(e.args) == 2 {
-			source := s.plain(e.args[0])
+			if e.args[0].effects {
+				e.at.fail("请先保存指针，再构造 span")
+			}
+			sources := s.sliceSource(e.args[0], proofType{})
+			if len(sources) != 1 || sources[0].s != s {
+				e.at.fail("请先保存多路径指针，再构造 span")
+			}
+			source := sources[0].v
 			if source.typ.mode != arrayForm && source.typ.mode != pointerForm {
 				e.at.fail("span 的初始值需要指针或数组和元素数")
 			}
@@ -130,21 +169,31 @@ func (s *proofState) declareContainer(stmt *statement) paths {
 }
 
 func (s *proofState) returnContainer(at token, t proofType, v value) value {
+	if t.mode == fixedArrayForm {
+		m := s.copyFixedArray(at, t, v)
+		obj := &region{at: s.site(at), label: "array", k: t.k, nativeLong: t.nativeLong, array: true}
+		s.mem[obj] = m
+		return value{typ: t, ref: view{obj: obj, ro: t.readonly}}
+	}
 	if t.mode != vectorForm {
 		return value{typ: t, ref: s.containerView(at, t, v)}
 	}
-	if v.typ.mode != vectorForm && v.typ.mode != vectorRefForm || v.ref.obj == nil || t.k != v.ref.obj.k {
+	if v.typ.mode != vectorForm && v.typ.mode != vectorRefForm || !v.ref.obj.matches(t) {
 		at.fail("vector 返回值类型不一致")
 	}
 	m := s.access(at, v.ref, false)
-	obj := &region{at: at, label: "vector", k: t.k, array: true}
+	obj := &region{at: s.site(at), label: "vector", k: t.k, nativeLong: t.nativeLong, array: true}
 	s.mem[obj] = m
 	return value{typ: t, ref: view{obj: obj, ro: t.readonly}}
 }
 
 func (s *proofState) container(e *expression) (view, contents) {
+	if e.x.op == "first" || e.x.op == "last" || e.x.op == "subspan" {
+		p := s.plain(e.x).ref
+		return p, s.object(e.at, p)
+	}
 	if e.x.op != "name" || !containerType(e.x.v.typ.mode) {
-		e.at.fail("%s 需要具名 vector 或 span", e.op)
+		e.at.fail("%s 需要具名 array、vector 或 span", e.op)
 	}
 	p := s.named(e.at, e.x.v).ref
 	return p, s.object(e.at, p)
@@ -194,9 +243,15 @@ func (s *proofState) containerMethod(e *expression) []outcome {
 		if !s.less(num(0), n, true) {
 			at.fail("空容器的 data() 可能为空指针，请先检查 empty()")
 		}
-		return s.single(value{typ: proofType{mode: pointerForm, k: p.obj.k, readonly: p.ro}, ref: p})
+		return s.single(value{typ: p.pointerType(), ref: p})
 	}
-	if e.x.v.typ.mode == spanForm {
+	if e.op == "fill" {
+		return s.fillFixedArray(e, p)
+	}
+	if e.x.v != nil && isFixedArray(e.x.v.typ.mode) {
+		at.fail("std::array 长度固定，不能使用 %s", e.op)
+	}
+	if e.x.v == nil || e.x.v.typ.mode == spanForm {
 		at.fail("span 不拥有底层元素，不能改变长度")
 	}
 	// Structural changes require exclusive access to the complete allocation,

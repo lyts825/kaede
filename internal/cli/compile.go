@@ -13,6 +13,7 @@ import (
 
 	"kaede/internal/build"
 	"kaede/internal/kcc"
+	kccinput "kaede/internal/kcc/input"
 	"kaede/internal/platform"
 	"kaede/internal/toolchain"
 )
@@ -63,7 +64,7 @@ func compileCommand(ctx context.Context, cmd command, args []string, inv Invocat
 		result.Backend, result.Compiler = "builtin", "kcc"
 		result.Fallback = objectNativeReason(req)
 		if result.Fallback == "" {
-			source, readErr := readObjectSource(req.Source)
+			source, readErr := kccinput.ReadFile(req.Source)
 			if readErr != nil {
 				return phase("BUILD_FAILED", readErr)
 			}
@@ -134,50 +135,13 @@ func compileCommand(ctx context.Context, cmd command, args []string, inv Invocat
 	return err
 }
 
-func readObjectSource(path string) ([]byte, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	data, err := io.ReadAll(io.LimitReader(file, kcc.MaxSourceBytes+1))
-	if err = errors.Join(err, file.Close()); err != nil {
-		return nil, err
-	}
-	return data, nil
-}
-
 func checkOnly(ctx context.Context, o options, req build.ObjectOptions, result objectResult, out io.Writer) error {
-	var sources []kcc.Source
-	total := 0
-	for _, name := range o.positional {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		path, err := filepath.Abs(name)
-		if err != nil {
-			return err
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return usageError("输入必须是普通文件 %q", path)
-		}
-		data, err := readObjectSource(path)
-		if err != nil {
-			return err
-		}
-		cpp := filepath.Ext(path) != ".c"
-		if len(o.positional) == 1 {
-			cpp = req.Language == "c++"
-		}
-		result.Sources = append(result.Sources, path)
-		sources = append(sources, kcc.Source{Name: path, Data: data, CPP: cpp})
-		total += len(data)
-		if len(data) > kcc.MaxSourceBytes || total > kcc.MaxProgramBytes || len(sources) > kcc.MaxProgramSources {
-			break
-		}
+	sources, err := kccinput.Program(ctx, o.positional, req.Language)
+	if err != nil {
+		return err
+	}
+	for _, src := range sources {
+		result.Sources = append(result.Sources, src.Name)
 	}
 	if err := kcc.CheckProgram(sources, result.Target); err != nil {
 		return phase("BUILD_FAILED", err)

@@ -1,20 +1,42 @@
 package kcc
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 )
+
+// A call may have returned long before a stale alias is read. Keep the
+// translation unit with each event, independently of the current call stack.
+type proofSite struct {
+	token
+	file string
+}
+
+func (s *proofState) site(at token) proofSite { return proofSite{at, s.c.file} }
+
+func (at proofSite) String() string {
+	if at.file == "" {
+		return fmt.Sprintf("%d:%d", at.line, at.column)
+	}
+	return fmt.Sprintf("%s:%d:%d", at.file, at.line, at.column)
+}
 
 // Regions represent actual objects, including stack cells, not pointer names.
 // Each successful allocation creates a distinct identity. A pointer retains
 // its identity even after another path through a helper has freed the object.
 type region struct {
-	at            token
+	at            proofSite
 	label, family string // empty family for automatic storage
 	k             kind
+	nativeLong    bool
 	array         bool
 	vector        bool
 	logical       bool
+}
+
+func (r *region) matches(t proofType) bool {
+	return r != nil && r.k == t.k && r.nativeLong == t.nativeLong
 }
 
 type element struct{ index, n number }
@@ -25,12 +47,12 @@ type contents struct {
 	prefix  number // elements [0, prefix) definitely initialized
 	entries []element
 	written []segment
-	freed   token
+	freed   proofSite
 }
 
 type loan struct {
 	parent *loan
-	at     token
+	at     proofSite
 }
 type view struct {
 	obj     *region
@@ -40,10 +62,16 @@ type view struct {
 	one, ro bool
 	via     *loan
 }
+
+func (p view) pointerType() proofType {
+	return proofType{mode: pointerForm, k: p.obj.k, nativeLong: p.obj.nativeLong, readonly: p.ro}
+}
+
 type cell struct {
 	ref                  view
 	ready, moved, active bool
 	owns, canFree        bool
+	movedAt              proofSite
 }
 
 type value struct {
@@ -100,7 +128,7 @@ func (s *proofState) fork(at token) *proofState {
 func (s *proofState) retire(live liveSet) {
 	f := s.c.stack[len(s.c.stack)-1]
 	for v, b := range s.vars {
-		if b.active && !live[v] && v.fn == f {
+		if b.active && !live[v] && v.fn == f && v.output == noOutput {
 			b.active = false
 			s.vars[v] = b
 		}
@@ -113,10 +141,10 @@ func (s *proofState) object(at token, p view) contents {
 	}
 	m, ok := s.mem[p.obj]
 	if !ok {
-		at.unsafe("%s 的生命周期已经结束，不能使用悬垂指针", p.obj.label)
+		at.unsafe("%s 的生命周期已经结束，不能使用悬垂指针（声明于 %s）", p.obj.label, p.obj.at)
 	}
 	if m.freed.s != "" {
-		at.unsafe("%s 已在 %d:%d 释放，不能释放后使用", p.obj.label, m.freed.line, m.freed.column)
+		at.unsafe("%s 已在 %s 释放，不能释放后使用", p.obj.label, m.freed)
 	}
 	return m
 }
@@ -124,7 +152,7 @@ func (s *proofState) object(at token, p view) contents {
 func (s *proofState) named(at token, v *variable) cell {
 	b := s.vars[v]
 	if b.moved {
-		at.unsafe("%s 的所有权或可变借用已移交", v.at.s)
+		at.unsafe("%s 的所有权或可变借用已移交（移交于 %s）", v.at.s, b.movedAt)
 	}
 	if !b.ready {
 		at.unsafe("%s 尚未初始化", v.at.s)
@@ -147,7 +175,7 @@ func (s *proofState) overlap(a, b view) bool {
 		if p.one {
 			length = num(1)
 		}
-		return s.offset(p.obj.at, p.index, length)
+		return s.offset(p.obj.at.token, p.index, length)
 	}
 	return !s.less(end(a), b.index, false) && !s.less(end(b), a.index, false)
 }
@@ -173,7 +201,7 @@ func (s *proofState) access(at token, p view, write bool) contents {
 		if !b.active || b.moved || !write && b.ref.ro || !s.overlap(b.ref, p) || ancestor(b.ref.via, p.via) {
 			continue
 		}
-		at.unsafe("访问 %s 与 %s 的借用冲突（%d:%d）", p.obj.label, v.at.s, v.at.line, v.at.column)
+		at.unsafe("访问 %s 与 %s 的借用冲突（借用于 %s）", p.obj.label, v.at.s, b.ref.via.at)
 	}
 	return m
 }
@@ -267,7 +295,7 @@ func (s *proofState) store(at token, p view, n number) {
 }
 
 func (s *proofState) stackCell(v *variable, length number, all bool) view {
-	obj := &region{at: v.at, label: v.at.s, k: v.typ.k, logical: v.typ.logical, array: v.typ.mode == arrayForm}
+	obj := &region{at: s.site(v.at), label: v.at.s, k: v.typ.k, nativeLong: v.typ.nativeLong, logical: v.typ.logical, array: v.typ.mode == arrayForm || v.typ.mode == fixedArrayForm}
 	p := view{obj: obj, one: !obj.array, ro: v.typ.readonly}
 	s.vars[v] = cell{ref: p, ready: true}
 	s.mem[obj] = contents{length: length, all: all}
@@ -279,6 +307,9 @@ func (s *proofState) take(at token, v value) {
 		return
 	}
 	b := s.named(at, v.from)
+	if v.from.typ.ownerRef {
+		at.unsafe("不能移交借用的独占指针 %s", v.from.at.s)
+	}
 	if v.from.typ.mode == uniqueForm && !v.transfer {
 		at.unsafe("独占指针 %s 需要 std::move 才能移交", v.from.at.s)
 	}
@@ -286,6 +317,7 @@ func (s *proofState) take(at token, v value) {
 		at.unsafe("不能移交只读独占指针")
 	}
 	b.moved, b.active, b.owns, b.canFree = true, false, false, false
+	b.movedAt = s.site(at)
 	s.vars[v.from] = b
 }
 
@@ -309,7 +341,7 @@ func (s *proofState) bind(at token, dst *variable, v value, param bool) {
 				at.unsafe("%s 尚未初始化，不能借用", p.obj.label)
 			}
 		}
-		if p.obj.k != t.k {
+		if !p.obj.matches(t) {
 			at.fail("指针 %s 与对象的元素类型不同", dst.at.s)
 		}
 		if p.ro && !t.readonly {
@@ -318,6 +350,19 @@ func (s *proofState) bind(at token, dst *variable, v value, param bool) {
 	}
 	b := cell{ref: p, ready: true}
 	switch {
+	case t.ownerRef:
+		if !param || v.typ.mode != uniqueForm || v.typ.slice != t.slice || v.typ.k != t.k || v.typ.nativeLong != t.nativeLong || v.from == nil || v.transfer {
+			at.fail("独占指针引用需要同类型的具名所有者")
+		}
+		if v.typ.fixed && !t.fixed {
+			at.unsafe("不能通过 %s 去掉独占指针的只读约束", dst.at.s)
+		}
+		if p.obj != nil {
+			s.access(at, p, !t.readonly)
+			b.ref.ro = t.readonly
+			b.ref.via = &loan{parent: p.via, at: s.site(at)}
+			b.active = true
+		}
 	case t.mode == uniqueForm:
 		if p.obj != nil {
 			family := "new"
@@ -347,9 +392,13 @@ func (s *proofState) bind(at token, dst *variable, v value, param bool) {
 		}
 		s.access(at, p, !t.readonly)
 		b.ref.ro = t.readonly
-		b.ref.via = &loan{parent: p.via, at: at}
+		b.ref.via = &loan{parent: p.via, at: s.site(at)}
 		b.active = true
 		b.canFree = param && !t.readonly && t.mode == pointerForm && v.canFree
+	}
+	if dst.output != noOutput && !b.owns {
+		// A forwarded loan cannot turn into an owning pointer on return.
+		b.canFree = false
 	}
 	s.vars[dst] = b
 }
@@ -363,13 +412,13 @@ func (s *proofState) dropOwner(at token, v *variable, b cell) {
 		return
 	}
 	if v.typ.mode != uniqueForm {
-		at.unsafe("堆对象 %s 在此路径未释放，%s 将丢失所有权（分配于 %d:%d）", b.ref.obj.label, v.at.s, b.ref.obj.at.line, b.ref.obj.at.column)
+		at.unsafe("堆对象在此路径未释放，%s 将丢失所有权（分配于 %s）", v.at.s, b.ref.obj.at)
 	}
 	if s.flow == "return" && s.result.ref.obj == b.ref.obj {
 		at.unsafe("返回的借用指向即将析构的独占指针 %s", v.at.s)
 	}
 	s.access(at, b.ref, true)
-	m.freed = at
+	m.freed = s.site(at)
 	s.mem[b.ref.obj] = m
 }
 
@@ -383,13 +432,17 @@ func (s *proofState) leave(block *statement) {
 	}
 	for i := len(block.vars) - 1; i >= 0; i-- {
 		v := block.vars[i]
+		if v.output != noOutput {
+			// The caller owns the binding. Validate it after all locals die.
+			continue
+		}
 		b, ok := s.vars[v]
 		if !ok {
 			continue
 		}
 		delete(s.vars, v)
 		s.dropOwner(at, v, b)
-		if v.typ.mode != numberForm && v.typ.mode != arrayForm && v.typ.mode != vectorForm {
+		if v.typ.mode != numberForm && v.typ.mode != arrayForm && v.typ.mode != fixedArrayForm && v.typ.mode != vectorForm {
 			continue
 		}
 		if s.flow == "return" && s.result.ref.obj == b.ref.obj {

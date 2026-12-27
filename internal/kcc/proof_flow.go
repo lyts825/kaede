@@ -65,6 +65,9 @@ func (s *proofState) execute(stmt *statement) paths {
 			if o.v.owns && o.v.from == nil {
 				stmt.at.unsafe("忽略了需要释放的堆对象，返回值没有所有者")
 			}
+			if o.v.ref.obj != nil {
+				o.s.object(stmt.at, o.v.ref)
+			}
 			out = append(out, o.s)
 		}
 		return out
@@ -149,26 +152,48 @@ func (s *proofState) declareArray(stmt *statement) paths {
 		}
 		// No partially initialized array is visible while the expressions
 		// are evaluated. Build a fresh table without duplicating snapshots.
-		m := s.mem[p.obj]
-		m.entries = make([]element, len(e.args))
-		for i, a := range e.args {
-			m.entries[i] = element{num(int64(i)), s.convertNumber(s.integer(a), v.typ.k)}
-		}
-		m.all = true
-		s.mem[p.obj] = m
+		s.mem[p.obj] = s.initialElements(e.at, n, constantNumber(v.typ.k, 0), e.args)
 	}
 	return paths{s}
+}
+
+// Track omitted values as well as explicit initializers for small buffers.
+// Never allocate a table proportional to a user-controlled heap size.
+func (s *proofState) initialElements(at token, length, fill number, args []*expression) contents {
+	count := len(args)
+	if n, ok := s.exact(length); ok && n >= int64(count) && n <= 128 {
+		count = int(n)
+	}
+	s.c.charge(at, count)
+	m := contents{length: length, all: true, entries: make([]element, count)}
+	for i := range m.entries {
+		n := fill
+		if i < len(args) {
+			n = s.convertNumber(s.integer(args[i]), fill.k)
+		}
+		m.entries[i] = element{num(int64(i)), n}
+	}
+	return m
 }
 
 func (s *proofState) assign(stmt *statement) paths {
 	lhs, rhs := stmt.x, stmt.y
 	at := stmt.at
-	if v := lhs.v; v != nil && (v.typ.mode == pointerForm || v.typ.mode == uniqueForm) {
+	if lhs.op == "slot" {
+		at.fail("只能通过 *%s 修改调用方的指针，不能重定向输出参数本身", lhs.v.at.s)
+	}
+	if v := lhs.v; v != nil && isFixedArray(v.typ.mode) {
+		return s.assignFixedArray(stmt, v)
+	}
+	if v := lhs.v; v != nil && (v.typ.mode == pointerForm || v.typ.mode == uniqueForm || v.typ.mode == spanForm) {
 		if stmt.op != "=" {
 			at.fail("不支持指针算术")
 		}
+		if v.typ.ownerRef {
+			at.unsafe("不能给借用的独占指针 %s 重新赋值", v.at.s)
+		}
 		if v.typ.fixed {
-			at.unsafe("不能给常量指针 %s 重新赋值", v.at.s)
+			at.unsafe("不能给常量指针或视图 %s 重新赋值", v.at.s)
 		}
 		var out paths
 		for _, o := range s.eval(rhs, v.typ) {

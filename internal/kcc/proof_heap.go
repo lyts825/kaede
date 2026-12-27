@@ -25,6 +25,33 @@ func (s *proofState) checkCount(at token, n number, k kind, positive bool) {
 	}
 }
 
+// Follow the value saved in a byte-count variable, never the current value
+// of the variable that originally supplied the length. Only products whose
+// range fitted the result type were entered in computed. A narrowing or a
+// possibly wrapping multiplication therefore cannot recover an old bound.
+func (s *proofState) savedCount(at token, bytes number, k kind) (number, bool) {
+	width := byteWidth(k)
+	if n, ok := s.exact(bytes); ok && n >= 0 && n%width == 0 {
+		return constantNumber(bytes.k, n/width), true
+	}
+	if bytes.id == nil || bytes.off != 0 {
+		return number{}, false
+	}
+	s.c.charge(at, len(s.computed))
+	for calc, result := range s.computed {
+		if calc.op != "*" || result.id != bytes.id || result.off != bytes.off {
+			continue
+		}
+		if n, ok := s.exact(calc.y); ok && n == width {
+			return calc.x, true
+		}
+		if n, ok := s.exact(calc.x); ok && n == width {
+			return calc.y, true
+		}
+	}
+	return number{}, false
+}
+
 // Recover the element count before multiplying by sizeof. Even if the native
 // size_t product would wrap to a small positive value, the bound is checked
 // against the original count and the destination element width.
@@ -77,16 +104,20 @@ func (s *proofState) allocationCount(e *expression, k kind) number {
 		}
 		return s.integer(count)
 	}
-	if bytes.op == "literal" {
-		width := byteWidth(k)
-		n, ok := s.exact(s.integer(bytes))
-		if ok && n >= 0 && n%width == 0 {
-			if count == nil {
-				return constantNumber(s.c.size, n/width)
-			}
-			if e.op == "calloc" && n == width {
-				return s.integer(count)
-			}
+	if count == nil {
+		if n, ok := s.savedCount(bytes.at, s.integer(bytes), k); ok {
+			return n
+		}
+	} else if e.op == "calloc" {
+		if width, ok := s.exact(s.integer(bytes)); ok && width == byteWidth(k) {
+			return s.integer(count)
+		}
+	} else {
+		// A numeric scale instead of sizeof may be multiplied in a
+		// narrower type than size_t. Analyze the actual expression.
+		product := e.args[len(e.args)-1]
+		if n, ok := s.savedCount(product.at, s.integer(product), k); ok {
+			return n
 		}
 	}
 	bytes.at.fail("无法证明分配的字节数，请使用 元素数 * sizeof(元素类型) 或 calloc(元素数, sizeof(元素类型))")
@@ -110,13 +141,13 @@ func (s *proofState) allocateHeap(e *expression, want proofType) []outcome {
 		if e.op == "realloc" {
 			previous = s.plain(e.args[0])
 			if p := previous.address(at); p.obj != nil {
-				if p.obj.k != t.k {
+				if !p.obj.matches(t) {
 					at.fail("realloc 不允许改变元素类型")
 				}
 				s.releasable(at, previous, "malloc")
 			}
 		}
-	case "new", "make_unique":
+	case "new", "make_unique", "make_unique_for_overwrite":
 		t = e.typ
 		family = "new"
 		array = t.slice
@@ -128,6 +159,13 @@ func (s *proofState) allocateHeap(e *expression, want proofType) []outcome {
 				count = s.integer(e.x)
 			}
 			init = e.y
+		} else if e.op == "make_unique_for_overwrite" {
+			if array {
+				argCount(e, 1)
+				count = s.integer(e.args[0])
+			} else {
+				argCount(e, 0)
+			}
 		} else {
 			init = &expression{at: at, op: "list"}
 			if array {
@@ -167,21 +205,26 @@ func (s *proofState) allocateHeap(e *expression, want proofType) []outcome {
 					m.entries = append(m.entries, el)
 				}
 			}
+			// Keep only the intersection with the surviving storage. Bytes
+			// lost when shrinking cannot reappear on a subsequent growth.
+			for _, part := range old.written {
+				if s.less(part.end, count, false) {
+					s.recordInitialized(at, &m, part.begin, part.end)
+				} else if s.less(part.begin, count, true) && s.less(count, part.end, true) {
+					s.recordInitialized(at, &m, part.begin, count)
+				}
+			}
 		}
 	}
 	if init != nil {
 		if !s.less(num(int64(len(init.args))), count, false) {
 			init.at.unsafe("堆数组初始值过多，无法证明分配长度足够")
 		}
-		m.all = true
-		for i, a := range init.args {
-			m.entries = append(m.entries, element{num(int64(i)), s.convertNumber(s.integer(a), t.k)})
-		}
-		if !array && len(init.args) == 0 {
-			m.entries = []element{{num(0), constantNumber(t.k, 0)}}
-		}
+		m = s.initialElements(init.at, count, constantNumber(t.k, 0), init.args)
+	} else if e.op == "calloc" {
+		m = s.initialElements(at, count, constantNumber(t.k, 0), nil)
 	}
-	obj := &region{at: at, label: fmt.Sprintf("%s(%d:%d)", family, at.line, at.column), family: family, k: t.k, array: array}
+	obj := &region{at: s.site(at), label: fmt.Sprintf("%s(%s)", e.op, s.site(at)), family: family, k: t.k, nativeLong: t.nativeLong, array: array}
 	s.mem[obj] = m
 	p := view{obj: obj, one: !array}
 	out := s.single(value{typ: t, ref: p, owns: true, canFree: true})
@@ -198,7 +241,7 @@ func (s *proofState) releasable(at token, v value, family string) {
 	}
 	m, ok := s.mem[p.obj]
 	if ok && m.freed.s != "" {
-		at.unsafe("重复释放 %s，上次释放于 %d:%d", p.obj.label, m.freed.line, m.freed.column)
+		at.unsafe("重复释放 %s，上次释放于 %s", p.obj.label, m.freed)
 	}
 	if p.obj.family == "" {
 		at.unsafe("不能释放栈对象 %s", p.obj.label)
@@ -216,7 +259,7 @@ func (s *proofState) release(at token, v value, family string) {
 	s.releasable(at, v, family)
 	if obj := v.ref.obj; obj != nil {
 		m := s.mem[obj]
-		m.freed = at
+		m.freed = s.site(at)
 		s.mem[obj] = m
 	}
 }
@@ -237,6 +280,9 @@ func (s *proofState) heapMethod(e *expression) []outcome {
 		e.at.fail("方法 %s 需要具名 std::unique_ptr", e.op)
 	}
 	v := e.x.v
+	if e.op != "get" && v.typ.ownerRef {
+		e.at.unsafe("不能对借用的独占指针 %s 调用 %s", v.at.s, e.op)
+	}
 	if e.op != "get" && v.typ.fixed {
 		e.at.unsafe("不能修改只读独占指针 %s", v.at.s)
 	}
@@ -246,7 +292,7 @@ func (s *proofState) heapMethod(e *expression) []outcome {
 		}
 		vals := s.single(value{typ: proofType{mode: pointerForm}})
 		if len(e.args) == 1 {
-			vals = s.eval(e.args[0], proofType{mode: pointerForm, k: v.typ.k})
+			vals = s.eval(e.args[0], proofType{mode: pointerForm, k: v.typ.k, nativeLong: v.typ.nativeLong})
 		}
 		for i, o := range vals {
 			old := o.s.vars[v]
@@ -264,7 +310,7 @@ func (s *proofState) heapMethod(e *expression) []outcome {
 	}
 	argCount(e, 0)
 	b := s.named(e.at, v)
-	out := value{typ: proofType{mode: pointerForm, k: v.typ.k}, ref: b.ref}
+	out := value{typ: proofType{mode: pointerForm, k: v.typ.k, nativeLong: v.typ.nativeLong}, ref: b.ref}
 	if b.ref.obj != nil {
 		s.object(e.at, b.ref)
 	}

@@ -79,7 +79,7 @@ func (c *checker) liveness(s *statement, after, brk, cont liveSet) liveSet {
 	if s.v != nil {
 		delete(before, s.v)
 	}
-	if s.op == "=" && s.x.v != nil && s.x.v.typ.mode == pointerForm {
+	if s.op == "=" && s.x.v != nil && (s.x.v.typ.mode == pointerForm || s.x.v.typ.mode == spanForm) {
 		delete(before, s.x.v)
 	} else {
 		addUses(before, s.x)

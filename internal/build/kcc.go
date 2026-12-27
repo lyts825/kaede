@@ -123,8 +123,12 @@ func readKCCSource(ctx context.Context, directory, source string) ([]byte, error
 	return data, nil
 }
 
+func (b executor) checksMemory(p *plan) bool {
+	return b.opt.MemorySafe || p.graph.MemorySafe
+}
+
 func (b executor) mustCheckMemory(p *plan, u *unit) bool {
-	if !b.opt.MemorySafe {
+	if !b.checksMemory(p) {
 		return false
 	}
 	node := p.graph.Nodes[u.nodeID]

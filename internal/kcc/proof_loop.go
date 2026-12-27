@@ -5,39 +5,50 @@ import (
 	"slices"
 )
 
-// A counted loop may initialize a prefix even when the trip count is not
-// constant. Discover the induction variable syntactically, then check the
-// actual stores and the increment on *every* back edge (including continue).
+// Keep the original endpoints, not the variables storing them. A change to
+// either variable inside the loop cannot retroactively change these values.
 type fillLoop struct {
-	index, limit *variable
-	end          number
+	index      *variable
+	begin, end number
+	limit      number // exclusive end of the initialized interval
+	reverse    bool
 }
 
 func (s *proofState) fillCandidate(stmt *statement) *fillLoop {
-	e, step := stmt.x, stmt.step
-	if e == nil || e.op != "<" || e.x.op != "name" || e.x.v.typ.mode != numberForm ||
-		step == nil || step.op != "++" || step.x.v != e.x.v {
+	e := stmt.x
+	if e == nil || e.op != "<" && e.op != ">" && e.op != "!=" && e.op != "<=" && e.op != ">=" ||
+		e.x.op != "name" || e.x.v.typ.mode != numberForm || e.x.v.typ.logical {
 		return nil
 	}
-	i := s.load(e.at, s.vars[e.x.v].ref)
-	if !s.equal(i, num(0)) {
-		return nil
+	bound := e.y
+	if (bound.op == "+" || bound.op == "-") && bound.y.op == "literal" {
+		bound = bound.x
 	}
-	f := &fillLoop{index: e.x.v}
-	switch e.y.op {
+	switch bound.op {
 	case "name":
-		if e.y.v.typ.mode != numberForm || e.y.v == f.index {
+		if bound.v.typ.mode != numberForm || bound.v == e.x.v {
 			return nil
 		}
-		f.limit = e.y.v
-		f.end = s.load(e.at, s.vars[f.limit].ref)
-	case "literal":
-		f.end = constantNumber(e.y.typ.k, e.y.literal)
+	case "literal", "size", "sizeof":
 	default:
 		return nil
 	}
-	if !s.less(num(0), f.end, false) {
+	f := &fillLoop{index: e.x.v, begin: s.integer(e.x), end: s.integer(e.y)}
+	if e.op == ">" || e.op == ">=" || e.op == "!=" && s.less(f.end, f.begin, true) {
+		f.begin, f.end, f.reverse = f.end, f.begin, true
+	}
+	if !s.less(num(0), f.begin, false) || !s.less(f.begin, f.end, false) || !s.span(f.end).fits(f.index.typ.k) {
 		return nil
+	}
+	f.limit = f.end
+	if e.op == "<=" || e.op == ">=" {
+		// Do not turn an inclusive endpoint into a wrapping bound, or
+		// assume an unsigned counter can step below zero.
+		k := f.index.typ.k
+		if s.span(f.end).hi.Cmp(fullRange[k].hi) >= 0 || e.op == ">=" && fullRange[k].lo.Sign() == 0 && !s.less(num(0), f.begin, true) {
+			return nil
+		}
+		f.limit = s.arithmetic(e.at, "+", s.convertNumber(f.end, k), num(1))
 	}
 	return f
 }
@@ -45,15 +56,23 @@ func (s *proofState) fillCandidate(stmt *statement) *fillLoop {
 func (s *proofState) loopProof(stmt *statement) paths {
 	fill := s.fillCandidate(stmt)
 	if fill != nil {
-		if n, ok := s.exact(fill.end); ok && n <= 16 {
+		if n, ok := s.exact(fill.end); ok && n <= 16 && stmt.step != nil {
 			if out, ok := s.unroll(stmt, int(n)+1); ok {
 				return out
 			}
 		}
 	}
+	return s.loopFixedPoint(stmt, fill)
+}
+
+func (s *proofState) loopFixedPoint(stmt *statement, fill *fillLoop) paths {
 	// Re-check from a widened head until it contains the entry and every
 	// back edge. Never use facts from a speculative iteration at an exit.
 	head := s.fork(stmt.at)
+	// Strict inequalities supply one bound inside the body. A != test
+	// needs both. A descending stride may leave i below zero on exit.
+	lower := fill != nil && (!fill.reverse || stmt.x.op == "!=")
+	upper := fill != nil && (fill.reverse || stmt.x.op == "!=")
 	widened := make(map[*origin]bool)
 	unknownLengths := make(map[*region]bool)
 	for iter := 0; iter < 16; iter++ {
@@ -61,8 +80,23 @@ func (s *proofState) loopProof(stmt *statement) paths {
 		back, done := loopBody(stmt, yes)
 		changed := false
 		for _, q := range back {
+			if fill != nil {
+				i := q.inductionValue(fill.index)
+				if lower && !q.less(fill.begin, i, false) || upper && !q.less(i, fill.end, false) {
+					// This edge disproves the candidate invariant. Restart at
+					// the entry, discarding every conclusion based on it.
+					return s.loopFixedPoint(stmt, nil)
+				}
+			}
 			if head.widen(stmt.at, q, widened) {
 				changed = true
+			}
+		}
+		if fill != nil && changed {
+			// Keep only facts true on entry and on every back edge.
+			i := head.inductionValue(fill.index)
+			if lower && !head.assume(fill.begin, i, "<=") || upper && !head.assume(i, fill.end, "<=") {
+				return s.loopFixedPoint(stmt, nil)
 			}
 		}
 		if head.vectorLengths(stmt.at, s, fill, back, unknownLengths) {
@@ -78,6 +112,17 @@ func (s *proofState) loopProof(stmt *statement) paths {
 	}
 	stmt.at.fail("循环不变量未收敛，无法证明内存访问安全")
 	return nil
+}
+
+// Read the abstract scalar without creating a source-level read or a loan.
+// Its declaration precedes the loop and its test has checked initialization.
+func (s *proofState) inductionValue(v *variable) number {
+	p := s.vars[v].ref
+	n, ok := s.initialized(s.mem[p.obj], p.index)
+	if !ok {
+		v.at.fail("无法确定循环变量 %s 的值", v.at.s)
+	}
+	return n
 }
 
 func (s *proofState) unroll(stmt *statement, limit int) (paths, bool) {
@@ -194,14 +239,14 @@ func (s *proofState) vectorLengths(at token, initial *proofState, fill *fillLoop
 		if !obj.vector || unknown[obj] {
 			continue
 		}
-		tracks := fill != nil && initial.equal(initial.mem[obj].length, num(0))
+		tracks := fill != nil && !fill.reverse && initial.equal(fill.begin, num(0)) && initial.equal(initial.mem[obj].length, num(0))
 		stable := true
 		for _, q := range back {
 			n := q.mem[obj].length
 			if !q.equal(n, m.length) {
 				stable = false
 			}
-			if tracks && !q.equal(n, q.load(at, q.vars[fill.index].ref)) {
+			if tracks && !q.equal(n, q.inductionValue(fill.index)) {
 				tracks = false
 			}
 		}
@@ -210,7 +255,7 @@ func (s *proofState) vectorLengths(at token, initial *proofState, fill *fillLoop
 		}
 		var length number
 		if tracks {
-			length = s.load(at, s.vars[fill.index].ref)
+			length = s.inductionValue(fill.index)
 			tracks = s.less(num(0), length, false)
 		}
 		if !tracks {
@@ -229,31 +274,58 @@ func (s *proofState) vectorLengths(at token, initial *proofState, fill *fillLoop
 
 func (s *proofState) markFilled(stmt *statement, f *fillLoop, back, no paths) {
 	at := stmt.at
-	ref := s.vars[f.index].ref
-	i := s.load(at, ref)
-	if !s.less(num(0), i, false) {
-		return
-	}
-	if f.limit != nil && !s.equal(f.end, s.load(at, s.vars[f.limit].ref)) {
-		return
-	}
-	for _, q := range back {
-		if !q.less(i, f.end, true) || q.span(i).hi.Cmp(fullRange[i.k].hi) >= 0 {
+	i := s.inductionValue(f.index)
+	inclusiveReverse := stmt.x.op == ">="
+	// Each back edge must cover the next cell exactly once. This includes
+	// continue edges as well as increments performed inside a while body.
+	indices := make([]number, len(back))
+	for j, q := range back {
+		var next number
+		if f.reverse {
+			if !q.less(f.begin, i, !inclusiveReverse) {
+				return
+			}
+			next = q.arithmetic(at, "-", i, num(1))
+			indices[j] = next
+			if inclusiveReverse {
+				indices[j] = i
+			}
+		} else {
+			if !q.less(i, f.limit, true) {
+				return
+			}
+			next = q.arithmetic(at, "+", i, num(1))
+			indices[j] = i
+		}
+		if !q.equal(q.inductionValue(f.index), next) {
 			return
 		}
-		next := q.arithmetic(at, "+", i, num(1))
-		if !q.equal(q.load(at, ref), next) {
-			return
-		}
 	}
-	for obj, m := range s.mem {
-		if !obj.array || m.all || m.freed.s != "" {
+	// Functions can receive a window into a larger allocation. Translate
+	// each candidate to absolute element indices, including the offset.
+	type window struct {
+		obj  *region
+		base number
+	}
+	seen := make(map[window]bool)
+	for _, cell := range s.vars {
+		p := cell.ref
+		obj := p.obj
+		if obj == nil || !obj.array || cell.moved || p.one {
 			continue
 		}
+		m, ok := s.mem[obj]
+		key := window{obj, p.index}
+		if !ok || m.all || m.freed.s != "" || seen[key] || !s.less(f.limit, p.extent(m), false) {
+			continue
+		}
+		seen[key] = true
 		filled := true
-		for _, q := range back {
+		for j, q := range back {
 			b := q.mem[obj]
-			if _, ok := q.initialized(b, i); !ok && !q.less(i, b.prefix, true) {
+			index := q.offset(at, p.index, indices[j])
+			q.c.charge(at, 1+len(b.entries))
+			if _, ok := q.initialized(b, index); !ok && !q.less(index, b.prefix, true) {
 				filled = false
 				break
 			}
@@ -262,15 +334,12 @@ func (s *proofState) markFilled(stmt *statement, f *fillLoop, back, no paths) {
 			continue
 		}
 		for _, q := range no {
-			if !q.less(f.end, i, false) {
+			if f.reverse && !q.less(i, f.begin, inclusiveReverse) || !f.reverse && !q.less(f.limit, i, false) {
 				continue
 			}
 			b := q.mem[obj]
-			if q.less(b.length, f.end, false) {
-				b.all = true
-			} else {
-				b.prefix = f.end
-			}
+			begin, end := q.offset(at, p.index, f.begin), q.offset(at, p.index, f.limit)
+			q.recordInitialized(at, &b, begin, end)
 			q.mem[obj] = b
 		}
 	}

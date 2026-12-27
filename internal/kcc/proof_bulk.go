@@ -6,7 +6,13 @@ import "slices"
 // establish initialization of an integer. An unproved byte count stops the
 // check, including a possibly wrapped multiplication on a 32-bit target.
 func (s *proofState) bulkOperand(e *expression) view {
-	v := s.plain(e)
+	var v value
+	if e.op == "unary&" && e.x.op == "index" {
+		// An explicit byte count describes a slice, just like [static n].
+		v = s.elementSuffix(e.x)
+	} else {
+		v = s.plain(e)
+	}
 	if v.typ.mode != pointerForm && v.typ.mode != arrayForm {
 		e.at.fail("内存操作需要已知容量的指针或数组")
 	}
@@ -14,30 +20,64 @@ func (s *proofState) bulkOperand(e *expression) view {
 	return v.ref
 }
 func (s *proofState) bulkRange(at token, p view, n number, write bool) contents {
-	m := s.access(at, p, write)
+	m := s.object(at, p)
 	if !s.less(n, p.extent(m), false) {
 		at.unsafe("内存操作可能越界，长度超过 %s 的可用容量", p.obj.label)
 	}
-	return m
+	// A disjoint loan beyond the copied range need not block this access.
+	p.limit, p.limited = n, true
+	return s.access(at, p, write)
 }
 
-func (s *proofState) prefixInitialized(at token, m contents, n number) bool {
-	if m.all || s.less(n, m.prefix, false) {
+// Record a proven half-open interval. Only join intervals whose overlap or
+// adjacency is itself proven. A gap must never become initialized by a join.
+func (s *proofState) recordInitialized(at token, m *contents, begin, end number) {
+	if m.all || s.less(end, m.prefix, false) {
+		return
+	}
+	if s.less(begin, m.prefix, false) && s.less(m.prefix, end, false) {
+		m.prefix = end
+		for range len(m.written) {
+			s.c.charge(at, len(m.written))
+			advanced := false
+			for _, part := range m.written {
+				if s.less(part.begin, m.prefix, false) && s.less(m.prefix, part.end, true) {
+					m.prefix, advanced = part.end, true
+				}
+			}
+			if !advanced {
+				break
+			}
+		}
+		m.all = s.less(m.length, m.prefix, false)
+	} else if len(m.written) < 256 {
+		m.written = append(slices.Clone(m.written), segment{begin, end})
+	}
+}
+
+func (s *proofState) rangeInitialized(at token, m contents, start, n number) bool {
+	end := s.offset(at, start, n)
+	if m.all || s.less(end, m.prefix, false) {
 		return true
 	}
-	top := s.span(n).hi
-	if !top.IsInt64() || top.Int64() > int64(len(m.entries)) {
+	for _, part := range m.written {
+		if s.less(part.begin, start, false) && s.less(end, part.end, false) {
+			return true
+		}
+	}
+	low, top := s.span(start).lo, s.span(end).hi
+	if !low.IsInt64() || !top.IsInt64() || low.Sign() < 0 || top.Int64()-low.Int64() > int64(len(m.entries)) {
 		return false
 	}
 	s.c.charge(at, len(m.entries))
 	indices := make(map[int64]bool)
 	for _, el := range m.entries {
 		i, ok := s.exact(el.index)
-		if ok && i >= 0 && i < top.Int64() {
+		if ok && i >= low.Int64() && i < top.Int64() {
 			indices[i] = true
 		}
 	}
-	return int64(len(indices)) == top.Int64()
+	return int64(len(indices)) == top.Int64()-low.Int64()
 }
 
 func (s *proofState) bulkMemory(e *expression) []outcome {
@@ -58,7 +98,7 @@ func (s *proofState) bulkMemory(e *expression) []outcome {
 		}
 	} else {
 		src := s.bulkOperand(e.args[1])
-		if src.obj.k != dst.obj.k {
+		if src.obj.k != dst.obj.k || src.obj.nativeLong != dst.obj.nativeLong {
 			at.fail("源和目标必须具有相同的整数元素类型")
 		}
 		m := s.bulkRange(at, src, n, false)
@@ -71,7 +111,7 @@ func (s *proofState) bulkMemory(e *expression) []outcome {
 		}
 		if src.one {
 			fill = s.load(at, src)
-		} else if !s.prefixInitialized(at, m, s.offset(at, src.index, n)) {
+		} else if !s.rangeInitialized(at, m, src.index, n) {
 			at.unsafe("复制范围内的 %s 尚未全部初始化", src.obj.label)
 		}
 	}
@@ -95,16 +135,7 @@ func (s *proofState) bulkMemory(e *expression) []outcome {
 			d.entries[i].n = unknownNumber(dst.obj.k)
 		}
 	}
-	if !dst.one && !d.all && s.less(dst.index, d.prefix, false) {
-		if s.less(d.length, end, false) {
-			d.all = true
-		} else if s.less(d.prefix, end, false) {
-			d.prefix = end
-		}
-	}
-	if !d.all && len(d.written) < 256 {
-		d.written = append(slices.Clone(d.written), segment{dst.index, end})
-	}
+	s.recordInitialized(at, &d, dst.index, end)
 	s.mem[dst.obj] = d
 	return nothing
 }
