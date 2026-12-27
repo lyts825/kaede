@@ -31,6 +31,9 @@ func (p *program) close() error {
 // PreparedModules 在同一条命令的构建和运行或测试阶段间移交校验结果。
 // 每个运行时只有一个所有者，命令结束时统一关闭未取走的模块，包括跳过的测试。零值可用。
 type PreparedModules struct {
+	// Set before first use for an explicit hybrid run. Only interpreter
+	// modules are prepared. The guest and JIT still start after authorization.
+	Hybrid   bool
 	mu       sync.Mutex
 	programs map[string]*program
 	bytes    int
@@ -154,7 +157,8 @@ func (s *PreparedModules) describe(ctx context.Context, data []byte, hash string
 
 func (s *PreparedModules) prepareOnce(ctx context.Context, data []byte, hash string, call *prepareCall) (Manifest, error) {
 	defer close(call.done)
-	p, err := prepare(ctx, data, hash)
+	// Do not start an extra compiler worker from a build task.
+	p, err := prepareRun(ctx, data, hash, s.Hybrid && len(data) <= maxPreparedBytes, false)
 	if err == nil {
 		err = ctx.Err()
 	}

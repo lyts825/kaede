@@ -39,6 +39,10 @@ func (opt Options) parallelHybrid() bool {
 
 func (h *hybridPlan) compile(ctx context.Context, data []byte, rt wazero.Runtime) {
 	modified, code := instrumentLoops(data)
+	h.build(ctx, modified, code, rt)
+}
+
+func (h *hybridPlan) build(ctx context.Context, modified []byte, code *hybridCode, rt wazero.Runtime) {
 	if code == nil || ctx.Err() != nil {
 		return
 	}
@@ -96,6 +100,15 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 		return ctx.Err()
 	}
 	original := func() error {
+		// The description used for joint validation was closed in
+		// prepareRun. Only the original bytes can be a fallback.
+		if p.mod == nil {
+			var err error
+			p.mod, err = p.rt.CompileModule(ctx, data)
+			if err != nil {
+				return err
+			}
+		}
 		if variant.wasi != nil {
 			if _, e := wasi_snapshot_preview1.Instantiate(ctx, p.rt); e != nil {
 				return e
@@ -327,8 +340,10 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 		stats.Fallbacks++
 		return original()
 	}
-	if err = p.mod.Close(ctx); err != nil {
-		return err
+	if p.mod != nil {
+		if err = p.mod.Close(ctx); err != nil {
+			return err
+		}
 	}
 	// 所有可能回退的步骤均已完成。释放原模块，若副本使用独立运行时，
 	// 则把它交给 program 统一关闭。应用入口只在选定的运行时执行一次。

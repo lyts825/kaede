@@ -70,6 +70,10 @@ func prepare(ctx context.Context, data []byte, hash string) (*program, error) {
 // prepareRuntime 只允许本次执行专用的解释器并行校验副本。
 // Parallel preparation belongs to one invocation, never to a shared description.
 func prepareRuntime(ctx context.Context, data []byte, hash string, overlap bool) (*program, error) {
+	return prepareRun(ctx, data, hash, overlap, overlap)
+}
+
+func prepareRun(ctx context.Context, data []byte, hash string, hybrid, overlap bool) (*program, error) {
 	var shape moduleShape
 	if len(data) > MaxModuleSize {
 		return nil, fmt.Errorf("WASI_RESOURCE_LIMIT: maximum module size is %d bytes", MaxModuleSize)
@@ -89,13 +93,20 @@ func prepareRuntime(ctx context.Context, data []byte, hash string, overlap bool)
 			_ = rt.Close(context.Background())
 		}
 	}()
-	// 结构和配额检查通过后，独立准备解释器副本。原始模块的全部检查仍决定能否执行。
-	// Prepare a separate interpreter copy after structural checks. Only the original can authorize execution.
+	// Keep permissions and the digest tied to the original module. A
+	// reduced description requires validation of both views and must
+	// never become an executable fallback.
 	var variant *hybridPlan
 	var wg sync.WaitGroup
-	if overlap && shared.Maximum == 0 && shape.codeBytes >= 4<<10 && len(data) <= maxHybridBytes {
+	var description []byte
+	if hybrid && shared.Maximum == 0 && shape.codeBytes >= 4<<10 && len(data) <= maxHybridBytes {
 		variant = &hybridPlan{}
-		wg.Go(func() { variant.compile(ctx, data, nil) })
+		modified, code := planLoops(data, &description)
+		if overlap {
+			wg.Go(func() { variant.build(ctx, modified, code, nil) })
+		} else {
+			variant.build(ctx, modified, code, rt)
+		}
 		defer func() {
 			wg.Wait()
 			if !ok {
@@ -103,7 +114,21 @@ func prepareRuntime(ctx context.Context, data []byte, hash string, overlap bool)
 			}
 		}()
 	}
-	mod, err := rt.CompileModule(ctx, data)
+	var mod wazero.CompiledModule
+	var err error
+	if description != nil {
+		mod, err = rt.CompileModule(ctx, description)
+		wg.Wait()
+		if variant.mod == nil || err != nil {
+			if mod != nil {
+				_ = mod.Close(ctx)
+			}
+			description = nil
+		}
+	}
+	if description == nil {
+		mod, err = rt.CompileModule(ctx, data)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("WASI_MODULE_INVALID: %w", err)
 	}
@@ -140,7 +165,7 @@ func prepareRuntime(ctx context.Context, data []byte, hash string, overlap bool)
 	var defs map[string]api.FunctionDefinition
 	if shape.functionImports != 0 || shared.Maximum != 0 {
 		wg.Wait()
-		if variant != nil && variant.mod != nil {
+		if variant != nil && variant.own != nil && variant.mod != nil {
 			variant.wasi, err = wasi_snapshot_preview1.NewBuilder(variant.own).Compile(ctx)
 			if err == nil {
 				defs = variant.wasi.ExportedFunctions()
@@ -177,8 +202,9 @@ func prepareRuntime(ctx context.Context, data []byte, hash string, overlap bool)
 		m.Imports = append(m.Imports, name)
 	}
 	slices.Sort(m.Imports)
-	if m.Threads != nil {
-		// 线程组只复用宿主 WASI 导出。重写等待指令和分配本机代码之前，先释放应用的解释器中间表示。
+	if m.Threads != nil || description != nil {
+		// Neither a thread group nor a description uses this interpreter
+		// module for execution. Release its instructions immediately.
 		if err := mod.Close(ctx); err != nil {
 			return nil, err
 		}
@@ -289,9 +315,16 @@ func RunTarget(ctx context.Context, file string, opt Options) (string, error) {
 	var p *program
 	if hash != "" {
 		p = opt.Prepared.take(hash)
+		if p != nil && p.hybrid != nil && opt.Engine != Hybrid {
+			// An engine change requires an ordinary, fully compiled original.
+			if err := p.close(); err != nil {
+				return target, err
+			}
+			p = nil
+		}
 	}
 	if p == nil {
-		p, err = prepareRuntime(ctx, data, hash, opt.parallelHybrid())
+		p, err = prepareRun(ctx, data, hash, opt.Engine == Hybrid, opt.parallelHybrid())
 		if err != nil {
 			return target, err
 		}

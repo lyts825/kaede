@@ -691,6 +691,10 @@ func loopSections(data []byte) (sections [13]section, ok bool) {
 // instrumentLoops 只构造运行期副本。原始字节、清单摘要、权限和磁盘缓存均不改变。
 // instrumentLoops produces a runtime-only copy. Original bytes, digest, grants and caches remain unchanged.
 func instrumentLoops(data []byte) ([]byte, *hybridCode) {
+	return planLoops(data, nil)
+}
+
+func planLoops(data []byte, validation *[]byte) ([]byte, *hybridCode) {
 	sections, ok := loopSections(data)
 	if !ok {
 		return nil, nil
@@ -865,6 +869,9 @@ func instrumentLoops(data []byte) ([]byte, *hybridCode) {
 	}
 	if err := checkSections(out, &moduleShape{}); err != nil {
 		return nil, nil
+	}
+	if validation != nil {
+		*validation = sharedBodies(data, bodies, &pass, len(params), globalBase)
 	}
 	return out, &result
 }

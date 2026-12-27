@@ -1107,7 +1107,7 @@ func buildCommand(ctx context.Context, name, mode, root, executable string, o op
 	}
 	// 为即将执行的 WASI 产物保留已准备的模块，构建与运行完成后统一释放。
 	if model.IsWASI(target) && (name == "run" || name == "test" && o.values["no-run"] == "") {
-		buildOpt.PreparedWASI = &wasirun.PreparedModules{}
+		buildOpt.PreparedWASI = &wasirun.PreparedModules{Hybrid: wasirun.Engine(o.values["engine"]) == wasirun.Hybrid}
 		defer releaseAfter(&resultErr, buildOpt.PreparedWASI.Close)
 	}
 	if resReport != nil {
