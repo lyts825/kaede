@@ -207,6 +207,12 @@ kaede-vm --wasm-cache guide.wasm
 
 缓存位于 Windows 的 `%LOCALAPPDATA%\kaede-wasm-v1` 或 Linux 的 `$XDG_CACHE_HOME/kaede-wasm-v1`。Linux 未设置 `XDG_CACHE_HOME` 时使用 `~/.cache/kaede-wasm-v1`。这个目录与工程的 `--cache-dir` 分开。**请保持缓存私有，禁止向应用挂载缓存目录、其父目录或子目录。** 清理前先退出使用缓存的进程，移除 `kaede-wasm-v1` 后可重新生成缓存。
 
+## 3.0.0-dev.32 KCC 和 Wasm 缓存
+
+2026-12-27，`6e8acdf` 改进了 `--release --kcc` 的工程缓存。同一包内改文件名、注释或空白后，只要词法单元及编译条件不变，KCC 就能复用原有对象。升级后首次使用 KCC 会重新编译旧版对象，无需清空缓存。
+
+Wasm 混合引擎支持在同一实例内轮换多组递推参数。VM 合并了同一命令中对相同模块的并发校验。详见[缓存条件和双平台实测结果](internal/kcc/README.md#perf32)。
+
 ## 3.0.0-dev.31 KCC 混合递推、除法和缓存
 
 2026-12-27，`3a4b19e` 缩短了部分无符号混合递推的计算路径，减少了 Wasm JIT 执行 64 位混合除法时的栈访问。KCC 的缓存标识更新为 `kcc-int-v7`，默认构建方式和外部工具链选择不变。
