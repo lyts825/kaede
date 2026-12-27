@@ -53,6 +53,9 @@ const (
 	// Native instructions use integer/wide plus the operation's signedness.
 	unsignedInt
 	unsignedWide
+	// Storage-only tags for LP64 aliases retained between REPL inputs.
+	nativeLong
+	nativeUnsignedLong
 )
 
 type value struct {

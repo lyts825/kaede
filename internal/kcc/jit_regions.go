@@ -3,6 +3,7 @@ package kcc
 import (
 	"errors"
 	"fmt"
+	"runtime"
 
 	"kaede/internal/kcc/jitir"
 )
@@ -39,6 +40,12 @@ func needsRegions(src jitir.Source, err error) bool {
 			}
 		case "new", "delete":
 			return true
+		case "size_t", "int32_t", "uint32_t", "int64_t", "uint64_t":
+			// A fixed-width declaration needs the host's C++ type identity
+			// for references, even for a persistent REPL integer.
+			if next, _, _ := src.Token(i + 1); err != nil && (next == "&" || next == "*" || len(next) != 0 && letter(next[0])) {
+				return true
+			}
 		case "make_unique", "unique_ptr":
 			if next, _, _ := src.Token(i + 1); next == "<" && i > 0 {
 				if prev, _, _ := src.Token(i - 1); prev == "::" {
@@ -140,7 +147,7 @@ func parseRegions(src jitir.Source) (body *jitir.Body, err error) {
 	}()
 	j := &jitInput{Source: &src, regions: true}
 	unit := &proofUnit{cpp: true, funcs: make(map[string]*procedure), headers: jitHeaders}
-	p := proofParser{parser: parser{cpp: true, jit: j, current: j.peek(0)}, unit: unit, size: u64}
+	p := proofParser{parser: parser{cpp: true, jit: j, current: j.peek(0)}, unit: unit, size: u64, lp64: runtime.GOOS == "linux"}
 	var f *procedure
 	body = &jitir.Body{}
 	if src.Block {

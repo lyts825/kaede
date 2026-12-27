@@ -37,10 +37,11 @@ type Source struct {
 }
 
 type Local struct {
-	Name     string
-	Slot     int
-	Type     Type
-	Constant bool
+	Name       string
+	Slot       int
+	Type       Type
+	Constant   bool
+	NativeLong bool // Keep LP64 long distinct from long long across inputs.
 }
 
 type Frontend func(Source) (*Body, error)

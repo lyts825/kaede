@@ -70,7 +70,10 @@ func (l *regionCompiler) root(f *procedure, b *jitir.Body) {
 			if v.typ.mode != numberForm || v.typ.logical {
 				v.at.fail("会话不能保留地址或数组，请将 %s 放入函数或代码块", v.at.s)
 			}
-			b.Globals = append(b.Globals, jitir.Local{Name: v.at.s, Slot: l.vars[v].base, Type: jitir.Type(v.typ.k), Constant: v.typ.readonly})
+			b.Globals = append(b.Globals, jitir.Local{
+				Name: v.at.s, Slot: l.vars[v].base, Type: jitir.Type(v.typ.k),
+				Constant: v.typ.readonly, NativeLong: v.typ.nativeLong,
+			})
 		}
 	}
 }

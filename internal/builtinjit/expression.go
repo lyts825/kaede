@@ -217,8 +217,11 @@ func (c *compiler) lookup(t token) binding {
 			if b.kind == invalid {
 				t.fail("变量 %s 尚未初始化", t.s)
 			}
-			if b.kind == unsignedInt || b.kind == unsignedWide {
+			if b.kind == unsignedInt || b.kind == unsignedWide || b.kind == nativeUnsignedLong {
 				t.fail("无符号变量 %s 只能在 KCC 整数表达式中使用", t.s)
+			}
+			if b.kind == nativeLong {
+				b.kind = wide
 			}
 			return b
 		}

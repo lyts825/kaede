@@ -433,7 +433,7 @@ func (p *proofParser) findVar(name string) *variable {
 	}
 	if p.jit != nil && p.jit.regions && p.jit.Block && p.jit.Global != nil {
 		if g, ok := p.jit.Global(name); ok {
-			v := &variable{at: token{s: name, line: 1, column: 1}, typ: proofType{k: kind(g.Type), readonly: g.Constant}, fn: p.fn}
+			v := &variable{at: token{s: name, line: 1, column: 1}, typ: proofType{k: kind(g.Type), nativeLong: g.NativeLong, readonly: g.Constant}, fn: p.fn}
 			p.indexScope(0)[name] = v
 			p.fn.params = append(p.fn.params, v)
 			return v

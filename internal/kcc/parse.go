@@ -3,11 +3,12 @@ package kcc
 const maxFunctions = 256
 
 type binding struct {
-	slot     int
-	constant bool
-	life     *lifetime
-	array    *localArray
-	indexed  *indexedElement
+	slot       int
+	constant   bool
+	nativeLong bool // REPL globals can have a fixed-width LP64 alias.
+	life       *lifetime
+	array      *localArray
+	indexed    *indexedElement
 }
 
 // Small lexical scopes share a stack. Index larger scopes to avoid
@@ -335,7 +336,7 @@ func (p *parser) lookup(t token) binding {
 				t.fail("会话变量 %s 的槽号无效", name)
 			}
 			p.slots[v.Slot] = kind(v.Type)
-			return binding{slot: v.Slot, constant: v.Constant}
+			return binding{slot: v.Slot, constant: v.Constant, nativeLong: v.NativeLong}
 		}
 	}
 	t.fail("变量 %s 未声明", name)
