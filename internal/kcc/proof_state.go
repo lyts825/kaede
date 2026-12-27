@@ -29,9 +29,14 @@ type region struct {
 	at            proofSite
 	label, family string // empty family for automatic storage
 	k             kind
+	nativeLong    bool
 	array         bool
 	vector        bool
 	logical       bool
+}
+
+func (r *region) matches(t proofType) bool {
+	return r != nil && r.k == t.k && r.nativeLong == t.nativeLong
 }
 
 type element struct{ index, n number }
@@ -57,6 +62,11 @@ type view struct {
 	one, ro bool
 	via     *loan
 }
+
+func (p view) pointerType() proofType {
+	return proofType{mode: pointerForm, k: p.obj.k, nativeLong: p.obj.nativeLong, readonly: p.ro}
+}
+
 type cell struct {
 	ref                  view
 	ready, moved, active bool
@@ -285,7 +295,7 @@ func (s *proofState) store(at token, p view, n number) {
 }
 
 func (s *proofState) stackCell(v *variable, length number, all bool) view {
-	obj := &region{at: s.site(v.at), label: v.at.s, k: v.typ.k, logical: v.typ.logical, array: v.typ.mode == arrayForm}
+	obj := &region{at: s.site(v.at), label: v.at.s, k: v.typ.k, nativeLong: v.typ.nativeLong, logical: v.typ.logical, array: v.typ.mode == arrayForm}
 	p := view{obj: obj, one: !obj.array, ro: v.typ.readonly}
 	s.vars[v] = cell{ref: p, ready: true}
 	s.mem[obj] = contents{length: length, all: all}
@@ -331,7 +341,7 @@ func (s *proofState) bind(at token, dst *variable, v value, param bool) {
 				at.unsafe("%s 尚未初始化，不能借用", p.obj.label)
 			}
 		}
-		if p.obj.k != t.k {
+		if !p.obj.matches(t) {
 			at.fail("指针 %s 与对象的元素类型不同", dst.at.s)
 		}
 		if p.ro && !t.readonly {
@@ -341,7 +351,7 @@ func (s *proofState) bind(at token, dst *variable, v value, param bool) {
 	b := cell{ref: p, ready: true}
 	switch {
 	case t.ownerRef:
-		if !param || v.typ.mode != uniqueForm || v.typ.slice != t.slice || v.typ.k != t.k || v.from == nil || v.transfer {
+		if !param || v.typ.mode != uniqueForm || v.typ.slice != t.slice || v.typ.k != t.k || v.typ.nativeLong != t.nativeLong || v.from == nil || v.transfer {
 			at.fail("独占指针引用需要同类型的具名所有者")
 		}
 		if v.typ.fixed && !t.fixed {
