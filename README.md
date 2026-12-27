@@ -207,6 +207,12 @@ kaede-vm --wasm-cache guide.wasm
 
 缓存位于 Windows 的 `%LOCALAPPDATA%\kaede-wasm-v1` 或 Linux 的 `$XDG_CACHE_HOME/kaede-wasm-v1`。Linux 未设置 `XDG_CACHE_HOME` 时使用 `~/.cache/kaede-wasm-v1`。这个目录与工程的 `--cache-dir` 分开。**请保持缓存私有，禁止向应用挂载缓存目录、其父目录或子目录。** 清理前先退出使用缓存的进程，移除 `kaede-wasm-v1` 后可重新生成缓存。
 
+## 3.0.0-dev.35 多初值混合递推和 Windows 输出目录复用
+
+2026-12-27，`3e224ac` 让 Wasm 混合引擎在同一次循环里交错计算最多四个独立初值。以乘数 1664525、每次 1,000,003 轮的递推为例，连续计算 16 个新初值的总耗时在 Windows 和 WSL Ubuntu 上都降至原来的约三分之一。单个初值首次执行时，两端的变化都不足 1%。详见[适用条件和双平台实测](internal/kcc/README.md#perf35)。
+
+`d5db1bd` 让 Windows 在发布锁内逐项核对暂存目录和已有输出。确认内容相同后，Kaede 保留原目录。内容有变化时仍执行事务替换。确认存在共享或锁冲突时会延长有限重试，持续占用仍会返回错误。KCC 继续使用 `dev.34` 的目标文件缓存。
+
 ## 3.0.0-dev.34 递推首次计算和跨初值复用
 
 2026-12-27，`e40a63e` 缩短了 Wasm 混合引擎首次执行部分整数递推的时间。对轮数已知、没有外部副作用且必然达到热点阈值的循环，VM 可以从第一轮就调用 JIT 选定的实现。
