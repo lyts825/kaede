@@ -9,7 +9,12 @@ import (
 // The frame is a stable prefix. Only offsets relative to its current base
 // cross the Go/native boundary. Every borrow shares its owner's descriptor,
 // so neither growing the backing array nor packing a hole leaves stale pointers.
-const maxHeapCells = 1 << 20
+const (
+	maxHeapCells = 1 << 20
+	// Zero is a null result. A retired descriptor has a distinct offset
+	// and zero length so the native bounds check rejects every access.
+	retiredOffset = ^uint64(0)
+)
 
 type heapArena struct {
 	frame []uint64
@@ -18,7 +23,7 @@ type heapArena struct {
 
 func (h *heapArena) apply(slots []uint64, e event) ([]uint64, error) {
 	dst := int(e.dst)
-	if e.op != "dispose" && slots[dst] != 0 {
+	if e.op != "dispose" && slots[dst] != 0 && slots[dst] != retiredOffset {
 		return nil, errors.New("堆对象在再次分配前尚未释放")
 	}
 	old := -1
@@ -29,6 +34,9 @@ func (h *heapArena) apply(slots []uint64, e event) ([]uint64, error) {
 	}
 	start, index, extent := len(slots), len(h.live), 0
 	if old >= 0 && slots[old] != 0 {
+		if slots[old] == retiredOffset {
+			return nil, errors.New("不能再次释放或调整已释放的堆对象")
+		}
 		for index--; index >= 0 && h.live[index] != old; index-- {
 		}
 		if index < 0 {
@@ -56,10 +64,13 @@ func (h *heapArena) apply(slots []uint64, e event) ([]uint64, error) {
 		return slots, nil // free(nullptr)
 	}
 	delta, end := size-extent, len(slots)
-	if delta > 0 {
-		slots = slices.Grow(slots, delta)[:end+delta]
-	}
-	if delta != 0 {
+	if delta > 0 && start+extent == end {
+		// Allocation and growth at the tail need only a zeroed append.
+		slots = append(slots, make([]uint64, delta)...)
+	} else if delta != 0 {
+		if delta > 0 {
+			slots = slices.Grow(slots, delta)[:end+delta]
+		}
 		if start+extent < end {
 			copy(slots[start+size:], slots[start+extent:end])
 			for _, id := range h.live[index+1:] {
@@ -72,7 +83,7 @@ func (h *heapArena) apply(slots []uint64, e event) ([]uint64, error) {
 		slots = slots[:end+delta]
 	}
 	if extent != 0 {
-		slots[old], slots[old+1] = 0, 0
+		slots[old], slots[old+1] = retiredOffset, 0
 	}
 	switch {
 	case size == 0:
