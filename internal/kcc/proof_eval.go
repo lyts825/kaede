@@ -250,7 +250,7 @@ func (s *proofState) evaluate(e *expression, want proofType) (outcome, []outcome
 
 func (s *proofState) evalPaths(e *expression, want proofType) []outcome {
 	switch e.op {
-	case "data", "size", "empty", "push_back", "pop_back", "resize", "reserve", "clear":
+	case "data", "size", "empty", "push_back", "pop_back", "resize", "reserve", "clear", "fill":
 		return s.containerMethod(e)
 	case "first", "last", "subspan":
 		return s.sliceMethod(e)

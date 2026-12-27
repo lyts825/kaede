@@ -176,6 +176,9 @@ func (s *proofState) declareArray(stmt *statement) paths {
 func (s *proofState) assign(stmt *statement) paths {
 	lhs, rhs := stmt.x, stmt.y
 	at := stmt.at
+	if v := lhs.v; v != nil && isFixedArray(v.typ.mode) {
+		return s.assignFixedArray(stmt, v)
+	}
 	if v := lhs.v; v != nil && (v.typ.mode == pointerForm || v.typ.mode == uniqueForm || v.typ.mode == spanForm) {
 		if stmt.op != "=" {
 			at.fail("不支持指针算术")

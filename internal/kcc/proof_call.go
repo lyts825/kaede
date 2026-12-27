@@ -132,7 +132,7 @@ func (s *proofState) returned(stmt *statement) paths {
 	for _, o := range s.eval(stmt.x, t) {
 		q, v := o.s, o.v
 		switch t.mode {
-		case vectorForm, vectorRefForm, spanForm:
+		case vectorForm, vectorRefForm, fixedArrayForm, fixedArrayRefForm, spanForm:
 			v = q.returnContainer(stmt.at, t, v)
 		case numberForm:
 			v = numeric(q.typedNumber(v.integer(stmt.at), t))

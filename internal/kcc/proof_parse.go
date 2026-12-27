@@ -19,6 +19,8 @@ const (
 	uniqueForm
 	vectorForm
 	vectorRefForm
+	fixedArrayForm
+	fixedArrayRefForm
 	spanForm
 	voidForm
 	autoForm
@@ -153,7 +155,7 @@ func (p *proofParser) includeHeader() {
 	name := string(src[before : p.lexer.offset-1])
 	switch name {
 	case "stdlib.h", "stddef.h", "stdint.h", "limits.h", "stdbool.h", "string.h":
-	case "cstdlib", "cstddef", "cstdint", "climits", "memory", "utility", "new", "vector", "span", "cstring":
+	case "cstdlib", "cstddef", "cstdint", "climits", "memory", "utility", "new", "vector", "array", "span", "cstring":
 		if !p.cpp {
 			at.fail("C 源码不支持 <%s>", name)
 		}
@@ -195,7 +197,7 @@ func (p *proofParser) stdTypeAhead() bool {
 	if _, fixed := fixedKinds[s]; fixed {
 		return true
 	}
-	return s == "unique_ptr" || s == "size_t" || s == "vector" || s == "span"
+	return s == "unique_ptr" || s == "size_t" || s == "vector" || s == "array" || s == "span"
 }
 
 func (p *proofParser) uniqueType() proofType {
@@ -223,6 +225,9 @@ func (p *proofParser) readType() proofType {
 	var k kind
 	if p.cpp && p.accept("std") {
 		p.expect("::")
+		if p.here().s == "array" {
+			return p.fixedArrayType(ro)
+		}
 		if p.here().s == "vector" || p.here().s == "span" {
 			name := p.pop()
 			if !p.unit.headers[name.s] {
@@ -622,13 +627,13 @@ func (p *proofParser) declarator(t proofType) *statement {
 	p.addVar(v)
 	if p.accept("=") {
 		if p.here().s == "{" {
-			s.x = p.initList()
+			s.x = p.localInitList(v.typ)
 		} else {
 			s.x = p.readExpr(1)
 		}
 	} else if p.cpp && p.here().s == "{" {
-		s.x = p.initList()
-	} else if p.cpp && p.here().s == "(" && (v.typ.mode == vectorForm || v.typ.mode == spanForm) {
+		s.x = p.localInitList(v.typ)
+	} else if p.cpp && p.here().s == "(" && (v.typ.mode == vectorForm || v.typ.mode == fixedArrayForm || v.typ.mode == spanForm) {
 		s.x = &expression{at: p.here(), op: "construct", args: p.arguments()}
 	} else if p.cpp && p.accept("(") {
 		s.x = p.readExpr(1)
@@ -681,6 +686,9 @@ func (p *proofParser) declarator(t proofType) *statement {
 		default:
 			v.at.fail("请使用明确的局部变量类型")
 		}
+		if v.typ.mode == fixedArrayRefForm {
+			v.typ.mode = fixedArrayForm
+		}
 		if indirect == "*" && v.typ.mode != pointerForm {
 			v.at.fail("auto * 必须绑定到指针")
 		}
@@ -690,11 +698,13 @@ func (p *proofParser) declarator(t proofType) *statement {
 				v.typ.mode = referenceForm
 			case vectorForm:
 				v.typ.mode = vectorRefForm
+			case fixedArrayForm:
+				v.typ.mode = fixedArrayRefForm
 			default:
-				v.at.fail("auto & 仅支持整数或 vector 左值")
+				v.at.fail("auto & 仅支持整数、array 或 vector 左值")
 			}
 		}
-		if v.typ.mode == numberForm || v.typ.mode == vectorForm {
+		if v.typ.mode == numberForm || v.typ.mode == vectorForm || v.typ.mode == fixedArrayForm {
 			v.typ.readonly = t.readonly
 		} else if t.readonly && indirect == "" {
 			v.typ.fixed = true
@@ -885,7 +895,7 @@ func (p *proofParser) readUnary() *expression {
 			}
 			op := p.pop()
 			switch op.s {
-			case "get", "data", "size", "empty", "at", "front", "back", "first", "last", "subspan", "reset", "release", "push_back", "pop_back", "resize", "reserve", "clear":
+			case "get", "data", "size", "empty", "at", "front", "back", "first", "last", "subspan", "reset", "release", "push_back", "pop_back", "resize", "reserve", "clear", "fill":
 			default:
 				op.fail("不支持方法 %s", op.s)
 			}
@@ -898,7 +908,7 @@ func (p *proofParser) readUnary() *expression {
 			}
 			effects := e.effects
 			switch op.s {
-			case "reset", "release", "push_back", "pop_back", "resize", "reserve", "clear":
+			case "reset", "release", "push_back", "pop_back", "resize", "reserve", "clear", "fill":
 				effects = true
 			}
 			for _, a := range args {
@@ -908,6 +918,20 @@ func (p *proofParser) readUnary() *expression {
 		}
 	}
 	return e
+}
+
+func (p *proofParser) localInitList(t proofType) *expression {
+	if t.mode == fixedArrayForm {
+		next := p.lexer
+		if next.next().s == "{" {
+			p.expect("{")
+			inner := p.initList()
+			p.accept(",")
+			p.expect("}")
+			return inner
+		}
+	}
+	return p.initList()
 }
 
 func (p *proofParser) initList() *expression {

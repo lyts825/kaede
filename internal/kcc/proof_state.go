@@ -323,7 +323,7 @@ func (s *proofState) store(at token, p view, n number) {
 }
 
 func (s *proofState) stackCell(v *variable, length number, all bool) view {
-	obj := &region{at: s.site(v.at), label: v.at.s, k: v.typ.k, logical: v.typ.logical, array: v.typ.mode == arrayForm}
+	obj := &region{at: s.site(v.at), label: v.at.s, k: v.typ.k, logical: v.typ.logical, array: v.typ.mode == arrayForm || v.typ.mode == fixedArrayForm}
 	p := view{obj: obj, one: !obj.array, ro: v.typ.readonly}
 	s.mutableVars()[v] = cell{ref: p, ready: true}
 	s.mem[obj] = contents{length: length, all: all}
@@ -475,7 +475,7 @@ func (s *proofState) leave(block *statement) {
 		}
 		delete(s.mutableVars(), v)
 		s.dropOwner(at, v, b)
-		if v.typ.mode != numberForm && v.typ.mode != arrayForm && v.typ.mode != vectorForm {
+		if v.typ.mode != numberForm && v.typ.mode != arrayForm && v.typ.mode != fixedArrayForm && v.typ.mode != vectorForm {
 			continue
 		}
 		if s.flow == "return" && s.result.ref.obj == b.ref.obj {

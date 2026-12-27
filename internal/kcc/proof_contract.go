@@ -45,7 +45,7 @@ func (s *proofState) sliceSource(arg *expression, want proofType) []outcome {
 	idx := arg.x
 	base := s.plain(idx.x)
 	switch base.typ.mode {
-	case arrayForm, pointerForm, vectorForm, vectorRefForm, spanForm:
+	case arrayForm, pointerForm, vectorForm, vectorRefForm, fixedArrayForm, fixedArrayRefForm, spanForm:
 	case uniqueForm:
 		if !base.typ.slice {
 			idx.at.fail("独占指针的下标访问需要数组")
