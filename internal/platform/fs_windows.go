@@ -31,7 +31,13 @@ func publishDirectoryStage(from, to string) error {
 // retryDirectoryPublication 先按通用规则重试。若最终仍被拒绝访问，
 // 只在目标缺失、权限足够且源和目标父目录同卷时再试一次。
 func retryDirectoryPublication(from, to string, move func(string, string) error) error {
-	err := retryFileOperation(func() error { return move(from, to) })
+	try := func() error { return move(from, to) }
+	err := retryFileOperation(try)
+	// Extend the bounded wait only for a confirmed sharing or lock
+	// conflict. A long-running reader must not force a partial swap.
+	if err != nil && retryableFileError(err) {
+		err = retryFileOperation(try)
+	}
 	if !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		return err
 	}

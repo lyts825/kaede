@@ -58,8 +58,12 @@ func publish(ctx context.Context, base, name string, write func(string) error) (
 	if err := write(stage); err != nil {
 		return nil, err
 	}
+	unchanged := hasDest && sameBundle(ctx, stage, dest)
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if unchanged {
+		return unlock, nil
 	}
 	if err := platformfs.PublishDirectory(stage, dest, backup, hasDest); err != nil {
 		return nil, err
