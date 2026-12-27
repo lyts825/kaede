@@ -162,8 +162,8 @@ func (p *program) runHybrid(ctx context.Context, config wazero.ModuleConfig, dat
 			results = append(results[:len(results):len(results)], 0x7f)
 		}
 		fn := api.GoModuleFunc(func(ctx context.Context, mod api.Module, stack []uint64) {
-			// A proven recurrence can resume directly at its native poll
-			// entry. This also seeds subsequent calls on the first promotion.
+			// A proven recurrence can start at index zero or transfer
+			// a live back edge. Both seed subsequent direct calls.
 			if f != nil && f.prefixState >= 0 && f.prepare(stats) {
 				done, err := f.kernel.ResumeLoop(ctx, loop, stack)
 				if err != nil {

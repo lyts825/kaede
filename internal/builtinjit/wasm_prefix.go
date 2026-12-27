@@ -118,10 +118,13 @@ func (p *loopPrefix) widen(n uint32) {
 // Sample only at the existing cancellation polls. All samples are private
 // to a tentative copy until the whole call succeeds.
 func (p *loopPrefix) sample(frame []uint64) {
-	i := uint32(frame[p.index])
+	p.samplePoint(uint32(frame[p.index]), frame[p.state])
+}
+
+func (p *loopPrefix) samplePoint(i uint32, v uint64) {
 	c := &p.samples[i>>p.shift]
 	if c.count == 0 {
-		*c = checkpoint{i, frame[p.state]}
+		*c = checkpoint{i, v}
 	}
 }
 
@@ -143,13 +146,72 @@ func (f *WasmFunction) promote(p, prev *loopPrefix) {
 	}
 }
 
+// When the only read of the initial state is the final add, subtract
+// or XOR, the zero-seed prefix is valid for every seed. All other inputs
+// remain part of the key. No prologue may change or alias the seed.
+func (f *WasmFunction) separableSeed(state int) string {
+	if state >= f.params || len(f.code) != 7 {
+		return ""
+	}
+	t := &f.loops[0]
+	acc := t.inputs[state]
+	body := t.body[:len(t.body)-3]
+	last := body[len(body)-1]
+	if last.dst != t.outputs[state] || (last.x == acc) == (last.y == acc) {
+		return ""
+	}
+	for _, i := range body[:len(body)-1] {
+		if i.x == acc || i.y == acc || i.op == "select" && i.target == state {
+			return ""
+		}
+	}
+	switch last.op {
+	case "+", "^":
+		return last.op
+	case "-":
+		if last.x == acc {
+			return "+"
+		}
+	}
+	return ""
+}
+
+// Convert between the live Wasm value and the cached zero-seed value.
+// Both arithmetic directions wrap at the original operand width.
+func (f *WasmFunction) adjustSeed(stack []uint64, v uint64, remove bool) uint64 {
+	if f.seedOp == "" {
+		return v
+	}
+	seed := stack[f.prefix.state]
+	if f.seedOp == "^" {
+		v ^= seed
+	} else if remove {
+		v -= seed
+	} else {
+		v += seed
+	}
+	if f.result == integer {
+		return uint64(uint32(v))
+	}
+	return v
+}
+
 func (f *WasmFunction) prefixArgs(stack []uint64) [3]uint64 {
+	// The matched mix reads only the bound and the effective initial
+	// value. The latter can be a constant even if a parameter is reused
+	// as the state local. Other parameters must not split its history.
+	if f.mix != nil {
+		return [3]uint64{f.mix.initial(stack)}
+	}
 	var args [3]uint64
 	for j := 1; j < f.params; j++ {
 		args[j-1] = stack[j]
 		if f.loops[0].inputs[j].kind == integer {
 			args[j-1] = uint64(uint32(stack[j]))
 		}
+	}
+	if f.seedOp != "" {
+		args[f.prefix.state-1] = 0
 	}
 	return args
 }
@@ -163,7 +225,7 @@ func (f *WasmFunction) runPrefix(ctx context.Context, stack []uint64) (uint64, b
 	n := uint32(stack[0])
 	args := f.prefixArgs(stack)
 	if p := f.prefix; p.count == n && p.args == args {
-		return p.value, true, nil
+		return f.adjustSeed(stack, p.value, false), true, nil
 	}
 	return f.resumePrefix(ctx, stack, n, args, checkpoint{})
 }
@@ -192,10 +254,8 @@ func (f *WasmFunction) resumePrefix(ctx context.Context, stack []uint64, n uint3
 		if active {
 			f.promote(p, prev)
 		}
-		return base.value, true, nil
+		return f.adjustSeed(stack, base.value, false), true, nil
 	}
-	copy(f.frame[:f.params], stack)
-	clear(f.frame[f.params:f.locals])
 	var next loopPrefix
 	if active {
 		next = *p
@@ -205,19 +265,12 @@ func (f *WasmFunction) resumePrefix(ctx context.Context, stack []uint64, n uint3
 	}
 	if incoming.count > base.count {
 		base = incoming
+		base.value = f.adjustSeed(stack, base.value, true)
 	}
 	next.widen(n)
-	var resume *event
-	if base.count != 0 {
-		f.frame[next.index], f.frame[next.state] = uint64(base.count), base.value
-		resume = &f.native.events[0]
-	}
-	if done, err := f.executeFrom(ctx, nil, nil, resume, &next); !done || err != nil {
+	v, done, err := f.computePrefix(ctx, stack, n, base, &next)
+	if !done || err != nil {
 		return 0, false, err
-	}
-	v := f.frame[0]
-	if f.result == integer {
-		v = uint64(uint32(v))
 	}
 	next.save(n, v)
 	if p == nil {
@@ -228,6 +281,36 @@ func (f *WasmFunction) resumePrefix(ctx context.Context, stack []uint64, n uint3
 	next.older = p.older
 	*p = next
 	f.promote(p, prev)
+	return f.adjustSeed(stack, v, false), true, nil
+}
+
+func (f *WasmFunction) computePrefix(ctx context.Context, stack []uint64, n uint32, base checkpoint, next *loopPrefix) (uint64, bool, error) {
+	if f.xorStep != 0 {
+		v := base.value ^ xorProgression(base.count, n, f.xorStep)
+		err := ctx.Err()
+		return v, err == nil, err
+	}
+	if f.mix != nil {
+		v, err := f.mix.run(ctx, next, base, n, stack)
+		return v, err == nil, err
+	}
+	copy(f.frame[:f.params], stack)
+	clear(f.frame[f.params:f.locals])
+	if f.seedOp != "" {
+		f.frame[next.state] = 0
+	}
+	var resume *event
+	if base.count != 0 {
+		f.frame[next.index], f.frame[next.state] = uint64(base.count), base.value
+		resume = &f.native.events[0]
+	}
+	if done, err := f.executeFrom(ctx, nil, nil, resume, next); !done || err != nil {
+		return 0, false, err
+	}
+	v := f.frame[0]
+	if f.result == integer {
+		v = uint64(uint32(v))
+	}
 	return v, true, nil
 }
 
@@ -237,7 +320,7 @@ func (f *WasmFunction) resumePrefix(ctx context.Context, stack []uint64, n uint3
 func (f *WasmFunction) ResumeLoop(ctx context.Context, l *WasmLoop, stack []uint64) (bool, error) {
 	p := f.prefix
 	a := &l.abi
-	if p == nil || f.entry == 0 || len(a.Outputs) != 2 || len(stack) < max(len(a.Params)+f.params, len(a.Results)) {
+	if p == nil || !f.ready() || len(a.Outputs) < 2 || len(stack) < max(len(a.Params)+f.params, len(a.Results)) {
 		return false, nil
 	}
 	args := stack[len(a.Params):]
@@ -272,16 +355,21 @@ func (f *WasmFunction) ResumeLoop(ctx context.Context, l *WasmLoop, stack []uint
 	}
 	v, done, err := f.resumePrefix(ctx, args, n, f.prefixArgs(args), start)
 	if done && err == nil {
+		// Additional outputs are write-only temporaries. The verified
+		// epilogue consumes only the accumulator. Clear after using args
+		// since the import's results can overlap its input arguments.
+		if len(a.Outputs) > 2 {
+			clear(stack[1:len(a.Results)])
+		}
 		stack[0], stack[idx], stack[acc] = 0, uint64(n), v
 	}
 	return done, err
 }
 
-func (f *WasmFunction) planPrefix() *loopPrefix {
+func (f *WasmFunction) planPrefix(index, state int) *loopPrefix {
 	if len(f.native.events) != 1 || f.native.events[0].op != "poll" || f.native.events[0].repeat != nil {
 		return nil
 	}
-	index, state := f.prefixSlots()
 	if state < 0 {
 		return nil
 	}
@@ -289,7 +377,7 @@ func (f *WasmFunction) planPrefix() *loopPrefix {
 }
 
 // PrefixState identifies the one mutable accumulator for the VM's
-// interpreter-to-native transition. Execution still requires planPrefix.
+// interpreter-to-native transition. Execution still requires Compile.
 func (f *WasmFunction) PrefixState() int {
 	_, state := f.prefixSlots()
 	return state
@@ -321,8 +409,7 @@ func (f *WasmFunction) prefixSlots() (int, int) {
 	// No hidden local or argument may need restoring. Initialization can
 	// copy constants or arguments into the accumulator, but cannot read n.
 	for _, in := range t.inputs {
-		if in.kind == real || in.slot >= f.params && in != idx && in != acc ||
-			in != idx && in != acc && t.outputs[in.slot] != in {
+		if in.kind == real || in.slot < f.params && in != acc && t.outputs[in.slot] != in {
 			return -1, -1
 		}
 	}
@@ -336,15 +423,22 @@ func (f *WasmFunction) prefixSlots() (int, int) {
 	one, inc, latch := b[len(b)-3], b[len(b)-2], b[len(b)-1]
 	if one.op != "literal" || one.bits != 1 || inc.op != "+" || inc.x != idx || inc.y != one.dst ||
 		t.outputs[idx.slot] != inc.dst || latch.op != "<u" || latch.x != inc.dst || latch.y != bound ||
-		t.cond != latch.dst || t.outputs[acc.slot] == t.cond || t.outputs[acc.slot] == bound {
+		t.cond != latch.dst || t.outputs[acc.slot] == t.cond {
 		return -1, -1
 	}
-	// A single use of the incoming state suffices for a recurrence.
-	// The loop bound must not affect any operand, including predicates.
+	// KCC may spill a subexpression to an extra local. The decoded
+	// body refers to its SSA value after the write. An operand still
+	// naming a scratch local would depend on the previous iteration.
+	forbidden := func(slot int) bool {
+		return slot == 0 || slot >= f.params && slot < f.locals && slot != idx.slot && slot != acc.slot
+	}
+	if forbidden(t.outputs[acc.slot].slot) {
+		return -1, -1
+	}
 	usesState := false
 	for _, i := range b[:len(b)-3] {
-		if i.x.kind != invalid && i.x.slot == 0 || i.y.kind != invalid && i.y.slot == 0 ||
-			i.op == "select" && i.target == 0 || i.when != 0 {
+		if i.x.kind != invalid && forbidden(i.x.slot) || i.y.kind != invalid && forbidden(i.y.slot) ||
+			i.op == "select" && forbidden(i.target) || i.when != 0 {
 			return -1, -1
 		}
 		if i.x == acc || i.y == acc {

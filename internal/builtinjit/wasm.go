@@ -464,8 +464,8 @@ func parseLoop(body, locals []byte, batch *WasmBatch) *WasmLoop {
 	}
 }
 
-// Compile 只在真实回边达到阈值后调用。同一实例的后续调用复用只读执行页。
-// Compile only after the back-edge counter fires. Reuse RX pages within this one instance.
+// Compile 在循环达到热度阈值后调用。同一实例的后续调用复用只读执行页。
+// Compile when the loop qualifies as hot. Reuse RX pages within this one instance.
 func (l *WasmLoop) Compile() error {
 	if l.entry != 0 {
 		return nil

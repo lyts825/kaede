@@ -287,6 +287,15 @@ func (s *functionSite) loopParams(params []byte) []byte {
 // cold, zero enters native code, and a retry stays local to the current loop.
 func appendHotLoop(out, body []byte, site loopSite, counter, index int) []byte {
 	emit := func(op byte, n int) { out = binary.AppendUvarint(append(out, op), uint64(n)) }
+	// A verified zero-based recurrence takes exactly n-1 back edges.
+	// Skip interpreting its first 32 iterations only when this call
+	// alone must reach the threshold. Short calls still accumulate heat.
+	if f := site.function; f != nil && f.prefixState >= 0 {
+		emit(0x20, 0)
+		out = append(out, 0x41, hotBackEdges, 0x4b, 0x04, 0x40, 0x41, 0) // if n > 32 (unsigned)
+		emit(0x24, site.heat)
+		out = append(out, 0x0b)
+	}
 	emit(0x23, site.heat) // global.get
 	emit(0x21, counter)
 	out = append(out, 3, 0x40) // loop $dispatch

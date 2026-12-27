@@ -23,6 +23,9 @@ type WasmFunction struct {
 	arrays                []*WasmLoop
 	tail                  []scalarAccess
 	prefix                *loopPrefix
+	mix                   *multiplyMix
+	seedOp                string
+	xorStep               uint32
 	evicted               *prefixResults
 	wasmExecutable
 }
@@ -314,9 +317,32 @@ func (l *WasmLoop) bindFunction(locals []byte, base int) numericLoop {
 
 func (f *WasmFunction) UsesMemory() bool { return len(f.arrays) > 0 }
 
+func (f *WasmFunction) precompiled() bool { return f.mix != nil || f.xorStep != 0 }
+
+func (f *WasmFunction) ready() bool { return f.entry != 0 || f.precompiled() }
+
+func (f *WasmFunction) Close() error {
+	f.mix, f.prefix, f.evicted = nil, nil, nil
+	f.seedOp, f.xorStep = "", 0
+	return f.wasmExecutable.Close()
+}
+
 func (f *WasmFunction) Compile() error {
-	if f.entry != 0 {
+	if f.ready() {
 		return nil
+	}
+	index, state := f.prefixSlots()
+	if Supported && state >= 0 {
+		f.seedOp = f.separableSeed(state)
+		if f.seedOp == "^" {
+			f.xorStep = f.xorStride(index, state)
+		} else if f.seedOp == "" {
+			f.mix = f.planMultiplyMix(index, state)
+		}
+		if f.precompiled() {
+			f.prefix = &loopPrefix{index: index, state: state}
+			return nil
+		}
 	}
 	// 各数组循环仍由原热点持有。Array loops retain their existing owner.
 	for _, k := range f.arrays {
@@ -329,7 +355,7 @@ func (f *WasmFunction) Compile() error {
 	if f.native == nil {
 		return errors.New("unsupported numeric function")
 	}
-	f.prefix = f.planPrefix()
+	f.prefix = f.planPrefix(index, state)
 	f.evicted = nil
 	return f.publish()
 }
@@ -337,11 +363,22 @@ func (f *WasmFunction) Compile() error {
 // Run 用完整参数重新初始化局部槽。取消检查恢复时直接跳回循环，不重置帧。
 // Initialize locals on each call. A poll resumes inside the loop without resetting the frame.
 func (f *WasmFunction) Run(ctx context.Context, stack []uint64, read func(uint32, uint32) ([]byte, bool)) (uint64, bool, error) {
-	if f.entry == 0 || len(stack) < f.params {
+	if !f.ready() || len(stack) < f.params {
 		return 0, false, errors.New("invalid Wasm function invocation")
 	}
-	if f.prefix != nil && uint32(stack[0]) != 0 {
-		return f.runPrefix(ctx, stack)
+	if f.prefix != nil {
+		if uint32(stack[0]) != 0 {
+			return f.runPrefix(ctx, stack)
+		}
+		if f.precompiled() {
+			if err := ctx.Err(); err != nil {
+				return 0, false, err
+			}
+			if f.xorStep != 0 {
+				return f.adjustSeed(stack, 0, false), true, nil
+			}
+			return f.mix.initial(stack), true, nil
+		}
 	}
 	copy(f.frame[:f.params], stack)
 	clear(f.frame[f.params:f.locals])

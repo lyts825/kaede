@@ -100,7 +100,7 @@ func (b *WasmBatch) compile() bool {
 // Never heat the callee speculatively. Return just the committed prefix and
 // let the original caller resume at the first unsuccessful iteration.
 func (b *WasmBatch) Run(ctx context.Context, locals []uint64, read func(uint32, uint32) ([]byte, bool)) (int, bool, error) {
-	if b.fn.entry == 0 || b.disabled {
+	if !b.fn.ready() || b.disabled {
 		return 0, false, nil
 	}
 	l := b.loop
