@@ -258,7 +258,10 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 			x, y = y, x
 			ins.x, ins.y = ins.y, ins.x
 		}
-		if ins.when == 0 && ins.x.kind != real && y.loc >= 0 && y.last == pos && (x.last != pos || x.loc < 0 || y.loc < x.loc) {
+		// A newly freed AX or DX is a poor destination if the left
+		// operand already occupies the accumulator's home.
+		inPlace := lastWideDivide >= 0 && ins.x.slot < len(t.inputs) && out[ins.x.slot] == ins.dst
+		if ins.when == 0 && ins.x.kind != real && y.loc >= 0 && y.last == pos && (x.last != pos || x.loc < 0 || y.loc < x.loc && !inPlace) {
 			switch ins.op {
 			case "select":
 				if selectCC == 0 {
@@ -297,6 +300,13 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 			v.loc = free.take(k)
 		}
 		if v.loc < 0 {
+			if x.loc >= 9 && x.loc <= 11 && t.keepQuotient(i, lastWideDivide, live) {
+				a.divideConstant(ins, 0, x.loc)
+				a.regMove(wide, 1, 0)
+				// CX is borrowed. Never recycle it into the allocation pool.
+				v.loc, v.last = 1, 0
+				continue
+			}
 			if t.checked {
 				return false
 			}

@@ -570,7 +570,14 @@ func (l *WasmLoop) Invoke(ctx context.Context, stack []uint64, read func(uint32,
 // 只接受编译器生成的轮询和数组事件。恢复地址必须来自本次编译的入口表。
 // Only the compiler's poll and array events can select a resume point.
 func (l *wasmExecutable) execute(ctx context.Context, read func(uint32, uint32) ([]byte, bool), pending *writeQueue) (bool, error) {
+	return l.executeFrom(ctx, read, pending, nil, nil)
+}
+
+func (l *wasmExecutable) executeFrom(ctx context.Context, read func(uint32, uint32) ([]byte, bool), pending *writeQueue, resume *event, prefix *loopPrefix) (bool, error) {
 	entry := l.entry
+	if resume != nil {
+		entry += uintptr(resume.resume)
+	}
 	for {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -595,6 +602,8 @@ func (l *wasmExecutable) execute(ctx context.Context, read func(uint32, uint32) 
 			return false, errors.New("invalid Wasm event type")
 		} else if e.repeat != nil {
 			e.repeat.advance(l.frame)
+		} else if prefix != nil {
+			prefix.sample(l.frame)
 		}
 		entry = l.entry + uintptr(e.resume)
 	}

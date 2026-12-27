@@ -22,6 +22,7 @@ type WasmFunction struct {
 	loops                 []numericLoop
 	arrays                []*WasmLoop
 	tail                  []scalarAccess
+	prefix                *loopPrefix
 	wasmExecutable
 }
 
@@ -327,6 +328,7 @@ func (f *WasmFunction) Compile() error {
 	if f.native == nil {
 		return errors.New("unsupported numeric function")
 	}
+	f.prefix = f.planPrefix()
 	return f.publish()
 }
 
@@ -347,6 +349,9 @@ func (f *WasmFunction) Run(ctx context.Context, stack []uint64, read func(uint32
 			return 0, false, err
 		}
 		return 0, true, nil
+	}
+	if f.prefix != nil {
+		return f.runPrefix(ctx, stack)
 	}
 	if done, err := f.execute(ctx, read, nil); !done || err != nil {
 		return 0, false, err

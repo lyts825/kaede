@@ -1,18 +1,22 @@
 package kcc
 
+func (op opcode) hasX() bool   { return op != opConst && op != opJmp }
+func (op opcode) hasY() bool   { return op >= opAdd && op <= opSelect }
+func (op opcode) hasDst() bool { return op <= opSelect }
+
 // operands lists the slots in read-before-write order. Jump targets and
 // immediates share no namespace with stack slots.
 func (i *inst) operands() (slots [4]*int) {
-	if i.op != opConst && i.op != opJmp {
+	if i.op.hasX() {
 		slots[0] = &i.x
 	}
-	if i.op >= opAdd && i.op <= opSelect {
+	if i.op.hasY() {
 		slots[1] = &i.y
 	}
 	if i.op == opSelect {
 		slots[2] = &i.to
 	}
-	if i.op <= opSelect {
+	if i.op.hasDst() {
 		slots[3] = &i.dst
 	}
 	return slots
@@ -43,17 +47,27 @@ func reuseSlots(f *function) {
 		if leaders[pc] {
 			block++
 		}
-		for _, s := range f.code[pc].operands() {
-			if s == nil {
-				continue
-			}
-			l := &life[*s]
+		mark := func(s int) {
+			l := &life[s]
 			if l.block == 0 {
 				l.block = block
 			} else if l.block != block {
 				l.block = -1
 			}
 			l.last = pc
+		}
+		i := &f.code[pc]
+		if i.op.hasX() {
+			mark(i.x)
+		}
+		if i.op.hasY() {
+			mark(i.y)
+		}
+		if i.op == opSelect {
+			mark(i.to)
+		}
+		if i.op.hasDst() {
+			mark(i.dst)
 		}
 	}
 	// Compact in place. The original type is needed until the last use.
@@ -76,14 +90,22 @@ func reuseSlots(f *function) {
 		// Free only after visiting all operands, including repeated reads (x*x).
 		var release [4]int
 		n := 0
-		for _, s := range f.code[pc].operands() {
+		i := &f.code[pc]
+		for _, s := range i.operands() {
 			if s == nil {
 				continue
 			}
 			l := &life[*s]
 			k := l.kind
 			if l.physical < 0 {
-				if size := len(free[k]); size > 0 {
+				// Two-address arithmetic can take ownership of its dying
+				// left operand. Both reads have already been assigned.
+				if s == &i.dst && n > 0 && release[0] == i.x && frame[i.x] == k &&
+					(i.op >= opAdd && i.op <= opMul || i.op >= opAnd && i.op <= opXor) {
+					l.physical = i.x
+					n--
+					release[0] = release[n]
+				} else if size := len(free[k]); size > 0 {
 					l.physical = free[k][size-1]
 					free[k] = free[k][:size-1]
 				} else {
@@ -108,7 +130,8 @@ func reuseSlots(f *function) {
 
 func blockStarts(code []inst, local []bool) []bool {
 	leaders := localSlice(len(code)+1, local)
-	for pc, i := range code {
+	for pc := range code {
+		i := &code[pc]
 		if i.op >= opJmp && i.op <= opJnz {
 			leaders[i.to] = true
 		}

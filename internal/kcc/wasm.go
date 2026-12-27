@@ -31,10 +31,20 @@ func wasmObject(funcs []function) ([]byte, error) {
 	types, decl, code, symbols := vector(8), vector(2), vector(64), vector(24)
 	// wasmBytes copies each body before the next function can reuse it.
 	w := wasmEmitter{locals: make([]byte, 0, 24)}
+	origins := bodyOrigins(funcs)
+	var offsets [maxFunctions]int
 	for n, f := range funcs {
-		body, err := w.body(f)
-		if err != nil {
-			return nil, err
+		offsets[n] = len(code)
+		if prior := int(origins[n]); prior != n {
+			// Copy the encoded length and body from the code section.
+			// The emitter's scratch space may already have been reused.
+			code = append(code, code[offsets[prior]:offsets[prior+1]]...)
+		} else {
+			body, err := w.body(f)
+			if err != nil {
+				return nil, err
+			}
+			code = wasmBytes(code, body)
 		}
 		types = append(types, 0x60, byte(f.params))
 		for _, k := range f.slots[:f.params] {
@@ -42,7 +52,6 @@ func wasmObject(funcs []function) ([]byte, error) {
 		}
 		types = append(types, 1, wasmType(f.result))
 		decl = wasmUint(decl, n)
-		code = wasmBytes(code, body)
 		symbols = wasmUint(append(symbols, 0, 4), n) // function, hidden visibility
 		symbols = wasmBytes(symbols, []byte(f.name))
 	}
@@ -80,10 +89,18 @@ func (w *wasmEmitter) body(f function) ([]byte, error) {
 		w.local(s)
 	}
 	for pc := range f.code {
-		for _, s := range f.code[pc].operands() {
-			if s != nil {
-				w.refs[*s]++
-			}
+		i := &f.code[pc]
+		if i.op.hasX() {
+			w.refs[i.x]++
+		}
+		if i.op.hasY() {
+			w.refs[i.y]++
+		}
+		if i.op == opSelect {
+			w.refs[i.to]++
+		}
+		if i.op.hasDst() {
+			w.refs[i.dst]++
 		}
 	}
 	blocks, err := w.blocks(blockStarts(f.code, make([]bool, 65)), make([]wasmBlock, 0, 8))
@@ -142,13 +159,13 @@ func (w *wasmEmitter) straight(start, end int) []byte {
 		if i.op == opSelect {
 			fold(i.to)
 		}
-		if i.op >= opAdd && i.op <= opSelect {
+		if i.op.hasY() {
 			fold(i.y)
 		}
-		if i.op != opConst && i.op != opJmp {
+		if i.op.hasX() {
 			fold(i.x)
 		}
-		if i.op <= opSelect {
+		if i.op.hasDst() {
 			roots = append(roots, pc)
 		}
 	}

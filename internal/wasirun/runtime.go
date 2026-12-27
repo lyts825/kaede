@@ -279,11 +279,15 @@ func RunTarget(ctx context.Context, file string, opt Options) (string, error) {
 	}
 	defer a.close()
 	var hash string
-	var p *program
 	if manifest != nil {
-		// readModule 已用本次读取的字节核实摘要。按摘要取出的运行时只归本次调用所有，
-		// 不能在两次执行间共享。
+		// readModule 已用本次读取的字节核实摘要。
 		hash = manifest.SHA256
+	} else if opt.Prepared != nil && len(data) <= maxPreparedBytes {
+		// 裸模块也只能在授权后按当前内容领取同一命令预先校验的运行时。
+		hash = digest(data)
+	}
+	var p *program
+	if hash != "" {
 		p = opt.Prepared.take(hash)
 	}
 	if p == nil {

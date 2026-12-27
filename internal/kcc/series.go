@@ -1,6 +1,9 @@
 package kcc
 
-import "math/bits"
+import (
+	"math/bits"
+	"slices"
+)
 
 // Match a single counted reduction ending in return acc. Working on typed
 // slots before reuse lets us distinguish a widened product from a product
@@ -89,6 +92,11 @@ func reduceSeries(f *function, wasm bool) {
 	if init.value == 0 && f.slots[index] == u32 && end-body >= 4 && c[body].op == opConst &&
 		c[body+1].op == opMov && c[body+2].op == opMul {
 		scaleInduction(f, index, bound, start, step, body, end)
+		return
+	}
+	if !wasm && end-body >= 5 && c[end-2].op == opXor && c[end-1].op == opMov &&
+		c[end-1].dst == acc && c[end-1].x == c[end-2].dst {
+		scheduleMix(f, body, end, index, acc, step-2)
 		return
 	}
 	if end-body > 12 {
@@ -181,6 +189,98 @@ func reduceSeries(f *function, wasm bool) {
 	}
 	p.emit(inst{op: opRet, x: p.convert(x, f.result)})
 	*f = p.function
+}
+
+// In x = (x >> k) ^ expr, computing the shift first keeps both x
+// and the shifted copy live through expr. Put the shift next to the XOR
+// so the register allocator can overwrite x after its last other use.
+func scheduleMix(f *function, start, end, index, acc, guard int) {
+	body, k := f.code[start:end], f.slots[acc]
+	n := len(body)
+	if n > 48 {
+		return
+	}
+	xor := body[n-2]
+	// Restrict reordering to straight-line, single-assignment temporaries.
+	for j, i := range body[:n-1] {
+		if i.op >= opSelect || i.dst <= index {
+			return
+		}
+		for _, prev := range body[:j] {
+			if prev.dst == i.dst {
+				return
+			}
+		}
+	}
+	for j := 1; j < n-3; j++ {
+		c, shift := body[j-1], body[j]
+		if shift.dst != xor.x || shift.x != acc || shift.op != opShr && shift.op != opShl ||
+			c.op != opConst || c.dst != shift.y || c.value < 0 || c.value >= 64 || !k.wide() && c.value >= 32 {
+			continue
+		}
+		// Reject aliases of either definition and use only a freshly
+		// produced right operand. Slots are still distinct here.
+		if body[n-3].dst != xor.y {
+			return
+		}
+		for _, i := range body[j+1 : n-2] {
+			if i.x == shift.dst || i.y == shift.dst || i.x == c.dst || i.y == c.dst {
+				return
+			}
+		}
+		copy(body[j-1:n-4], body[j+1:n-2])
+		body[n-4], body[n-3] = c, shift
+		body[n-2].x, body[n-2].y = xor.y, xor.x
+		break
+	}
+	count, shift := body[n-4], body[n-3]
+	if n >= 9 && count.op == opConst && count.dst == shift.y && shift.dst == body[n-2].y &&
+		shift.x == acc && (shift.op == opShr || shift.op == opShl) {
+		splitProduct(f, start, end-5, acc, guard)
+	}
+}
+
+// Shorten the loop-carried chain from ADD/MUL/ADD/XOR to MUL/ADD/XOR.
+// (x+y)*m+z = x*m + (y*m+z) in unsigned arithmetic. The second product
+// and the computation of z can overlap with the previous iteration.
+func splitProduct(f *function, start, last, acc, guard int) {
+	c, k := f.code, f.slots[acc]
+	sum := c[last]
+	if sum.op != opAdd || sum.dst != c[last+3].x || f.slots[sum.dst] != k {
+		return
+	}
+	for j := last - 4; j >= start; j-- {
+		add, literal, mul := c[j], c[j+1], c[j+2]
+		if add.op != opAdd || add.x != acc || add.y == acc || literal.op != opConst ||
+			mul.op != opMul || mul.x != add.dst || mul.y != literal.dst || sum.x != mul.dst ||
+			f.slots[add.dst] != k || f.slots[mul.dst] != k || int64(int32(literal.value)) != literal.value {
+			continue
+		}
+		for _, i := range c[j+3 : last] {
+			for _, s := range i.operands() {
+				if s != nil && (*s == acc || *s == add.dst || *s == literal.dst || *s == mul.dst) {
+					return
+				}
+			}
+		}
+		if sum.y == mul.dst || sum.y == add.dst || sum.y == literal.dst || sum.y == acc {
+			return
+		}
+		next := len(f.slots)
+		f.slots = append(f.slots, k, k)
+		mul.x = add.y
+		lit2 := literal
+		lit2.dst = next
+		c[j], c[j+1] = literal, mul
+		copy(c[j+2:last], c[j+3:last+1])
+		c[last] = lit2
+		c[last+3].x = next + 1 // XOR reads the reassociated sum.
+		c[guard].to += 2       // Only the exit edge crosses the inserted instructions.
+		f.code = slices.Insert(c, last+1,
+			inst{op: opMul, dst: add.dst, x: acc, y: next},
+			inst{op: opAdd, dst: next + 1, x: sum.dst, y: add.dst})
+		return
+	}
 }
 
 // Replace the sole use (uint64)i * C by an induction variable advancing

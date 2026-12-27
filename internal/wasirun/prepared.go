@@ -36,6 +36,8 @@ type PreparedModules struct {
 	bytes    int
 }
 
+const maxPreparedBytes = 2 << 20
+
 // take 按摘要取出并删除模块，将关闭责任移交调用方。累计字节数保留到 Close，
 // 限制整个保留周期内接纳的字节总量。
 func (s *PreparedModules) take(hash string) *program {
@@ -71,7 +73,7 @@ func (s *PreparedModules) retain(p *program, size int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := p.manifest.SHA256
-	if len(s.programs) >= 4 || s.bytes+size > 2<<20 || s.programs[key] != nil {
+	if len(s.programs) >= 4 || s.bytes+size > maxPreparedBytes || s.programs[key] != nil {
 		return false
 	}
 	if s.programs == nil {
@@ -99,19 +101,38 @@ func (s *PreparedModules) DescribeBytes(ctx context.Context, data []byte) (Manif
 
 // describe 接收可选的已核实摘要。未移交给缓存的运行时立即关闭，关闭失败也随描述信息返回。
 func (s *PreparedModules) describe(ctx context.Context, data []byte, hash string) (Manifest, error) {
+	// 同一命令的多个产物可能具有相同内容。只复用仍在等待移交的校验结果，
+	// 按当前字节重新计算摘要，不依赖路径或构建器提供的标识。
+	if s != nil && len(data) <= maxPreparedBytes {
+		hash = digest(data)
+		s.mu.Lock()
+		prior := s.programs[hash]
+		s.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return Manifest{}, err
+		}
+		if prior != nil {
+			return prior.description(), nil
+		}
+	}
 	p, err := prepare(ctx, data, hash)
 	if err != nil {
 		return Manifest{}, err
 	}
-	m := p.manifest
 	if !s.retain(p, len(data)) {
-		return m, p.close()
+		return p.manifest, p.close()
 	}
-	// 构建器会补写描述信息，复制其中可变的切片和指针，避免外部改动影响后续核验依据。
+	return p.description(), nil
+}
+
+// 校验得到的 manifest 在移交和关闭时保持不变。调用方可能补写构建信息，
+// 因此每次返回都要复制可变的导入表和线程约束。
+func (p *program) description() Manifest {
+	m := p.manifest
 	m.Imports = slices.Clone(m.Imports)
 	if m.Threads != nil {
 		threads := *m.Threads
 		m.Threads = &threads
 	}
-	return m, nil
+	return m
 }

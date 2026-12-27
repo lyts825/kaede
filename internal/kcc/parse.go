@@ -1,5 +1,7 @@
 package kcc
 
+const maxFunctions = 256
+
 type binding struct {
 	slot     int
 	constant bool
@@ -147,7 +149,7 @@ func (p *parser) emit(ins inst) int {
 func (p *parser) patch(pc int) { p.code[pc].to = len(p.code) }
 
 func (p *parser) definition(external bool) function {
-	if len(p.names) >= 256 {
+	if len(p.names) >= maxFunctions {
 		p.here().fail("函数超过 256 个")
 	}
 	// Reuse the unused tails of the previous function's storage. Cap each

@@ -48,24 +48,8 @@ func planSteps(f function, steps []x86Step, homes []location) ([]location, []x86
 			start = pc
 		}
 		p := &steps[pc]
-		for _, s := range i.operands() {
-			if s == nil {
-				continue
-			}
-			v := &slots[*s]
-			place := stack + location(*s)
-			switch s {
-			case &i.dst:
-				p.dst = place
-				v.def = pc + 1
-				continue
-			case &i.x:
-				p.x = place
-			case &i.y:
-				p.y = place
-			case &i.to:
-				p.pred = place
-			}
+		read := func(s int) location {
+			v := &slots[s]
 			if v.def <= start {
 				v.liveIn = true
 			} else if once[v.def-1] == 0 {
@@ -73,6 +57,20 @@ func planSteps(f function, steps []x86Step, homes []location) ([]location, []x86
 			} else {
 				once[v.def-1] = -1
 			}
+			return stack + location(s)
+		}
+		if i.op.hasX() {
+			p.x = read(i.x)
+		}
+		if i.op.hasY() {
+			p.y = read(i.y)
+		}
+		if i.op == opSelect {
+			p.pred = read(i.to)
+		}
+		if i.op.hasDst() {
+			p.dst = stack + location(i.dst)
+			slots[i.dst].def = pc + 1
 		}
 	}
 

@@ -110,13 +110,18 @@ func (b executor) runKCC(ctx context.Context, a actioncache.Action, source strin
 	if bytes.Contains(data, []byte("NDEBUG")) {
 		return actioncache.Result{}, fmt.Errorf("%w: 源码涉及 NDEBUG", kcc.ErrUnsupported)
 	}
-	a.ToolID += "/" + kcc.ABI
-	a.Args = append([]string{"kcc"}, a.Args[1:]...)
+	// KCC receives only these inputs. The external compiler, its search
+	// paths, link settings and environment cannot affect the object.
+	// Keep the caller's native action intact for an unsupported source.
+	lang, target := sourceLanguage(source), b.opt.Target
+	a.ToolID = "kaede/" + kcc.ABI
+	a.Args = []string{"kcc", "--target", target, "-x", lang, "-c", source}
+	a.Environment, a.Features, a.Settings, a.ImmutableRoots = nil, nil, nil, nil
 	a.StagingRoot = b.stage
 	a.RequireTracked = true
 	a.Inputs = []actioncache.Input{{Path: source, Kind: "source", ExpectedSHA256: fmt.Sprintf("%x", sha256.Sum256(data))}}
 	a.Execute = func(ctx context.Context, outputs []string, _ string) error {
-		object, err := kcc.CompileUnit(data, cxxLanguage(sourceLanguage(source)), b.opt.Target)
+		object, err := kcc.CompileUnit(data, cxxLanguage(lang), target)
 		if err != nil {
 			return err
 		}

@@ -3,6 +3,7 @@ package kcc
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"kaede/internal/platform"
 )
@@ -10,7 +11,7 @@ import (
 // ABI forms part of the build cache key. Bump it when lowering, code generation
 // or the object format changes in a way that can affect previously built code.
 const (
-	ABI            = "kcc-int-v6"
+	ABI            = "kcc-int-v7"
 	MaxSourceBytes = 1 << 20
 )
 
@@ -57,10 +58,17 @@ func compile(source []byte, cpp bool, target string, project bool) ([]byte, erro
 		}
 		return wasmObject(funcs)
 	}
+	// Find matches before destructive slot allocation.
+	origins := bodyOrigins(funcs)
 	symbols := make([]symbol, len(funcs))
 	for n, f := range funcs {
 		if project && windows && f.name == "main" {
 			return nil, fmt.Errorf("%w: Windows 入口由所选工具链初始化运行库", ErrUnsupported)
+		}
+		if prior := int(origins[n]); prior != n {
+			symbols[n] = symbols[prior]
+			symbols[n].name = f.name
+			continue
 		}
 		reuseSlots(&f)
 		if len(f.slots) > maxFrameSlots {
@@ -72,4 +80,33 @@ func compile(source []byte, cpp bool, target string, project bool) ([]byte, erro
 		}
 	}
 	return object(symbols, windows)
+}
+
+// Leaf functions have no references to named symbols. Reuse the machine
+// code for identical typed bodies within this translation unit only. The
+// symbols still get separate addresses and unwind entries. The bounded
+// index is just a hint. Check all operands, literals, jumps and types.
+func bodyOrigins(funcs []function) (origins [maxFunctions]uint8) {
+	if len(funcs) < 2 {
+		return origins
+	}
+	var recent [maxFunctions]uint16
+	for n := range funcs {
+		f := &funcs[n]
+		h := uint64(len(f.code)*31 + len(f.slots))
+		for pc := range f.code {
+			i := &f.code[pc]
+			h = h*33 + uint64(i.op) + uint64(i.value)
+		}
+		key := (h ^ (h >> 32)) % uint64(len(recent))
+		if j := int(recent[key]) - 1; j >= 0 {
+			prev := &funcs[j]
+			if prev.params == f.params && prev.result == f.result && slices.Equal(prev.slots, f.slots) && slices.Equal(prev.code, f.code) {
+				origins[n] = uint8(j)
+				continue
+			}
+		}
+		origins[n], recent[key] = uint8(n), uint16(n+1)
+	}
+	return origins
 }
