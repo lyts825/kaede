@@ -97,14 +97,16 @@ type loop struct {
 
 type compiler struct {
 	*routine
-	tokens      []token
-	depth       int
-	scopes      []scope
-	functions   map[string]*routine
-	constants   map[value]uint64 // Literal const locals of this compilation, never a runtime sample.
-	retained    int
-	loop        *loop
-	interactive bool
+	tokens          []token
+	depth           int
+	scopes          []scope
+	functions       map[string]*routine
+	constants       map[value]uint64 // Literal const locals of this compilation, never a runtime sample.
+	retained        int
+	loop            *loop
+	interactive     bool
+	sharedGlobals   bool
+	sharedFunctions bool
 }
 
 func (c *compiler) allocate(k kind) value {
@@ -183,8 +185,6 @@ func (c *compiler) inline(name token, f *routine, args []value) value {
 	return result
 }
 
-// 先在副本中编译。执行成功后再将仍可见的变量紧凑地保存到下一轮。
-// Compile against a snapshot. Compact live variables only after successful execution.
 func (s *Session) compile(source string, interactive bool) (*compiler, error) {
 	return s.compileWith(source, interactive, Options{})
 }
@@ -202,22 +202,48 @@ func (s *Session) compileWith(source string, interactive bool, opt Options) (c *
 	return s.selectEngine(source, interactive, opt)
 }
 
+// A failed compilation or execution must leave the previous REPL input
+// intact. Share immutable names until a new declaration needs a private map.
 func (s *Session) snapshot(tokens []token, interactive bool) *compiler {
 	c := &compiler{
-		routine:     &routine{slots: len(s.data)},
-		scopes:      []scope{{}},
-		functions:   make(map[string]*routine),
-		retained:    s.ops,
-		tokens:      tokens,
-		interactive: interactive,
+		routine:         &routine{slots: len(s.data)},
+		scopes:          []scope{s.globals},
+		functions:       s.functions,
+		sharedGlobals:   s.globals != nil,
+		sharedFunctions: s.functions != nil,
+		retained:        s.ops,
+		tokens:          tokens,
+		interactive:     interactive,
 	}
-	maps.Copy(c.scopes[0], s.globals)
-	maps.Copy(c.functions, s.functions)
+	if c.scopes[0] == nil {
+		c.scopes[0] = scope{}
+	}
+	if c.functions == nil {
+		c.functions = make(map[string]*routine)
+	}
 	return c
+}
+
+func (c *compiler) retain(name token, f *routine) {
+	c.retained += len(f.code) + len(f.params)
+	if c.retained > maxOps {
+		name.fail("函数总大小超过 %d 条指令", maxOps)
+	}
+	if c.sharedFunctions {
+		c.functions = maps.Clone(c.functions)
+		c.sharedFunctions = false
+	}
+	c.functions[name.s] = f
 }
 
 func (s *Session) commit(c *compiler, data []uint64) {
 	globals := c.scopes[0]
+	if c.sharedGlobals {
+		// The named slots still form a compact prefix in their old order.
+		next := append([]uint64(nil), data[:len(globals)]...)
+		*s = Session{globals, next, c.functions, c.retained}
+		return
+	}
 	next := make([]uint64, 0, len(globals))
 	for name, b := range globals {
 		next = append(next, data[b.slot])

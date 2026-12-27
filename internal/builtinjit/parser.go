@@ -1,6 +1,7 @@
 package builtinjit
 
 import (
+	"maps"
 	"strconv"
 	"strings"
 	"text/scanner"
@@ -131,11 +132,7 @@ func (c *compiler) function(name token, result kind) {
 	fn.result = fn.allocate(result)
 	fn.body(false)
 	c.tokens = fn.tokens
-	c.retained += len(fn.code) + len(fn.params)
-	if c.retained > maxOps {
-		name.fail("函数总大小超过 %d 条指令", maxOps)
-	}
-	c.functions[name.s] = fn.routine
+	c.retain(name, fn.routine)
 }
 
 func (c *compiler) body(main bool) {
@@ -161,6 +158,11 @@ func (c *compiler) declare(name token, b binding) {
 	local := c.scopes[len(c.scopes)-1]
 	if _, ok := local[name.s]; ok || c.functions[name.s] != nil || name.s == "main" {
 		name.fail("名称 %s 已使用", name.s)
+	}
+	if len(c.scopes) == 1 && c.sharedGlobals {
+		local = maps.Clone(local)
+		c.scopes[0] = local
+		c.sharedGlobals = false
 	}
 	local[name.s] = b
 }

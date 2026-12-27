@@ -329,6 +329,15 @@ func (p *parser) lookup(t token) binding {
 	}
 	// Every name in the stack passed identifier at declaration.
 	name := identifier(t)
+	if p.jit != nil && p.jit.Global != nil {
+		if v, ok := p.jit.Global(name); ok {
+			if v.Slot < 0 || v.Slot >= p.jit.BaseSlots {
+				t.fail("会话变量 %s 的槽号无效", name)
+			}
+			p.slots[v.Slot] = kind(v.Type)
+			return binding{slot: v.Slot, constant: v.Constant}
+		}
+	}
 	t.fail("变量 %s 未声明", name)
 	return binding{}
 }

@@ -18,12 +18,13 @@ const (
 
 // Source shares the script scanner with both frontends. Token returns an
 // empty spelling at EOF. Lookup exposes only earlier integer functions.
+// Global resolves a previously committed REPL integer on demand.
 type Source struct {
 	Token     func(int) (string, int, int)
 	Lookup    func(string) (Type, bool)
+	Global    func(string) (Local, bool)
 	Block     bool // A REPL input instead of a function definition.
 	BaseSlots int  // Includes temporaries and non-integer globals of the REPL.
-	Globals   []Local
 }
 
 type Local struct {

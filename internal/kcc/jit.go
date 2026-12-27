@@ -259,14 +259,9 @@ func (p *parser) jitInsertions(read func(token)) {
 // its block, so no later transaction can retain a view of a previous frame.
 func (p *parser) jitBlock(body *jitir.Body) {
 	p.openScope()
-	p.slots = make([]kind, p.jit.BaseSlots)
-	for _, v := range p.jit.Globals {
-		if v.Slot < 0 || v.Slot >= len(p.slots) {
-			p.here().fail("会话变量 %s 的槽号无效", v.Name)
-		}
-		p.slots[v.Slot] = kind(v.Type)
-		p.declare(token{s: v.Name, line: 1, column: 1}, binding{slot: v.Slot, constant: v.Constant})
-	}
+	// Leave room for a short expression without reallocating the entire
+	// type table when the first temporary is added to a large session.
+	p.slots = make([]kind, p.jit.BaseSlots, p.jit.BaseSlots+4)
 	for p.here().s != "" {
 		t := p.here()
 		switch {
@@ -296,7 +291,7 @@ func (p *parser) jitBlock(body *jitir.Body) {
 	if len(p.memory) > 0 {
 		p.checkMemory()
 	}
-	for _, v := range p.locals[len(p.jit.Globals):] {
+	for _, v := range p.locals {
 		if v.life != nil || v.array != nil {
 			p.here().fail("会话只保留已初始化的整数，请把 %s 放在函数或 { } 代码块中", v.name)
 		}

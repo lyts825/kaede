@@ -215,14 +215,10 @@ func (c *compiler) checkedBody(parse jitir.Frontend, block bool, end int, strict
 	}
 	if block {
 		src.BaseSlots = c.slots
-		for name, b := range c.scopes[0] {
+		src.Global = func(name string) (jitir.Local, bool) {
+			b, found := c.scopes[0][name]
 			k, ok := checkedType(b.kind)
-			if !ok {
-				// An unused floating-point binding must not prevent an
-				// unrelated integer block from receiving borrow checks.
-				continue
-			}
-			src.Globals = append(src.Globals, jitir.Local{Name: name, Slot: b.slot, Type: k, Constant: b.constant})
+			return jitir.Local{Name: name, Slot: b.slot, Type: k, Constant: b.constant}, found && ok
 		}
 	}
 	body, err := parse(src)
@@ -265,11 +261,7 @@ func (c *compiler) addChecked(b *jitir.Body, block, checked bool) {
 		fn := compiler{routine: &routine{checked: checked}, functions: c.functions, tokens: c.tokens}
 		fn.lowerChecked(b, false)
 		fn.result.kind = declaredKind(b.Result)
-		c.retained += len(fn.code) + len(fn.params)
-		if c.retained > maxOps {
-			at.fail("函数总大小超过 %d 条指令", maxOps)
-		}
-		c.functions[b.Name] = fn.routine
+		c.retain(token{s: b.Name, position: at}, fn.routine)
 	}
 	c.tokens = c.tokens[b.Consumed:]
 }
