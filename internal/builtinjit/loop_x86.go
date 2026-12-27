@@ -115,6 +115,12 @@ func (a *image) loopCompute(i instruction, d, x, y location, literalY bool, fram
 	k := i.dst.kind
 	r := scratchReg(k)
 	if i.dividesConstant() {
+		if i.divisionPlan().WideMultiply() {
+			// The allocator already reserved AX for this product.
+			a.divideConstant(i, 0, x)
+			a.regStore(k, 0, d)
+			return true
+		}
 		// CX 参与除法。借用 AX 时先保存现场，再从 CX 写回结果。
 		// CX is the division scratch. Borrow AX and restore it before spilling the result.
 		a.regStore(wide, 0, d)

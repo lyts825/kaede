@@ -182,12 +182,17 @@ func conditionCode(op opcode, k kind) byte {
 }
 
 func (a *x86) divide(k kind, i inst, p x86Step) location {
+	if plan, ok := p.division(k); ok {
+		if p.registerDividend(plan) {
+			a.code = plan.AppendFrom(a.code, byte(p.x), i.op == opRem)
+		} else {
+			a.move(k, ax, p.x)
+			a.code = plan.Append(a.code, byte(ax), i.op == opRem)
+		}
+		return ax
+	}
 	a.move(k, ax, p.x)
 	if p.hasLiteral {
-		if plan, ok := p.division(k); ok {
-			a.code = plan.Append(a.code, byte(ax), i.op == opRem)
-			return ax
-		}
 		a.constant(k, cx, p.literal)
 		p.y = cx
 	}
@@ -290,6 +295,10 @@ func (a *x86) compute(i inst, slots []kind, p x86Step) {
 			return
 		}
 	case opDiv, opRem:
+		if p.pair {
+			a.divRem(k, i, p)
+			return
+		}
 		r = a.divide(k, i, p)
 	case opEQ, opNE, opLT, opLE, opGT, opGE:
 		a.binary(k, i.op, r, p)

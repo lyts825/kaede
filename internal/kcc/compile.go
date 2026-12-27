@@ -10,7 +10,7 @@ import (
 // ABI forms part of the build cache key. Bump it when lowering, code generation
 // or the object format changes in a way that can affect previously built code.
 const (
-	ABI            = "kcc-int-v4"
+	ABI            = "kcc-int-v5"
 	MaxSourceBytes = 1 << 20
 )
 
@@ -45,6 +45,9 @@ func compile(source []byte, cpp bool, target string, project bool) ([]byte, erro
 	funcs, err := parse(source, cpp, !cpp && target == platform.MSVCTarget)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnsupported, err)
+	}
+	for j := range funcs {
+		reduceSeries(&funcs[j])
 	}
 	if target == platform.WASITarget {
 		for _, f := range funcs {

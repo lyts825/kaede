@@ -43,6 +43,12 @@ func (i instruction) divisionPlan() x86div.Plan {
 // CX 始终留作暂存。64 位乘法的隐含操作数由循环寄存器分配器保留。
 // CX is scratch. The loop allocator reserves AX and DX for a full-width product.
 func (a *image) divideConstant(i instruction, d, x location) {
+	plan := i.divisionPlan()
+	rem := i.op == "remConst" || i.op == "uremConst"
+	if d == 0 && x >= 8 && x <= 11 && plan.WideMultiply() {
+		a.code = plan.AppendFrom(a.code, byte(x), rem)
+		return
+	}
 	a.regMove(i.x.kind, d, x)
-	a.code = i.divisionPlan().Append(a.code, byte(d), i.op == "remConst" || i.op == "uremConst")
+	a.code = plan.Append(a.code, byte(d), rem)
 }

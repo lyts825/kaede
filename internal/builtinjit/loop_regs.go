@@ -106,13 +106,17 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 		// A literal bound must be initialized even when its comparison is dead.
 		use(value{limit, integer}, len(code)+1)
 	}
+	lastWideDivide := -1
 	free := loopRegs{gp: 1<<0 | 1<<2 | 1<<9 | 1<<10 | 1<<11, fp: 0x1f}
 	for i := len(code) - 1; i >= 0; i-- {
 		v := code[i]
 		if live[v.dst.slot].last != 0 || v.dst.kind == invalid {
 			if v.dividesConstant() && v.divisionPlan().WideMultiply() {
 				// MUL/IMUL writes DX:AX even when its result goes to another register.
-				free.gp &^= 1<<0 | 1<<2
+				if lastWideDivide < 0 {
+					lastWideDivide = i
+					free.gp &^= 1<<0 | 1<<2
+				}
 			}
 			use(v.x, i+1)
 			use(v.y, i+1)
@@ -124,6 +128,10 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 
 	entry := len(a.code)
 	a.entry()
+	var squareExit int
+	if p := t.planSquare(); p != nil {
+		squareExit = p.emit(a)
+	}
 	if t.stream != nil {
 		// 块长由 Go 计算。进入循环前独立限制在 [1, block]，上限为步长的整数倍。
 		// Check the dynamic length once against the stride-aligned static limit.
@@ -194,6 +202,22 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 			continue
 		}
 		x, y := live[ins.x.slot], live[ins.y.slot]
+		// Keep literal integer conversions in the frame. In particular,
+		// a Wasm shift by a widened i32 constant can use an immediate.
+		if x.literal && x.loc == slotAt(ins.x.slot) && ins.x.kind == integer && ins.dst.kind == wide && (ins.op == "move" || ins.op == "extend_u") {
+			n := uint64(uint32(frame[ins.x.slot]))
+			if ins.op == "move" {
+				n = uint64(int32(n))
+			}
+			frame[ins.dst.slot] = n
+			v.loc, v.literal = slotAt(ins.dst.slot), true
+			continue
+		}
+		// AX and DX may hold this result and all subsequent temporaries.
+		// The latch copies outputs to their original homes before reentry.
+		if i == lastWideDivide {
+			free.gp |= 1<<0 | 1<<2
+		}
 		pos := i + 1
 		if ins.when == 0 && ins.x.kind != real && y.loc >= 0 && y.last == pos && (x.last != pos || x.loc < 0 || y.loc < x.loc) {
 			switch ins.op {
@@ -327,6 +351,9 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 	}
 	a.emit(0x85, 0xc9, 0x74, 3, 0x89, 0xc8, 0xc3) // test ecx,ecx; jz continue; mov eax,ecx; ret
 	a.events = append(a.events, event{op: "poll", resume: entry, repeat: t.repeat})
+	if squareExit != 0 {
+		a.bindNear(squareExit)
+	}
 	return true
 }
 

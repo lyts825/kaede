@@ -15,7 +15,9 @@ const (
 type x86Step struct {
 	dst, x, y, pred location
 	skip            bool
-	condition       byte // shared by a comparison and a branch or select
+	pair            bool
+	second          location // destination of the paired quotient or remainder
+	condition       byte     // shared by a comparison and a branch or select
 	hasLiteral      bool
 	literal         int64 // immediate right operand
 }
@@ -112,7 +114,11 @@ func x86Plan(f function) ([]location, []x86Step) {
 			next = pc
 		}
 	}
-	return x86Allocate(f, slots, steps), steps
+	homes, divides := x86Allocate(f, slots, steps)
+	if divides >= 2 {
+		pairDivisions(f, leaders, steps, slots, once)
+	}
+	return homes, steps
 }
 
 func commutative(op opcode) bool {
@@ -122,9 +128,14 @@ func commutative(op opcode) bool {
 // Score only the remaining accesses, preferring values that survive branches.
 // Assign winners in slot order so the first two arguments cannot overwrite
 // Win64 R8/R9 and the third cannot overwrite R9 before the fourth is saved.
-func x86Allocate(f function, slots []x86Slot, steps []x86Step) []location {
+func x86Allocate(f function, slots []x86Slot, steps []x86Step) ([]location, int) {
+	divides := 0
 	freeCX, freeDX := true, true
-	for pc, p := range steps {
+	// A parameter read once before a loop should not evict a value
+	// needed on every iteration. Count accesses inside back edges first.
+	loopStart := len(steps)
+	for pc := len(steps) - 1; pc >= 0; pc-- {
+		p := steps[pc]
 		if p.skip {
 			continue
 		}
@@ -134,6 +145,7 @@ func x86Allocate(f function, slots []x86Slot, steps []x86Step) []location {
 			freeCX = false
 			if plan, ok := p.division(f.slots[i.x]); !ok || plan.WideMultiply() {
 				freeDX = false
+				divides++
 			}
 		case opShl, opShr:
 			if !p.hasLiteral {
@@ -147,9 +159,16 @@ func x86Allocate(f function, slots []x86Slot, steps []x86Step) []location {
 		if p.dst == cx {
 			freeCX = false
 		}
+		if i.op >= opJmp && i.op <= opJnz && i.to <= pc {
+			loopStart = min(loopStart, i.to)
+		}
+		weight := 1
+		if pc >= loopStart {
+			weight = 4
+		}
 		for _, operand := range [...]location{p.x, p.y, p.pred, p.dst} {
 			if operand >= stack {
-				slots[operand-stack].weight++
+				slots[operand-stack].weight += weight
 			}
 		}
 	}
@@ -210,7 +229,7 @@ func x86Allocate(f function, slots []x86Slot, steps []x86Step) []location {
 			p.skip = true
 		}
 	}
-	return homes
+	return homes, divides
 }
 
 // parseLoop lays a counted loop out as test, update, body. Put the test at
