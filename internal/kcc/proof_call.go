@@ -151,7 +151,10 @@ func (s *proofState) returned(stmt *statement) paths {
 				stmt.at.fail("返回值的数组类型不一致")
 			}
 			if p.obj != nil {
-				if p.obj.k != t.k || p.ro && !t.readonly {
+				if t.mode == referenceForm && !p.obj.matches(t) {
+					stmt.at.unsafe("返回引用的类型转换会产生临时对象")
+				}
+				if !p.obj.matches(t) || p.ro && !t.readonly {
 					stmt.at.unsafe("返回指针的类型或只读约束不一致")
 				}
 				q.access(stmt.at, p, !t.readonly)

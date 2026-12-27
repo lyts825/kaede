@@ -255,9 +255,9 @@ func commandHelp(w io.Writer, cmd command, colorMode string, long bool) {
 func optionDescription(cmdName, key, fallback string) string {
 	switch {
 	case cmdName == "repl" && key == "memory-safe":
-		return "每次输入只用 KCC 检查和执行，借用和数组必须留在函数或代码块内"
+		return "每次输入只用 KCC 检查和执行，借用、数组和堆对象必须留在函数或代码块内"
 	case cmdName == "run" && key == "memory-safe":
-		return "要求 KCC 证明内存访问安全。脚本 JIT 只允许 KCC 支持的整数、局部借用和定长数组"
+		return "要求 KCC 证明内存访问安全。脚本 JIT 检查整数数组边界、堆对象的分配和释放及跨函数借用"
 	case cmdName == "compile" && key == "output":
 		return "指定目标文件路径，默认为当前目录的同名 .o 或 .obj"
 	case cmdName == "compile" && key == "compiler":

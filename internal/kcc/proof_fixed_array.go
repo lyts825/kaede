@@ -10,7 +10,8 @@ func (p *proofParser) fixedArrayType(ro bool) proofType {
 		at.fail("std::array 需要 <array>")
 	}
 	p.expect("<")
-	t := proofType{mode: fixedArrayForm, k: p.elemKind(), staticExtent: true}
+	t := p.elemType()
+	t.mode, t.staticExtent = fixedArrayForm, true
 	p.expect(",")
 	t.extent = p.extentLiteral().literal
 	if t.extent > 4096 {
@@ -25,7 +26,7 @@ func (p *proofParser) fixedArrayType(ro bool) proofType {
 }
 
 func matchFixedArray(at token, t proofType, v value) {
-	if !isFixedArray(v.typ.mode) || t.k != v.typ.k || t.extent != v.typ.extent || v.ref.obj == nil {
+	if !isFixedArray(v.typ.mode) || t.extent != v.typ.extent || !v.ref.obj.matches(t) {
 		at.fail("std::array 的元素类型和长度必须一致")
 	}
 }

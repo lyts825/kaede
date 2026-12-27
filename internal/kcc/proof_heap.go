@@ -110,7 +110,7 @@ func (s *proofState) allocateHeap(e *expression, want proofType) []outcome {
 		if e.op == "realloc" {
 			previous = s.plain(e.args[0])
 			if p := previous.address(at); p.obj != nil {
-				if p.obj.k != t.k {
+				if !p.obj.matches(t) {
 					at.fail("realloc 不允许改变元素类型")
 				}
 				s.releasable(at, previous, "malloc")
@@ -190,7 +190,7 @@ func (s *proofState) allocateHeap(e *expression, want proofType) []outcome {
 			m.entries = []element{{num(0), constantNumber(t.k, 0)}}
 		}
 	}
-	obj := &region{at: s.site(at), label: fmt.Sprintf("%s(%s)", e.op, s.site(at)), family: family, k: t.k, array: array}
+	obj := &region{at: s.site(at), label: fmt.Sprintf("%s(%s)", e.op, s.site(at)), family: family, k: t.k, nativeLong: t.nativeLong, array: array}
 	s.mem[obj] = m
 	p := view{obj: obj, one: !array}
 	out := s.single(value{typ: t, ref: p, owns: true, canFree: true})
@@ -258,7 +258,7 @@ func (s *proofState) heapMethod(e *expression) []outcome {
 		}
 		vals := s.single(value{typ: proofType{mode: pointerForm}})
 		if len(e.args) == 1 {
-			vals = s.eval(e.args[0], proofType{mode: pointerForm, k: v.typ.k})
+			vals = s.eval(e.args[0], proofType{mode: pointerForm, k: v.typ.k, nativeLong: v.typ.nativeLong})
 		}
 		for i, o := range vals {
 			old := o.s.vars[v]
@@ -276,7 +276,7 @@ func (s *proofState) heapMethod(e *expression) []outcome {
 	}
 	argCount(e, 0)
 	b := s.named(e.at, v)
-	out := value{typ: proofType{mode: pointerForm, k: v.typ.k}, ref: b.ref}
+	out := value{typ: proofType{mode: pointerForm, k: v.typ.k, nativeLong: v.typ.nativeLong}, ref: b.ref}
 	if b.ref.obj != nil {
 		s.object(e.at, b.ref)
 	}

@@ -58,7 +58,7 @@ func (s *proofState) sliceSource(arg *expression, want proofType) []outcome {
 	// constructor runs. Even an empty destination cannot make that valid.
 	s.elementAt(idx.at, base.ref, i)
 	p := s.suffix(idx.at, base.ref, i)
-	return s.single(value{typ: proofType{mode: pointerForm, k: p.obj.k, readonly: p.ro}, ref: p})
+	return s.single(value{typ: p.pointerType(), ref: p})
 }
 
 // C's [static n] requires a non-null argument with capacity for at least n
