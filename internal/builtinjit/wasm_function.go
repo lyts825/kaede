@@ -333,12 +333,18 @@ func (f *WasmFunction) Compile() error {
 	if f.ready() {
 		return nil
 	}
+	// PrefixPlan has already checked the entry, loop and return. The
+	// immutable decoded function needs only its instance-local history.
+	if m := f.mix; m != nil {
+		f.prefix = &loopPrefix{index: int(m.index), state: int(m.state)}
+		return nil
+	}
 	index, state := f.prefixSlots()
 	if Supported && state >= 0 {
 		f.seedOp = f.separableSeed(state)
 		if f.seedOp == "^" {
 			f.xorStep = f.xorStride(index, state)
-		} else if f.seedOp == "" && f.mix == nil {
+		} else if f.seedOp == "" {
 			f.mix = f.planMultiplyMix(index, state)
 		}
 		if f.mix == nil {

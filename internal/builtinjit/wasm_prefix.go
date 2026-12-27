@@ -262,6 +262,19 @@ func (f *WasmFunction) runPrefix(ctx context.Context, stack []uint64) (uint64, b
 		if p.count == n && p.args[0] == seed {
 			return p.value, true, nil
 		}
+		if p.count == 0 {
+			// The first call has no history to preserve. Fill the empty
+			// instance directly and discard partial samples on cancellation.
+			p.shift = uint(max(0, bits.Len32(n)-sampleBits))
+			v, err := m.run(ctx, p, checkpoint{}, n, stack)
+			if err != nil {
+				*p = loopPrefix{index: p.index, state: p.state}
+				return 0, false, err
+			}
+			p.args[0] = seed
+			p.save(n, v)
+			return v, true, nil
+		}
 		return f.resumePrefix(ctx, stack, n, [3]uint64{seed}, checkpoint{})
 	}
 	args := f.prefixArgs(stack)

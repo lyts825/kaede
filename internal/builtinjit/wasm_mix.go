@@ -2,6 +2,7 @@ package builtinjit
 
 import (
 	"context"
+	"errors"
 	"math/bits"
 )
 
@@ -21,13 +22,14 @@ func (t *numericLoop) definition(v value) instruction {
 // decoded values, not byte offsets or particular constants. Unknown shapes
 // still go through ordinary register allocation and native code publication.
 type multiplyMix struct {
-	mul, seed uint64
-	shift     uint
-	seedParam int
-	block     uint32
-	narrow    bool
-	group     mixGroup
-	window    *mixWindow
+	mul, seed    uint64
+	shift        uint
+	seedParam    int
+	block        uint32
+	narrow       bool
+	index, state uint8 // PlanWasmFunction accepts at most sixteen locals.
+	group        mixGroup
+	window       *mixWindow
 }
 
 func (f *WasmFunction) planMultiplyMix(index, state int) *multiplyMix {
@@ -76,7 +78,7 @@ func (f *WasmFunction) planMultiplyMix(index, state int) *multiplyMix {
 	if count.op != "literal" {
 		return nil
 	}
-	m := &multiplyMix{mul: mul.bits, shift: uint(count.bits) & 63,
+	m := &multiplyMix{index: uint8(index), state: uint8(state), mul: mul.bits, shift: uint(count.bits) & 63,
 		block: uint32((65536 + t.cost - 1) / t.cost), narrow: f.result == integer}
 	// Accept a zeroed local, an argument (possibly copied), or one
 	// constant initializer. Account for the entire prologue.
@@ -98,6 +100,25 @@ func (f *WasmFunction) planMultiplyMix(index, state int) *multiplyMix {
 	return m
 }
 
+// EvaluateMix folds an already verified two-argument mix at link time.
+// No guest function is invoked and no executable pages or histories are
+// needed. Use the runtime arithmetic and cancellation interval.
+func (f *WasmFunction) EvaluateMix(ctx context.Context, n uint32, seed uint64) (uint64, error) {
+	m := f.mix
+	if m == nil || m.narrow || m.seedParam != 1 || f.params != 2 {
+		return 0, errors.New("invalid constant mix plan")
+	}
+	for i := uint64(0); i < uint64(n); {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		end := min(i+uint64(m.block), uint64(n))
+		seed = mixBlock(seed, m.shift, m.mul, i, end)
+		i = end
+	}
+	return seed, ctx.Err()
+}
+
 func (m *multiplyMix) initial(stack []uint64) uint64 {
 	x := m.seed
 	if m.seedParam != 0 {
@@ -115,18 +136,33 @@ func (m *multiplyMix) run(ctx context.Context, p *loopPrefix, base checkpoint, n
 	x := base.value
 	if base.count == 0 {
 		x = m.initial(stack)
-		if w := m.window; w != nil && w.bound == n {
-			for j, seed := range w.seeds[:w.count] {
-				if seed == x {
-					if p.count == 0 {
-						p.samples = w.samples[j]
-					}
-					return w.values[j], nil
-				}
-			}
-		}
 		if m.group.count != 0 {
 			return m.runGroup(ctx, p)
+		}
+		if w := m.window; w != nil && w.bound <= n {
+			for j, seed := range w.seeds[:w.count] {
+				if seed == x {
+					if w.bound == n {
+						if p.count == 0 {
+							p.samples = w.samples[j]
+						}
+						return w.values[j], nil
+					}
+					// A shorter call shared the early iterations. Reindex
+					// its samples for the current (possibly wider) buckets.
+					base = checkpoint{w.bound, w.values[j]}
+					x = base.value
+					if p.count == 0 {
+						p.checkpoint = base
+						for _, c := range w.samples[j] {
+							if c.count != 0 {
+								p.samplePoint(c.count, c.value)
+							}
+						}
+					}
+					break
+				}
+			}
 		}
 	}
 	i, limit := uint64(base.count), uint64(n)

@@ -35,14 +35,16 @@ func (f *functionSite) callHost(out []byte, call mixCall) []byte {
 	return binary.AppendUvarint(append(out, 0x10), uint64(f.index))
 }
 
-// Decode a delimited i32.const, including negative and padded LEBs.
-func mixBound(ins section) uint32 {
-	var n uint32
+func mixBound(ins section) uint32 { return uint32(mixLiteral(ins)) }
+
+// Decode a delimited i32.const or i64.const, including negative and padded LEBs.
+func mixLiteral(ins section) uint64 {
+	var n uint64
 	for j, b := range ins[1:] {
-		n |= uint32(b&127) << uint(7*j)
+		n |= uint64(b&127) << uint(7*j)
 		if b&128 == 0 {
 			if b&64 != 0 {
-				n |= ^uint32(0) << uint(7*j+7)
+				n |= ^uint64(0) << uint(7*j+7)
 			}
 			break
 		}
@@ -88,6 +90,15 @@ func (b *loopBody) scanMixCalls(p *inlinePass, budget int) int {
 	var seeds [4]section
 	var written uint64
 	var count, start, used int
+	// Keep shorter prefixes separate until same-bound groups have been
+	// selected. A prefix must not split a four-lane traversal.
+	type pair struct {
+		first, second int
+		seed          section
+		site          *functionSite
+	}
+	var pairs []pair
+	var crossedHost bool
 	lastRef := int(b.refs[len(b.refs)-1])
 	for s := b.ops; len(s) != 0 && used < budget; {
 		off := len(b.ops) - len(s)
@@ -105,6 +116,12 @@ func (b *loopBody) scanMixCalls(p *inlinePass, budget int) int {
 			id, _ := binary.Uvarint(ins[1:])
 			written |= 1 << id
 		case 0x10:
+			// Imports cannot change the caller's locals. Keep their calls
+			// in place and allow only a partial prefix across this boundary.
+			if idx, _ := binary.Uvarint(ins[1:]); idx < uint64(p.first) {
+				crossedHost = true
+				break
+			}
 			f := p.mixTarget(ins)
 			if len(prev) == 0 || (prev[0] != 0x41 && prev[0] != 0x20) || (last[0] != 0x42 && last[0] != 0x20) ||
 				f == nil ||
@@ -116,13 +133,17 @@ func (b *loopBody) scanMixCalls(p *inlinePass, budget int) int {
 				b.mixes = make(map[int]mixCall)
 			}
 			used++
-			if prev[0] == 0x41 {
-				b.mixes[off] = mixCall{bound: prev}
+			b.mixes[off] = mixCall{bound: prev}
+			if count == 1 && f == target && prev[0] == 0x41 && bound[0] == 0x41 &&
+				off-start <= 512 && !bytes.Equal(last, seeds[0]) && unchangedMixArg(last, written) &&
+				mixBound(bound) >= 4096 && mixBound(bound) < mixBound(prev) {
+				pairs = append(pairs, pair{start, off, last, f})
 			}
-			if f != target || !bytes.Equal(prev, bound) || count == len(seeds) ||
+			if crossedHost || f != target || !bytes.Equal(prev, bound) || count == len(seeds) ||
 				!unchangedMixArg(prev, written) || !unchangedMixArg(last, written) {
 				count = 0
 			}
+			crossedHost = false
 			for _, x := range seeds[:count] {
 				if bytes.Equal(x, last) {
 					count = 0
@@ -147,6 +168,17 @@ func (b *loopBody) scanMixCalls(p *inlinePass, budget int) int {
 			}
 		}
 		prev, last = last, ins
+	}
+	// Prefer the longer prefix when several successive bounds grow.
+	for j := len(pairs) - 1; j >= 0; j-- {
+		q := pairs[j]
+		g := b.mixes[q.first]
+		if g.count != 0 || b.mixes[q.second].count != 0 {
+			continue
+		}
+		g.extra[0], g.count = q.seed, 1
+		b.mixes[q.first] = g
+		q.site.grouped = true
 	}
 	return used
 }

@@ -666,25 +666,33 @@ func (p *inlinePass) planEntries(code *hybridCode, bodies []loopBody, types []fu
 	return native
 }
 
-// instrumentLoops 只构造运行期副本。原始字节、清单摘要、权限和磁盘缓存均不改变。
-// instrumentLoops produces a runtime-only copy. Original bytes, digest, grants and caches remain unchanged.
-func instrumentLoops(data []byte) ([]byte, *hybridCode) {
+// Both the release linker and the hybrid VM decode the same original sections.
+func loopSections(data []byte) (sections [13]section, ok bool) {
 	if len(data) < 8 || len(data) > maxHybridBytes {
-		return nil, nil
+		return sections, false
 	}
-	var sections [13]section
 	for s := section(data[8:]); len(s) > 0; {
 		id := s[0]
 		s = s[1:]
 		payload, err := s.block()
 		if err != nil || int(id) >= len(sections) {
-			return nil, nil
+			return sections, false
 		}
 		if id != 0 {
 			sections[id] = payload
 		}
 	}
 	if !bytes.Contains(sections[10], []byte{0x03, 0x40}) || !bytes.Contains(sections[10], []byte{0x0d, 0, 0x0b}) {
+		return sections, false
+	}
+	return sections, true
+}
+
+// instrumentLoops 只构造运行期副本。原始字节、清单摘要、权限和磁盘缓存均不改变。
+// instrumentLoops produces a runtime-only copy. Original bytes, digest, grants and caches remain unchanged.
+func instrumentLoops(data []byte) ([]byte, *hybridCode) {
+	sections, ok := loopSections(data)
+	if !ok {
 		return nil, nil
 	}
 	params, err := signatures(sections[1])
