@@ -2,9 +2,12 @@ package wasirun
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"os"
+	"runtime"
+	"slices"
 
 	"kaede/internal/builtinjit"
 )
@@ -97,7 +100,7 @@ func foldLinkedMix(ctx context.Context, data []byte) (bool, error) {
 	budget := uint32(4 << 20)
 	for range count {
 		body, _ := code.block()
-		if !bytes.Contains(body, []byte{0x10}) {
+		if !possibleMixCall(body, kernels) {
 			continue
 		}
 		groups, err := body.number()
@@ -144,17 +147,8 @@ func foldLinkedMix(ctx context.Context, data []byte) (bool, error) {
 	if len(patches) == 0 {
 		return false, nil
 	}
-	// Validate the original first. Replacing instructions must never make an
-	// invalid input acceptable. Only the typed, pure integer evaluator runs.
-	if _, err := DescribeBytes(ctx, data); err != nil {
+	if err := computeMixConstants(ctx, data, values, (4<<20)-budget); err != nil {
 		return false, err
-	}
-	for arg := range values {
-		v, err := arg.fn.EvaluateMix(ctx, arg.n, arg.seed)
-		if err != nil {
-			return false, err
-		}
-		values[arg] = v
 	}
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -163,6 +157,103 @@ func foldLinkedMix(ctx context.Context, data []byte) (bool, error) {
 		putMixLiteral(patch.site, values[patch.input])
 	}
 	return true, nil
+}
+
+// The cheap filter can only rule out a possible i64.const immediately
+// before a call. Confirm the boundaries with the decoder before patching.
+func possibleMixCall(body section, kernels map[uint32]*builtinjit.WasmFunction) bool {
+	for len(body) >= 4 {
+		i := bytes.IndexByte(body, 0x42)
+		if i < 0 {
+			return false
+		}
+		body = body[i+1:]
+		for j, b := range body[:min(10, len(body))] {
+			if b&0x80 == 0 {
+				if j+2 < len(body) && body[j+1] == 0x10 {
+					idx, n := binary.Uvarint(body[j+2:])
+					if n > 0 && n <= 5 && kernels[uint32(idx)] != nil {
+						return true
+					}
+				}
+				break
+			}
+		}
+	}
+	return false
+}
+
+// Only the typed arithmetic plan is evaluated. The operation has no access
+// to guest memory or imports. Wait for validation before touching any bytes.
+func computeMixConstants(ctx context.Context, data []byte, values map[mixInput]uint64, rounds uint32) error {
+	if runtime.GOMAXPROCS(0) < 2 || rounds < 65536 || len(data) < 4096 {
+		if _, err := DescribeBytes(ctx, data); err != nil {
+			return err
+		}
+		return evalMixInputs(ctx, values)
+	}
+	work, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- evalMixInputs(work, values) }()
+	_, err := DescribeBytes(ctx, data)
+	if err != nil {
+		cancel()
+	}
+	foldErr := <-done
+	if err != nil {
+		return err
+	}
+	return foldErr
+}
+
+func evalMixInputs(ctx context.Context, values map[mixInput]uint64) error {
+	if len(values) == 1 {
+		for arg := range values {
+			v, err := arg.fn.EvaluateMix(ctx, arg.n, arg.seed)
+			if err != nil {
+				return err
+			}
+			values[arg] = v
+		}
+		return nil
+	}
+	byKernel := make(map[*builtinjit.WasmFunction][]mixInput)
+	for arg := range values {
+		byKernel[arg.fn] = append(byKernel[arg.fn], arg)
+	}
+	for f, args := range byKernel {
+		slices.SortFunc(args, func(a, b mixInput) int {
+			return cmp.Or(cmp.Compare(a.n, b.n), cmp.Compare(a.seed, b.seed))
+		})
+		// Bind only the existing integer plan, without code generation.
+		if err := f.Compile(); err != nil {
+			return err
+		}
+		for i, arg := range args {
+			stack := [2]uint64{uint64(arg.n), arg.seed}
+			var next [3]uint64
+			count := 0
+			for _, later := range args[i+1:] {
+				if later.seed != arg.seed && !slices.Contains(next[:count], later.seed) {
+					next[count] = later.seed
+					count++
+					if count == len(next) {
+						break
+					}
+				}
+			}
+			v, ok, err := f.RunMixGroup(ctx, stack[:], next[:count])
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return malformed
+			}
+			values[arg] = v
+		}
+	}
+	return nil
 }
 
 // Write i64.const and pad only the replaced instructions with Wasm nops.
