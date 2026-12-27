@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"kaede/internal/kcc/jitir"
 	"kaede/internal/platform"
 )
 
@@ -17,7 +18,7 @@ const (
 
 // ErrUnsupported is the only error a caller may handle by compiling the
 // original translation unit with another compiler. Never hide a backend bug.
-var ErrUnsupported = errors.New("KCC_UNSUPPORTED")
+var ErrUnsupported = jitir.ErrUnsupported
 
 // A violation diagnosed in the checked subset must never trigger native
 // fallback. In particular, native C allows aliasing that KCC rules out.

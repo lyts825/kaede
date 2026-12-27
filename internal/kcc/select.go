@@ -4,6 +4,11 @@ package kcc
 // own edges can enter the arms. Replace two short assignments to one slot
 // with a select, keeping any other writes and trapping divides conditional.
 func (p *parser) selectValue(start, branch, fresh int, hasElse bool) {
+	// Even a signed addition in an untaken arm can trap in a script.
+	// Keep both arms lazy and let the checked JIT optimize guarded updates.
+	if p.jit != nil {
+		return
+	}
 	cond := p.code[start:branch]
 	test := p.code[branch]
 	yes, no := p.code[branch+1:test.to], p.code[test.to:]

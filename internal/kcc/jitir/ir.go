@@ -1,0 +1,63 @@
+// Package jitir describes checked KCC script bodies. Keeping this interface
+// independent lets the Wasm runner use the native emitter without linking
+// the C++ parser or depending on the object compiler.
+package jitir
+
+import "errors"
+
+var ErrUnsupported = errors.New("KCC_UNSUPPORTED")
+
+type Type uint8
+
+const (
+	I32 Type = iota
+	U32
+	I64
+	U64
+)
+
+// Source shares the script scanner with both frontends. Token returns an
+// empty spelling at EOF. Lookup exposes only earlier integer functions.
+type Source struct {
+	Token     func(int) (string, int, int)
+	Lookup    func(string) (Type, bool)
+	Block     bool // A REPL input instead of a function definition.
+	BaseSlots int  // Includes temporaries and non-integer globals of the REPL.
+	Globals   []Local
+}
+
+type Local struct {
+	Name     string
+	Slot     int
+	Type     Type
+	Constant bool
+}
+
+type Frontend func(Source) (*Body, error)
+
+type Body struct {
+	Name     string
+	Result   Type
+	Params   int
+	Slots    int
+	Globals  []Local
+	Consumed int
+	Code
+}
+
+// Code is a read-only view after KCC has erased all borrow markers.
+// Branches reference instruction indices. Calls contain only slot numbers.
+type Code interface {
+	Len() int
+	Instruction(pc int) Instruction
+	Type(slot int) Type
+}
+
+type Instruction struct {
+	Op            string
+	Dst, X, Y, To int
+	Bits          uint64
+	Line, Column  int
+	Text          string
+	Args          []int
+}

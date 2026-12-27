@@ -204,7 +204,7 @@ func (p *parser) expression(minPrec int) int {
 		if operator.prec < minPrec {
 			break
 		}
-		p.pop()
+		at := p.pop()
 		if operator.op == opJz || operator.op == opJnz {
 			// Initialize the result for the short-circuit path. The right
 			// operand is only evaluated on the other path.
@@ -213,13 +213,20 @@ func (p *parser) expression(minPrec int) int {
 				result = 1
 			}
 			dst := p.literal(i32, result)
+			if p.jit != nil {
+				// JIT literals live in immutable frame slots. Reinitialize
+				// the mutable short-circuit result on every iteration.
+				tmp := p.allocate(i32)
+				p.emit(inst{op: opMov, dst: tmp, x: dst})
+				dst = tmp
+			}
 			skip := p.emit(inst{op: operator.op, x: x})
 			y := p.expression(operator.prec + 1)
 			p.emit(inst{op: opNE, dst: dst, x: y, y: p.literal(p.slots[y], 0)})
 			p.patch(skip)
 			x = dst
 		} else {
-			x = p.binary(operator.op, x, p.expression(operator.prec+1))
+			x = p.binaryAt(at, operator.op, x, p.expression(operator.prec+1))
 		}
 	}
 	if minPrec == 1 && p.accept("?") {
@@ -243,6 +250,10 @@ func (p *parser) expression(minPrec int) int {
 func (p *parser) primary() int {
 	t := p.pop()
 	switch t.s {
+	case "std":
+		if p.jit != nil {
+			return p.jitAbs()
+		}
 	case "*":
 		name := p.pop()
 		return p.read(name, p.place(name, true))
@@ -275,6 +286,9 @@ func (p *parser) primary() int {
 		}
 		dst := p.allocate(k)
 		p.emit(inst{op: op, dst: dst, x: x})
+		if p.jit != nil {
+			p.jitSite(t)
+		}
 		return dst
 	case "true", "false":
 		if p.cpp {
@@ -296,6 +310,9 @@ func (p *parser) primary() int {
 	}
 	if digit(t.s[0]) {
 		return p.integer(t)
+	}
+	if p.jit != nil && p.here().s == "(" {
+		return p.jitCall(t)
 	}
 	return p.read(t, p.place(t, false))
 }
@@ -327,11 +344,11 @@ func (p *parser) action() {
 	var x int
 	switch op.s {
 	case "++", "--":
-		x = p.binary(singleOperators[op.s[0]].op, p.read(name, b), p.literal(i32, 1))
+		x = p.binaryAt(op, singleOperators[op.s[0]].op, p.read(name, b), p.literal(i32, 1))
 	case "=":
 		x = p.expression(1)
 	case "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=":
-		x = p.binary(binaryOperator(op.s[:len(op.s)-1]).op, p.read(name, b), p.expression(1))
+		x = p.binaryAt(op, binaryOperator(op.s[:len(op.s)-1]).op, p.read(name, b), p.expression(1))
 	default:
 		op.fail("需要赋值或自增减运算符，读到 %q", op.s)
 	}

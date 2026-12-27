@@ -54,6 +54,7 @@ type parser struct {
 	names          map[string]bool
 	constants      map[int]constantValue // Immutable integer locals in this function only.
 	memory         []access
+	jit            *jitInput // Script tokens, by-value calls and output. Nil for object files.
 }
 
 func parse(source []byte, cpp, msvcC bool) (out []function, err error) {
@@ -107,7 +108,11 @@ func (p *parser) pop() token {
 	if t.s == "" {
 		t.fail("源码意外结束")
 	}
-	p.current = p.lexer.next()
+	if p.jit != nil {
+		p.current = p.jit.advance()
+	} else {
+		p.current = p.lexer.next()
+	}
 	return t
 }
 
@@ -160,6 +165,9 @@ func (p *parser) definition(external bool) function {
 	// returned slice at its own length so later appends cannot cross functions.
 	code, slots := p.code[len(p.code):], p.slots[len(p.slots):]
 	hint := min(1024, (len(p.lexer.src)-p.lexer.offset)/7+4)
+	if p.jit != nil {
+		hint = 32
+	}
 	if cap(code) < 16 {
 		code = make([]inst, 0, hint)
 	}
@@ -185,7 +193,7 @@ func (p *parser) definition(external bool) function {
 	}
 	p.names[p.name] = true
 	main := p.name == "main"
-	if p.cpp && !main && !external {
+	if p.cpp && !main && !external && p.jit == nil {
 		name.fail("C++ 辅助函数需要 extern \"C\" 链接")
 	}
 	if main && (p.result != i32 || p.cpp && external) {
@@ -272,6 +280,11 @@ func (p *parser) closeScope() {
 
 func (p *parser) declare(t token, b binding) {
 	name := identifier(t)
+	if p.jit != nil {
+		if _, defined := p.jit.Lookup(name); defined || name == "std" || name == "main" || name == p.name {
+			t.fail("名称 %s 已使用", name)
+		}
+	}
 	s := &p.scopes[len(p.scopes)-1]
 	if s.find(p.locals, name) >= 0 {
 		t.fail("变量 %s 重复声明", name)
@@ -423,6 +436,9 @@ func (p *parser) statement() bool {
 		p.parseLoop(t.s == "for")
 		return false
 	case "return":
+		if p.jit != nil && p.jit.Block {
+			t.fail("return 只能用于函数内")
+		}
 		p.pop()
 		if p.indirectResult.s != "" {
 			p.rejectIndirectReturn()
@@ -445,7 +461,11 @@ func (p *parser) statement() bool {
 		}
 		return true
 	default:
-		p.action()
+		if p.jit != nil && t.s == "std" {
+			p.jitOutput()
+		} else {
+			p.action()
+		}
 		p.expect(";")
 		return false
 	}
@@ -467,6 +487,9 @@ func (p *parser) parseLoop(counted bool) {
 	p.loops = append(p.loops, loop{next: start, guard: -1})
 	if !counted || p.here().s != ";" {
 		p.loops[depth].guard = p.emit(inst{op: opJz, x: p.expression(1)})
+		if p.jit != nil {
+			p.code[p.loops[depth].guard].value = 1 // Only source loop tests may start a fused loop.
+		}
 	}
 	if counted {
 		p.expect(";")
