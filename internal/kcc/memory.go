@@ -33,6 +33,11 @@ type access struct {
 }
 
 func (p *parser) record(a access) {
+	if p.memory == nil && p.jit != nil {
+		// A single local borrow usually needs several markers, including
+		// subsequent reads through the original name.
+		p.memory = make([]access, 0, 8)
+	}
 	pc := p.emit(inst{op: opAccess, x: len(p.memory)})
 	p.memory = append(p.memory, a)
 	if l := a.source.life; l != nil {
@@ -130,19 +135,26 @@ func (p *parser) rejectIndirectReturn() {
 func (p *parser) checkMemory() {
 	code := p.code
 	reachable := reachablePCs(code)
-	jumps := make([][]int, len(code)+1)
-	for pc, i := range code {
+	// One branch has at most one target. Store incoming edges in a single
+	// array, encoding PC+1 so zero is the end of the list. Reverse insertion
+	// preserves source order even when several branches share a target.
+	edges := make([]int, 2*len(code)+1)
+	first, next := edges[:len(code)+1], edges[len(code)+1:]
+	for pc := len(code) - 1; pc >= 0; pc-- {
+		i := code[pc]
 		if reachable[pc] && i.op >= opJmp && i.op <= opJnz {
-			jumps[i.to] = append(jumps[i.to], pc)
+			next[pc], first[i.to] = first[i.to], pc+1
 		}
 	}
 	seen := make([]*lifetime, len(code))
-	var pending []int
+	pending := make([]int, 0, 8)
 	predecessors := func(pc int) {
 		if pc > 0 && reachable[pc-1] && code[pc-1].op != opJmp && code[pc-1].op != opRet {
 			pending = append(pending, pc-1)
 		}
-		pending = append(pending, jumps[pc]...)
+		for edge := first[pc]; edge != 0; edge = next[edge-1] {
+			pending = append(pending, edge-1)
+		}
 	}
 	// Bound analysis work independently of source size. A long list of
 	// overlapping shared borrows must not force quadratic compile times.
@@ -184,7 +196,7 @@ func (p *parser) checkMemory() {
 
 	// Erase the markers, remapping forward, backward and end labels.
 	out := code[:0]
-	labels := make([]int, len(code)+1)
+	labels := first // Incoming edges are no longer needed.
 	for pc, i := range code {
 		labels[pc] = len(out)
 		if i.op != opAccess {

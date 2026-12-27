@@ -43,7 +43,7 @@ func ParseJIT(src jitir.Source) (body *jitir.Body, err error) {
 		}
 	}()
 	j := &jitInput{Source: &src}
-	p := parser{cpp: true, jit: j, current: j.peek(0), names: make(map[string]bool)}
+	p := parser{cpp: true, jit: j, current: j.peek(0), locals: make([]local, 0, 4)}
 	body = &jitir.Body{}
 	if src.Block {
 		p.jitBlock(body)
@@ -56,6 +56,7 @@ func ParseJIT(src jitir.Source) (body *jitir.Body, err error) {
 		body.Name, body.Result, body.Params = f.name, jitir.Type(f.result), f.params
 	}
 	j.slots, j.code = p.slots, p.code
+	j.Source = nil
 	body.Consumed, body.Slots, body.Code = j.index, len(p.slots), j
 	return body, nil
 }

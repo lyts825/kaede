@@ -80,7 +80,8 @@ func generate(code []instruction, slots []uint64) *image {
 }
 
 func generateLoops(code []instruction, slots []uint64, fn *WasmFunction) *image {
-	a := &image{}
+	// Start with room for a short script, then grow for larger functions.
+	a := &image{code: make([]byte, 0, min(16+len(code)*8, 4096))}
 	a.entry()
 	offsets := make([]int, len(code)+1)
 	type fixup struct{ disp, target int }

@@ -24,7 +24,9 @@ func tokenize(source string, checked bool) []token {
 		p := s.Pos()
 		position{p.Line, p.Column}.fail("%s", msg)
 	}
-	var tokens []token
+	// Dense expressions often have about three tokens per five bytes. Bound the
+	// initial reservation so a long comment cannot inflate a REPL input.
+	tokens := make([]token, 0, min(len(source)*3/5+4, 256))
 	for {
 		tag := lex.Scan()
 		t := token{position{lex.Line, lex.Column}, lex.TokenText(), tag}

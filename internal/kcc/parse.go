@@ -188,10 +188,13 @@ func (p *parser) definition(external bool) function {
 	}
 	name := p.pop()
 	p.name = identifier(name)
-	if p.names[p.name] {
-		name.fail("函数 %s 重复定义", p.name)
+	// A JIT transaction checks names against the merged function table.
+	if p.jit == nil {
+		if p.names[p.name] {
+			name.fail("函数 %s 重复定义", p.name)
+		}
+		p.names[p.name] = true
 	}
-	p.names[p.name] = true
 	main := p.name == "main"
 	if p.cpp && !main && !external && p.jit == nil {
 		name.fail("C++ 辅助函数需要 extern \"C\" 链接")
