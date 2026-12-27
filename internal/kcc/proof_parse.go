@@ -597,7 +597,7 @@ func (p *proofParser) declarator(t proofType) *statement {
 			if s.x.op == "unary&" {
 				v.typ.mode = pointerForm
 			}
-		case "make_unique", "new", "move":
+		case "make_unique", "make_unique_for_overwrite", "new", "move":
 			v.typ = s.x.typ
 		case "data", "get", "release":
 			if s.x.x.v == nil {
@@ -910,14 +910,14 @@ func (p *proofParser) readCall(e *expression, qualified bool) {
 		if !p.unit.headers["stdlib.h"] && !p.unit.headers["cstdlib"] {
 			t.fail("使用 %s 需要先包含 <stdlib.h> 或 <cstdlib>", t.s)
 		}
-	case "make_unique", "move":
+	case "make_unique", "make_unique_for_overwrite", "move":
 		if !qualified {
 			p.userCall(e)
 			return
 		}
-		if t.s == "make_unique" {
+		if t.s != "move" {
 			if !p.unit.headers["memory"] {
-				t.fail("std::make_unique 需要 <memory>")
+				t.fail("std::%s 需要 <memory>", t.s)
 			}
 			e.typ = p.uniqueType()
 		}

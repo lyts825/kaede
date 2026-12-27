@@ -18,7 +18,7 @@ func (s *proofState) typeOf(e *expression) proofType {
 	switch e.op {
 	case "name":
 		return e.v.typ
-	case "literal", "cast", "new", "make_unique", "move", "jitCall", "first", "last", "subspan":
+	case "literal", "cast", "new", "make_unique", "make_unique_for_overwrite", "move", "jitCall", "first", "last", "subspan":
 		return e.typ
 	case "null":
 		return proofType{mode: pointerForm}
@@ -199,6 +199,9 @@ func (s *proofState) indirectRead(e *expression) []outcome {
 		if v.owns && v.from == nil && v.typ.mode != uniqueForm {
 			e.at.unsafe("直接读取临时堆对象会丢失所有权，请先保存返回的指针")
 		}
+		if v.typ.mode == uniqueForm && v.typ.slice != (e.op == "index") {
+			e.at.fail("独占指针的数组类型与访问方式不符")
+		}
 		if v.typ.mode != pointerForm && v.typ.mode != uniqueForm && v.typ.mode != arrayForm && !(e.op == "index" && containerType(v.typ.mode)) {
 			e.at.fail("解引用需要指针或数组")
 		}
@@ -208,6 +211,10 @@ func (s *proofState) indirectRead(e *expression) []outcome {
 		}
 		p := q.elementAt(e.at, v.ref, i)
 		out = append(out, outcome{q, numeric(q.load(e.at, p))})
+		if v.owns && v.from == nil && v.typ.mode == uniqueForm {
+			q.access(e.at, v.ref, true)
+			delete(q.mem, v.ref.obj)
+		}
 	}
 	return out
 }
@@ -274,7 +281,7 @@ func (s *proofState) eval(e *expression, want proofType) []outcome {
 			}
 		}
 		return vals
-	case "new", "malloc", "calloc", "realloc", "make_unique":
+	case "new", "malloc", "calloc", "realloc", "make_unique", "make_unique_for_overwrite":
 		return s.allocateHeap(e, want)
 	case "get", "move", "release", "reset", "free":
 		return s.heapMethod(e)

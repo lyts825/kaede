@@ -34,17 +34,33 @@ func CheckProgram(sources []Source, target string) error {
 		return fmt.Errorf("%w: 目标 %s", ErrUnsupported, target)
 	}
 	simple := true
+	var names map[string]bool
+	if len(sources) > 1 {
+		names = make(map[string]bool)
+	}
 	var total int
 	for _, src := range sources {
 		total += len(src.Data)
 		if len(src.Data) > MaxSourceBytes || total > MaxProgramBytes {
 			return fmt.Errorf("%w: 每个源文件最多 1 MiB，联合检查最多 16 MiB", ErrUnsupported)
 		}
-		if _, err := checkedFunctions(src.Data, src.CPP, target); err != nil {
+		funcs, err := checkedFunctions(src.Data, src.CPP, target)
+		if err != nil {
 			if errors.Is(err, ErrMemorySafety) {
 				return sourceError(src.Name, err)
 			}
 			simple = false
+		}
+		if simple && names != nil {
+			// The fast parser emits only external definitions. Let the
+			// program checker locate an ambiguous definition or excess.
+			for _, f := range funcs {
+				if names[f.name] || len(names) >= 4096 {
+					simple = false
+					break
+				}
+				names[f.name] = true
+			}
 		}
 	}
 	if simple {
