@@ -184,8 +184,9 @@ func parseRegions(src jitir.Source) (body *jitir.Body, err error) {
 	}
 	c.jitUses = make(map[*procedure]bool)
 	c.checkRoot(f)
-	for g := range c.jitUses {
-		if g != f {
+	if len(c.jitUses) != 0 {
+		body.Proven = make([]jitir.Template, 0, len(c.jitUses))
+		for g := range c.jitUses {
 			body.Proven = append(body.Proven, g)
 		}
 	}

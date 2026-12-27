@@ -67,7 +67,9 @@ func (c *checker) invoke(s *proofState, f *procedure, at token, args []value) []
 	if c.jitUses != nil {
 		// Definitions can be shared by subsequent REPL inputs. Lifetime
 		// evidence belongs to this invocation, never to the template.
-		c.jitUses[f] = true
+		if len(c.stack) != 0 {
+			c.jitUses[f] = true
+		}
 	} else {
 		f.checked = true
 	}
