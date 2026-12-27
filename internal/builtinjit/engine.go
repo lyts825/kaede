@@ -272,7 +272,10 @@ func (c *compiler) checkedBody(p *selection, block bool, end int) (*jitir.Body, 
 		src.Global = func(name string) (jitir.Local, bool) {
 			b, found := c.scopes[0][name]
 			k, ok := checkedType(b.kind)
-			return jitir.Local{Name: name, Slot: b.slot, Type: k, Constant: b.constant}, found && ok
+			return jitir.Local{
+				Name: name, Slot: b.slot, Type: k, Constant: b.constant,
+				NativeLong: b.kind == nativeLong || b.kind == nativeUnsignedLong,
+			}, found && ok
 		}
 	}
 	body, err := p.frontend(src)
@@ -283,11 +286,11 @@ func checkedType(k kind) (jitir.Type, bool) {
 	switch k {
 	case integer:
 		return jitir.I32, true
-	case wide:
+	case wide, nativeLong:
 		return jitir.I64, true
 	case unsignedInt:
 		return jitir.U32, true
-	case unsignedWide:
+	case unsignedWide, nativeUnsignedLong:
 		return jitir.U64, true
 	}
 	return 0, false
@@ -310,7 +313,14 @@ func (c *compiler) addChecked(b *jitir.Body, block, checked bool) {
 	if block || b.Name == "main" {
 		c.lowerChecked(b, block)
 		for _, g := range b.Globals {
-			c.declare(token{s: g.Name, position: at}, binding{value{g.Slot, declaredKind(g.Type)}, g.Constant})
+			k := declaredKind(g.Type)
+			if g.NativeLong {
+				k = nativeLong
+				if g.Type == jitir.U64 {
+					k = nativeUnsignedLong
+				}
+			}
+			c.declare(token{s: g.Name, position: at}, binding{value{g.Slot, k}, g.Constant})
 		}
 	} else {
 		if _, used := c.scopes[0][b.Name]; used || c.functions[b.Name] != nil {

@@ -6,7 +6,13 @@ import "slices"
 // establish initialization of an integer. An unproved byte count stops the
 // check, including a possibly wrapped multiplication on a 32-bit target.
 func (s *proofState) bulkOperand(e *expression) view {
-	v := s.plain(e)
+	var v value
+	if e.op == "unary&" && e.x.op == "index" {
+		// An explicit byte count describes a slice, just like [static n].
+		v = s.elementSuffix(e.x)
+	} else {
+		v = s.plain(e)
+	}
 	if v.typ.mode != pointerForm && v.typ.mode != arrayForm {
 		e.at.fail("内存操作需要已知容量的指针或数组")
 	}
@@ -14,11 +20,13 @@ func (s *proofState) bulkOperand(e *expression) view {
 	return v.ref
 }
 func (s *proofState) bulkRange(at token, p view, n number, write bool) contents {
-	m := s.access(at, p, write)
+	m := s.object(at, p)
 	if !s.less(n, p.extent(m), false) {
 		at.unsafe("内存操作可能越界，长度超过 %s 的可用容量", p.obj.label)
 	}
-	return m
+	// A disjoint loan beyond the copied range need not block this access.
+	p.limit, p.limited = n, true
+	return s.access(at, p, write)
 }
 
 // Record a proven half-open interval. Only join intervals whose overlap or
@@ -90,7 +98,7 @@ func (s *proofState) bulkMemory(e *expression) []outcome {
 		}
 	} else {
 		src := s.bulkOperand(e.args[1])
-		if src.obj.k != dst.obj.k {
+		if src.obj.k != dst.obj.k || src.obj.nativeLong != dst.obj.nativeLong {
 			at.fail("源和目标必须具有相同的整数元素类型")
 		}
 		m := s.bulkRange(at, src, n, false)

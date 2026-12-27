@@ -96,8 +96,7 @@ type proofParser struct {
 	fn              *procedure
 	size            kind
 	lp64            bool
-	namesInScope    []map[string]*variable
-	blocks          []*statement
+	blocks          []proofBlock
 	loopDepth, vars int
 }
 
@@ -386,11 +385,16 @@ func sameSignature(a, b *procedure) bool {
 // Most scopes contain only a few variables. The declaration list is
 // already needed for destruction. Add an index only for larger scopes
 // and the REPL's virtual globals, which have no local destructor.
-func (p *proofParser) scopeVar(i int, name string) *variable {
-	if m := p.namesInScope[i]; m != nil {
-		return m[name]
+type proofBlock struct {
+	body  *statement
+	names map[string]*variable
+}
+
+func (b *proofBlock) find(name string) *variable {
+	if b.names != nil {
+		return b.names[name]
 	}
-	for _, v := range p.blocks[i].vars {
+	for _, v := range b.body.vars {
 		if v.at.s == name {
 			return v
 		}
@@ -398,16 +402,14 @@ func (p *proofParser) scopeVar(i int, name string) *variable {
 	return nil
 }
 
-func (p *proofParser) indexScope(i int) map[string]*variable {
-	m := p.namesInScope[i]
-	if m == nil {
-		m = make(map[string]*variable, len(p.blocks[i].vars)+1)
-		for _, v := range p.blocks[i].vars {
-			m[v.at.s] = v
+func (b *proofBlock) index() map[string]*variable {
+	if b.names == nil {
+		b.names = make(map[string]*variable, len(b.body.vars)+1)
+		for _, v := range b.body.vars {
+			b.names[v.at.s] = v
 		}
-		p.namesInScope[i] = m
 	}
-	return m
+	return b.names
 }
 
 func (p *proofParser) addVar(v *variable) {
@@ -415,31 +417,30 @@ func (p *proofParser) addVar(v *variable) {
 	if v.at.s == "" {
 		p.fn.at.fail("函数定义需要参数名")
 	}
-	i := len(p.blocks) - 1
-	if p.scopeVar(i, v.at.s) != nil {
+	b := &p.blocks[len(p.blocks)-1]
+	if b.find(v.at.s) != nil {
 		v.at.fail("%s 重复声明", v.at.s)
 	}
 	p.vars++
 	if p.vars > 1024 {
 		v.at.fail("函数局部变量超过 1024 个")
 	}
-	b := p.blocks[i]
-	if len(b.vars) >= 8 || p.namesInScope[i] != nil {
-		p.indexScope(i)[v.at.s] = v
+	if len(b.body.vars) >= 8 || b.names != nil {
+		b.index()[v.at.s] = v
 	}
-	b.vars = append(b.vars, v)
+	b.body.vars = append(b.body.vars, v)
 }
 
 func (p *proofParser) findVar(name string) *variable {
-	for i := len(p.namesInScope) - 1; i >= 0; i-- {
-		if v := p.scopeVar(i, name); v != nil {
+	for i := len(p.blocks) - 1; i >= 0; i-- {
+		if v := p.blocks[i].find(name); v != nil {
 			return v
 		}
 	}
 	if p.jit != nil && p.jit.regions && p.jit.Block && p.jit.Global != nil {
 		if g, ok := p.jit.Global(name); ok {
-			v := &variable{at: token{s: name, line: 1, column: 1}, typ: proofType{k: kind(g.Type), readonly: g.Constant}, fn: p.fn}
-			p.indexScope(0)[name] = v
+			v := &variable{at: token{s: name, line: 1, column: 1}, typ: proofType{k: kind(g.Type), nativeLong: g.NativeLong, readonly: g.Constant}, fn: p.fn}
+			p.blocks[0].index()[name] = v
 			p.fn.params = append(p.fn.params, v)
 			return v
 		}
@@ -449,12 +450,10 @@ func (p *proofParser) findVar(name string) *variable {
 
 func (p *proofParser) beginBlock() *statement {
 	s := &statement{op: "block", at: p.here()}
-	p.namesInScope = append(p.namesInScope, nil)
-	p.blocks = append(p.blocks, s)
+	p.blocks = append(p.blocks, proofBlock{body: s})
 	return s
 }
 func (p *proofParser) endBlock() {
-	p.namesInScope = p.namesInScope[:len(p.namesInScope)-1]
 	p.blocks = p.blocks[:len(p.blocks)-1]
 }
 func (p *proofParser) readBlock(fn bool) *statement {
@@ -473,13 +472,18 @@ func (p *proofParser) readBlock(fn bool) *statement {
 	return b
 }
 
+func (p *proofParser) keywordStatement() *statement {
+	t := p.pop()
+	return &statement{at: t, op: t.s}
+}
+
 func (p *proofParser) readStatement(decl bool) *statement {
 	p.enter()
 	defer func() { p.depth-- }()
-	s := &statement{at: p.here(), op: p.here().s}
-	if p.jit != nil && s.op == "std" && p.jit.peek(2).s == "cout" {
+	at := p.here()
+	if p.jit != nil && at.s == "std" && p.jit.peek(2).s == "cout" {
 		// Every insertion reads its expression in source order.
-		s.op = "block"
+		s := &statement{at: at, op: "block"}
 		p.jitInsertions(func(t token, op, text string) {
 			if op == "" {
 				s.list = append(s.list, &statement{op: "print", at: t, x: p.readExpr(9)})
@@ -493,24 +497,24 @@ func (p *proofParser) readStatement(decl bool) *statement {
 		}
 		return s
 	}
-	switch s.op {
+	var s *statement
+	switch at.s {
 	case "{":
 		return p.readBlock(false)
 	case ";":
-		p.pop()
-		return s
+		return p.keywordStatement()
 	case "return":
-		p.pop()
+		s = p.keywordStatement()
 		if p.here().s != ";" {
 			s.x = p.readExpr(1)
 		}
 	case "break", "continue":
 		if p.loopDepth == 0 {
-			s.at.fail("只能在循环内使用 %s", s.op)
+			at.fail("只能在循环内使用 %s", at.s)
 		}
-		p.pop()
+		s = p.keywordStatement()
 	case "if":
-		p.pop()
+		s = p.keywordStatement()
 		p.expect("(")
 		s.x = p.readExpr(1)
 		p.expect(")")
@@ -521,7 +525,7 @@ func (p *proofParser) readStatement(decl bool) *statement {
 		return s
 	case "while", "for":
 		b := p.beginBlock()
-		p.pop()
+		s = p.keywordStatement()
 		p.expect("(")
 		if s.op == "for" {
 			if p.cpp && p.jit == nil && p.typeStart() && p.rangeForAhead() {
@@ -558,9 +562,9 @@ func (p *proofParser) readStatement(decl bool) *statement {
 		return b
 	case "delete":
 		if !p.cpp {
-			s.at.fail("delete 仅适用于 C++")
+			at.fail("delete 仅适用于 C++")
 		}
-		p.pop()
+		s = p.keywordStatement()
 		if p.accept("[") {
 			p.expect("]")
 			s.op = "delete[]"
@@ -569,7 +573,7 @@ func (p *proofParser) readStatement(decl bool) *statement {
 	default:
 		if p.typeStart() {
 			if !decl {
-				s.at.fail("请在花括号内声明局部变量")
+				at.fail("请在花括号内声明局部变量")
 			}
 			s = p.localDecl()
 		} else {
@@ -663,7 +667,7 @@ func (p *proofParser) declarator(t proofType) *statement {
 			if s.x.op == "unary&" {
 				v.typ.mode = pointerForm
 			}
-		case "make_unique", "new", "move":
+		case "make_unique", "make_unique_for_overwrite", "new", "move":
 			v.typ = s.x.typ
 		case "data", "get", "release":
 			if s.x.x.v == nil {
@@ -997,14 +1001,14 @@ func (p *proofParser) readCall(e *expression, qualified bool) {
 		if !p.unit.headers["stdlib.h"] && !p.unit.headers["cstdlib"] {
 			t.fail("使用 %s 需要先包含 <stdlib.h> 或 <cstdlib>", t.s)
 		}
-	case "make_unique", "move":
+	case "make_unique", "make_unique_for_overwrite", "move":
 		if !qualified {
 			p.userCall(e)
 			return
 		}
-		if t.s == "make_unique" {
+		if t.s != "move" {
 			if !p.unit.headers["memory"] {
-				t.fail("std::make_unique 需要 <memory>")
+				t.fail("std::%s 需要 <memory>", t.s)
 			}
 			e.typ = p.uniqueType()
 		}

@@ -93,7 +93,9 @@ func (p *parser) borrow(name token, k kind, readonly, pointer bool) binding {
 	if p.here().s != ";" && p.here().s != "," {
 		p.here().fail("借用 %s 只能直接绑定，不能计算地址", name.s)
 	}
-	if p.slots[b.slot] != k {
+	// This numeric parser spells a 64-bit type as long long. Declarations
+	// of fixed-width aliases go through the typed region parser.
+	if p.slots[b.slot] != k || b.nativeLong {
 		t.fail("借用 %s 与 %s 的整数类型不同", name.s, t.s)
 	}
 	if !readonly && b.constant {

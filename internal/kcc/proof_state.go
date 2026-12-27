@@ -264,6 +264,9 @@ func (s *proofState) initialized(m contents, index number) (number, bool) {
 func (s *proofState) load(at token, p view) number {
 	m := s.access(at, p, false)
 	s.c.charge(at, len(m.entries))
+	if m.all && len(m.entries) == 0 {
+		return unknownNumber(p.obj.k)
+	}
 	if n, ok := s.initialized(m, p.index); ok {
 		return n
 	}

@@ -42,7 +42,10 @@ func (s *proofState) sliceSource(arg *expression, want proofType) []outcome {
 	if arg.op != "unary&" || arg.x.op != "index" {
 		return s.eval(arg, want)
 	}
-	idx := arg.x
+	return s.single(s.elementSuffix(arg.x))
+}
+
+func (s *proofState) elementSuffix(idx *expression) value {
 	base := s.plain(idx.x)
 	switch base.typ.mode {
 	case arrayForm, pointerForm, vectorForm, vectorRefForm, fixedArrayForm, fixedArrayRefForm, spanForm:
@@ -58,7 +61,7 @@ func (s *proofState) sliceSource(arg *expression, want proofType) []outcome {
 	// constructor runs. Even an empty destination cannot make that valid.
 	s.elementAt(idx.at, base.ref, i)
 	p := s.suffix(idx.at, base.ref, i)
-	return s.single(value{typ: p.pointerType(), ref: p})
+	return value{typ: p.pointerType(), ref: p}
 }
 
 // C's [static n] requires a non-null argument with capacity for at least n
