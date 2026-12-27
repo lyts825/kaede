@@ -15,6 +15,7 @@ const (
 type x86Step struct {
 	dst, x, y, pred location
 	skip            bool
+	flags           bool // a following select consumes this operation's flags
 	pair            bool
 	second          location // destination of the paired quotient or remainder
 	condition       byte     // shared by a comparison and a branch or select
@@ -31,10 +32,15 @@ type x86Slot struct {
 // per definition, not per slot. A read with no definition in the same block
 // disqualifies that slot from forwarding across any of its writes.
 func x86Plan(f function) ([]location, []x86Step) {
-	slots := make([]x86Slot, len(f.slots))
-	steps := make([]x86Step, len(f.code))
-	leaders := blockStarts(f.code)
-	once := make([]int, len(f.code))
+	return planSteps(f, make([]x86Step, 64), make([]location, 32))
+}
+
+func planSteps(f function, steps []x86Step, homes []location) ([]location, []x86Step) {
+	steps = localSlice(len(f.code), steps)
+	homes = localSlice(len(f.slots), homes)
+	slots := localSlice(len(f.slots), make([]x86Slot, 32))
+	leaders := blockStarts(f.code, make([]bool, 65))
+	once := localSlice(len(f.code), make([]int, 64))
 	start := 0
 	for pc := range f.code {
 		i := &f.code[pc]
@@ -83,8 +89,19 @@ func x86Plan(f function) ([]location, []x86Step) {
 				q.literal, q.hasLiteral = i.value, true
 				q.y = 0
 				p.skip = true
+			case u == next+1 && use.op == opSelect && steps[next].condition != 0 &&
+				steps[next].hasLiteral && f.code[next].op >= opEQ && f.code[next].op <= opGE &&
+				(!f.slots[f.code[next].x].wide() || steps[next].literal == int64(int32(steps[next].literal))):
+				// CMP with an immediate needs no scratch register even for a
+				// stack operand. Keep one select arm in AX across the compare.
+				p.dst = ax
+				if use.x == i.dst {
+					q.x = ax
+				} else {
+					q.y = ax
+				}
 			case u != next:
-				// Only constants can span other instructions.
+				// Other instructions may overwrite AX.
 			case use.op == opSelect && use.to == i.dst:
 				p.dst, q.pred = ax, ax
 				switch i.op {
@@ -92,6 +109,7 @@ func x86Plan(f function) ([]location, []x86Step) {
 					p.condition = conditionCode(i.op, f.slots[i.x])
 					q.condition = p.condition
 				case opAnd, opOr, opXor, opAdd, opSub:
+					p.flags = true
 					q.condition = 0x85 // the ALU already set ZF
 				}
 			case i.op >= opEQ && i.op <= opGE && (use.op == opJz || use.op == opJnz):
@@ -114,7 +132,8 @@ func x86Plan(f function) ([]location, []x86Step) {
 			next = pc
 		}
 	}
-	homes, divides := x86Allocate(f, slots, steps)
+	divides := x86Allocate(f, slots, steps, homes)
+	foldRegisters(f, steps, leaders)
 	if divides >= 2 {
 		pairDivisions(f, leaders, steps, slots, once)
 	}
@@ -128,7 +147,7 @@ func commutative(op opcode) bool {
 // Score only the remaining accesses, preferring values that survive branches.
 // Assign winners in slot order so the first two arguments cannot overwrite
 // Win64 R8/R9 and the third cannot overwrite R9 before the fourth is saved.
-func x86Allocate(f function, slots []x86Slot, steps []x86Step) ([]location, int) {
+func x86Allocate(f function, slots []x86Slot, steps []x86Step, homes []location) int {
 	divides := 0
 	freeCX, freeDX := true, true
 	// A parameter read once before a loop should not evict a value
@@ -172,7 +191,6 @@ func x86Allocate(f function, slots []x86Slot, steps []x86Step) ([]location, int)
 			}
 		}
 	}
-	homes := make([]location, len(slots))
 	for s, v := range slots {
 		homes[s] = stack + location(s)
 		if v.liveIn {
@@ -215,21 +233,69 @@ func x86Allocate(f function, slots []x86Slot, steps []x86Step) ([]location, int)
 			}
 		}
 	}
-	// Writes to a 32-bit register clear its upper half. A widened local
-	// forwarded in AX can therefore feed the ALU directly. Exclude stack
-	// slots and incoming arguments, whose upper halves may be unspecified.
+	return divides
+}
+
+// Work on assigned registers. Only forward through a scratch register
+// whose producer is already known to have a single consumer.
+func foldRegisters(f function, steps []x86Step, leaders []bool) {
 	for pc := 0; pc+1 < len(steps); pc++ {
 		i, p := f.code[pc], &steps[pc]
-		if i.op != opMov || p.skip || p.dst != ax || p.x >= stack || i.x < f.params ||
-			f.slots[i.x] != u32 || !f.slots[i.dst].wide() {
+		if p.skip {
 			continue
 		}
-		if q := &steps[pc+1]; !q.skip && !q.hasLiteral && q.y == ax && commutative(f.code[pc+1].op) {
+		q, use := &steps[pc+1], f.code[pc+1]
+		if i.op == opMov && f.slots[i.x].wide() && !f.slots[i.dst].wide() && p.dst == ax {
+			// IMUL r32, r/m32, imm reads only the low half of a wide value.
+			next := pc + 1
+			if q.skip && use.op == opConst {
+				next++
+			}
+			if next < len(steps) && f.code[next].op == opMul && !steps[next].skip && steps[next].hasLiteral && steps[next].x == ax {
+				steps[next].x, p.skip = p.x, true
+				continue
+			}
+		}
+		if i.op == opMov && f.slots[i.x] == u32 && f.slots[i.dst].wide() && p.x == ax && p.dst < stack && pc > 0 {
+			// An arithmetic write to a 32-bit register already clears its
+			// upper half. A stack destination still needs the full store.
+			prev, op := &steps[pc-1], f.code[pc-1].op
+			if !prev.skip && prev.dst == ax && (op >= opAdd && op <= opMul || op >= opAnd && op <= opXor) {
+				prev.dst, p.skip = p.dst, true
+				continue
+			}
+		}
+		if q.skip {
+			continue
+		}
+		if (i.op == opShr || i.op == opShl) && p.hasLiteral && p.dst == ax && p.x != ax && p.x < stack &&
+			commutative(use.op) && !q.hasLiteral && q.y == ax && q.dst == p.x && q.x != p.x {
+			// The next operation overwrites the shifted input. Shift it
+			// in place and commute the final operation in the emitter.
+			p.dst, q.y = p.x, p.x
+			continue
+		}
+		if i.op == opAnd && p.hasLiteral && p.literal == 1<<31 && f.slots[i.x] == u32 &&
+			p.dst == ax && use.op == opSelect && q.condition == 0x85 && pc >= 2 && steps[pc-1].skip && f.code[pc-1].op == opConst {
+			prev, src := &steps[pc-2], f.code[pc-2]
+			// ADD/SUB define SF for the full 32-bit result. MOVs to its home
+			// do not change the flags. No other entry may bypass the producer.
+			if (src.op == opAdd || src.op == opSub) && !prev.skip && prev.dst == p.x && src.dst == i.x &&
+				!leaders[pc-1] && !leaders[pc] && !leaders[pc+1] {
+				prev.flags, p.skip, q.condition = true, true, 0x88 // JS
+				continue
+			}
+		}
+		// A widened unsigned local can feed the ALU directly. Exclude
+		// incoming arguments whose upper halves may be unspecified.
+		if i.op != opMov || p.dst != ax || p.x >= stack || i.x < f.params || f.slots[i.x] != u32 || !f.slots[i.dst].wide() {
+			continue
+		}
+		if !q.hasLiteral && q.y == ax && commutative(use.op) {
 			q.y = p.x
 			p.skip = true
 		}
 	}
-	return homes, divides
 }
 
 // parseLoop lays a counted loop out as test, update, body. Put the test at
@@ -238,6 +304,7 @@ func x86Allocate(f function, slots []x86Slot, steps []x86Step) ([]location, int)
 // no other entry points. In particular, break and continue stay untouched.
 func x86LoopLayout(code, scratch []inst) []inst {
 	var refs []int
+	var counts [65]int
 	var out []inst
 	prev := [4]int{-1, -1, -1, -1}
 loops:
@@ -256,7 +323,7 @@ loops:
 			continue
 		}
 		if refs == nil {
-			refs = make([]int, len(code)+1)
+			refs = localSlice(len(code)+1, counts[:])
 			for _, i := range code {
 				if i.op >= opJmp && i.op <= opJnz {
 					refs[i.to]++

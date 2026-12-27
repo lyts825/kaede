@@ -5,19 +5,46 @@ type binding struct {
 	constant bool
 }
 
-type scope map[string]binding
+// Small lexical scopes share a stack. Index larger scopes to avoid
+// quadratic lookup on generated sources with thousands of locals.
+type local struct {
+	name string
+	binding
+}
+
+type scope struct {
+	first int
+	index map[string]int
+}
+
+func (s scope) find(locals []local, name string) int {
+	if s.index != nil {
+		if i, ok := s.index[name]; ok {
+			return i
+		}
+		return -1
+	}
+	for j := len(locals) - 1; j >= s.first; j-- {
+		if locals[j].name == name {
+			return j
+		}
+	}
+	return -1
+}
 
 type loop struct {
-	next  int
-	exits []int
+	next, guard int
+	exits       []int
 }
 
 type parser struct {
 	function
 	cpp, msvcC     bool
-	tokens         []token
+	current        token
+	lexer          lexer
 	scopes         []scope
-	loop           *loop
+	locals         []local
+	loops          []loop
 	depth, emitted int
 	names          map[string]bool
 	constants      map[int]constantValue // Immutable integer locals in this function only.
@@ -34,7 +61,21 @@ func parse(source []byte, cpp, msvcC bool) (out []function, err error) {
 			panic(v)
 		}
 	}()
-	p := parser{cpp: cpp, msvcC: msvcC, tokens: lex(source), names: make(map[string]bool)}
+	p := parser{cpp: cpp, msvcC: msvcC, names: make(map[string]bool)}
+	p.lexer.start(source)
+	p.current = p.lexer.next()
+	// Lexical diagnostics have precedence over parser diagnostics, even
+	// when the offending token is later in the file.
+	defer func() {
+		if v := recover(); v != nil {
+			if _, ok := v.(parseError); ok {
+				for p.lexer.offset < len(p.lexer.src) {
+					p.lexer.next()
+				}
+			}
+			panic(v)
+		}
+	}()
 	for p.here().s != "" {
 		external := p.accept("extern")
 		if cpp && external {
@@ -54,13 +95,13 @@ func parse(source []byte, cpp, msvcC bool) (out []function, err error) {
 	return out, nil
 }
 
-func (p *parser) here() token { return p.tokens[0] }
+func (p *parser) here() token { return p.current }
 func (p *parser) pop() token {
-	t := p.here()
+	t := p.current
 	if t.s == "" {
 		t.fail("源码意外结束")
 	}
-	p.tokens = p.tokens[1:]
+	p.current = p.lexer.next()
 	return t
 }
 
@@ -112,11 +153,12 @@ func (p *parser) definition(external bool) function {
 	// Reuse the unused tails of the previous function's storage. Cap each
 	// returned slice at its own length so later appends cannot cross functions.
 	code, slots := p.code[len(p.code):], p.slots[len(p.slots):]
+	hint := min(1024, (len(p.lexer.src)-p.lexer.offset)/7+4)
 	if cap(code) < 16 {
-		code = make([]inst, 0, min(1024, len(p.tokens)/2))
+		code = make([]inst, 0, hint)
 	}
 	if cap(slots) < 16 {
-		slots = make([]kind, 0, min(1024, len(p.tokens)/2))
+		slots = make([]kind, 0, hint)
 	}
 	p.function = function{result: p.scalar(), code: code, slots: slots}
 	p.constants = nil
@@ -134,7 +176,8 @@ func (p *parser) definition(external bool) function {
 		name.fail("入口必须是 int main()")
 	}
 
-	p.scopes = []scope{{}}
+	p.scopes = append(p.scopes[:0], scope{})
+	p.locals = p.locals[:0]
 	p.expect("(")
 	if p.accept("void") {
 		p.expect(")")
@@ -192,25 +235,50 @@ func (p *parser) scalar() kind {
 	return i32
 }
 
+func (p *parser) openScope() {
+	p.scopes = append(p.scopes, scope{first: len(p.locals)})
+}
+
+func (p *parser) closeScope() {
+	last := len(p.scopes) - 1
+	p.locals = p.locals[:p.scopes[last].first]
+	p.scopes = p.scopes[:last]
+}
+
 func (p *parser) declare(t token, b binding) {
 	name := identifier(t)
-	s := p.scopes[len(p.scopes)-1]
-	if _, exists := s[name]; exists {
+	s := &p.scopes[len(p.scopes)-1]
+	if s.find(p.locals, name) >= 0 {
 		t.fail("变量 %s 重复声明", name)
 	}
-	s[name] = b
+	pos := len(p.locals)
+	if pos-s.first == 8 {
+		s.index = make(map[string]int, 16)
+		for j := s.first; j < pos; j++ {
+			s.index[p.locals[j].name] = j
+		}
+	}
+	if s.index != nil {
+		s.index[name] = pos
+	}
+	p.locals = append(p.locals, local{name, b})
 }
 
 func (p *parser) lookup(t token) binding {
-	name := identifier(t)
+	locals := p.locals
 	for i := len(p.scopes) - 1; i >= 0; i-- {
-		if b, ok := p.scopes[i][name]; ok {
+		s := p.scopes[i]
+		if j := s.find(locals, t.s); j >= 0 {
+			b := locals[j].binding
 			if b.slot < 0 {
-				t.fail("变量 %s 尚未初始化", name)
+				t.fail("变量 %s 尚未初始化", t.s)
 			}
 			return b
 		}
+		locals = locals[:s.first]
 	}
+	// Every name in the stack passed identifier at declaration.
+	name := identifier(t)
 	t.fail("变量 %s 未声明", name)
 	return binding{}
 }
@@ -233,7 +301,7 @@ func (p *parser) declaration() {
 			p.constants[dst] = constantValue{last.value, last.x == foldedExpression}
 		}
 		p.emit(inst{op: opMov, dst: dst, x: x})
-		p.scopes[len(p.scopes)-1][name.s] = binding{dst, constant}
+		p.locals[len(p.locals)-1].binding = binding{dst, constant}
 		if !p.accept(",") {
 			return
 		}
@@ -271,9 +339,9 @@ func (p *parser) statement() bool {
 		p.pop()
 		return false
 	case "{":
-		p.scopes = append(p.scopes, scope{})
+		p.openScope()
 		stops := p.block()
-		p.scopes = p.scopes[:len(p.scopes)-1]
+		p.closeScope()
 		return stops
 	case "if":
 		p.pop()
@@ -310,15 +378,16 @@ func (p *parser) statement() bool {
 		p.emit(inst{op: opRet, x: x})
 		return true
 	case "break", "continue":
-		if p.loop == nil {
+		if len(p.loops) == 0 {
 			t.fail("%s 只能用于循环内", t.s)
 		}
 		p.pop()
 		p.expect(";")
+		current := &p.loops[len(p.loops)-1]
 		if t.s == "continue" {
-			p.emit(inst{op: opJmp, to: p.loop.next})
+			p.emit(inst{op: opJmp, to: current.next})
 		} else {
-			p.loop.exits = append(p.loop.exits, p.emit(inst{op: opJmp}))
+			current.exits = append(current.exits, p.emit(inst{op: opJmp}))
 		}
 		return true
 	default:
@@ -330,7 +399,7 @@ func (p *parser) statement() bool {
 
 func (p *parser) parseLoop(counted bool) {
 	p.expect("(")
-	p.scopes = append(p.scopes, scope{})
+	p.openScope()
 	if counted && !p.accept(";") {
 		if s := p.here().s; s == "const" || scalarStart(s) {
 			p.declaration()
@@ -339,18 +408,18 @@ func (p *parser) parseLoop(counted bool) {
 		}
 		p.expect(";")
 	}
-	outer := p.loop
+	depth := len(p.loops)
 	start := len(p.code)
-	p.loop = &loop{next: start}
+	p.loops = append(p.loops, loop{next: start, guard: -1})
 	if !counted || p.here().s != ";" {
-		p.loop.exits = append(p.loop.exits, p.emit(inst{op: opJz, x: p.expression(1)}))
+		p.loops[depth].guard = p.emit(inst{op: opJz, x: p.expression(1)})
 	}
 	if counted {
 		p.expect(";")
 		// The first iteration skips the update. A continue goes straight to it.
 		if p.here().s != ")" {
 			first := p.emit(inst{op: opJmp})
-			p.loop.next = len(p.code)
+			p.loops[depth].next = len(p.code)
 			p.action()
 			p.emit(inst{op: opJmp, to: start})
 			p.patch(first)
@@ -364,12 +433,16 @@ func (p *parser) parseLoop(counted bool) {
 	} else {
 		stops = p.statement()
 	}
+	current := p.loops[depth]
 	if !stops {
-		p.emit(inst{op: opJmp, to: p.loop.next})
+		p.emit(inst{op: opJmp, to: current.next})
 	}
-	for _, pc := range p.loop.exits {
+	if current.guard >= 0 {
+		p.patch(current.guard)
+	}
+	for _, pc := range current.exits {
 		p.patch(pc)
 	}
-	p.loop = outer
-	p.scopes = p.scopes[:len(p.scopes)-1]
+	p.loops = p.loops[:depth]
+	p.closeScope()
 }

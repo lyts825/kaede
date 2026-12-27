@@ -108,8 +108,9 @@ func emit(src function, windows bool) (symbol, error) {
 	}
 
 	type fixup struct{ disp, to int }
-	var jumps []fixup
-	offsets := make([]int, len(f.code)+1)
+	var local [8]fixup
+	jumps := local[:0]
+	offsets := localSlice(len(f.code)+1, make([]int, 65))
 	for pc, i := range f.code {
 		offsets[pc] = len(a.code)
 		p := steps[pc]
@@ -215,6 +216,19 @@ func (a *x86) divide(k kind, i inst, p x86Step) location {
 // The group-1 ALU opcodes encode the operation in the reg field for
 // immediates or in bits 3..5 of the opcode for a register/memory source.
 func (a *x86) binary(k kind, op opcode, r location, p x86Step) {
+	if op == opAdd && !p.hasLiteral && !p.flags && r != p.x && p.x < stack && p.y < stack {
+		// LEA adds two registers without destroying either input. The
+		// allocator never uses SP or BP, so no displacement is needed.
+		rex := byte(0x40 | (r>>3)<<2 | (p.y>>3)<<1 | (p.x >> 3))
+		if k.wide() {
+			rex |= 8
+		}
+		if rex != 0x40 {
+			a.put(rex)
+		}
+		a.put(0x8d, byte((r&7)<<3|4), byte((p.y&7)<<3|p.x&7))
+		return
+	}
 	group := [...]location{opAdd: 0, opOr: 1, opAnd: 4, opSub: 5, opXor: 6, opEQ: 7}
 	var n int64
 	if p.hasLiteral {

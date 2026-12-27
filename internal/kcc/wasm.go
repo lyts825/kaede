@@ -3,6 +3,7 @@ package kcc
 import (
 	"encoding/binary"
 	"fmt"
+	"slices"
 )
 
 func wasmUint(dst []byte, n int) []byte {
@@ -26,10 +27,12 @@ func wasmObject(funcs []function) ([]byte, error) {
 	if len(funcs) == 0 {
 		return nil, fmt.Errorf("没有可写入 Wasm 目标文件的函数")
 	}
-	vector := func() []byte { return wasmUint(nil, len(funcs)) }
-	types, decl, code, symbols := vector(), vector(), vector(), vector()
+	vector := func(size int) []byte { return wasmUint(make([]byte, 0, 2+size*len(funcs)), len(funcs)) }
+	types, decl, code, symbols := vector(8), vector(2), vector(64), vector(24)
+	// wasmBytes copies each body before the next function can reuse it.
+	w := wasmEmitter{locals: make([]byte, 0, 24)}
 	for n, f := range funcs {
-		body, err := wasmBody(f)
+		body, err := w.body(f)
 		if err != nil {
 			return nil, err
 		}
@@ -46,7 +49,8 @@ func wasmObject(funcs []function) ([]byte, error) {
 
 	link := wasmBytes(nil, []byte("linking"))
 	link = wasmBytes(append(link, 2, 8), symbols)
-	obj := []byte{0, 'a', 's', 'm', 1, 0, 0, 0}
+	obj := make([]byte, 0, 32+len(types)+len(decl)+len(code)+len(link))
+	obj = append(obj, 0, 'a', 's', 'm', 1, 0, 0, 0)
 	obj = wasmBytes(append(obj, 1), types)
 	obj = wasmBytes(append(obj, 3), decl)
 	obj = wasmBytes(append(obj, 10), code)
@@ -55,26 +59,23 @@ func wasmObject(funcs []function) ([]byte, error) {
 
 type wasmEmitter struct {
 	function
-	refs        []int // reads and writes, including the original definition
-	inline      []int // one-based defining PC of each stack expression
-	ids         []int // one-based Wasm local indices
-	locals, ops []byte
+	refs             []int // reads and writes, including the original definition
+	inline           []int // one-based defining PC of each stack expression
+	ids              []int // one-based Wasm local indices
+	locals, ops, buf []byte
 }
 
-func wasmBody(f function) ([]byte, error) {
+func (w *wasmEmitter) body(f function) ([]byte, error) {
 	if err := f.validate(); err != nil {
 		return nil, err
 	}
 	n := len(f.slots)
-	state := make([]int, 3*n)
-	w := wasmEmitter{
-		function: f,
-		refs:     state[:n],
-		inline:   state[n : 2*n],
-		ids:      state[2*n:],
-		locals:   make([]byte, 0, min(16, n)),
-		ops:      make([]byte, 0, 3*len(f.code)),
-	}
+	state := slices.Grow(w.refs[:0], 3*n)[:3*n]
+	clear(state)
+	w.function = f
+	w.refs, w.inline, w.ids = state[:n], state[n:2*n], state[2*n:]
+	w.locals = w.locals[:0]
+	w.ops = slices.Grow(w.ops[:0], 3*len(f.code))
 	for s := range f.params {
 		w.local(s)
 	}
@@ -85,7 +86,7 @@ func wasmBody(f function) ([]byte, error) {
 			}
 		}
 	}
-	blocks, err := w.blocks(blockStarts(f.code))
+	blocks, err := w.blocks(blockStarts(f.code, make([]bool, 65)), make([]wasmBlock, 0, 8))
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +94,7 @@ func wasmBody(f function) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s 的 Wasm 局部变量超过 4096 个", ErrUnsupported, f.name)
 	}
 
-	var groups []byte
+	groups := make([]byte, 0, 24)
 	count := 0
 	for rest := w.locals[f.params:]; len(rest) > 0; {
 		n := 1
@@ -104,8 +105,10 @@ func wasmBody(f function) ([]byte, error) {
 		rest = rest[n:]
 		count++
 	}
-	header := append(wasmUint(make([]byte, 0, len(w.ops)+len(groups)+16), count), groups...)
-	return wasmControl(header, blocks)
+	header := slices.Grow(w.buf[:0], len(w.ops)+len(groups)+32)
+	header = append(wasmUint(header, count), groups...)
+	w.buf, err = wasmControl(header, blocks)
+	return w.buf, err
 }
 
 func (w *wasmEmitter) local(s int) int {

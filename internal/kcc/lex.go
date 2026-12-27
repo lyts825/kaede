@@ -3,7 +3,6 @@ package kcc
 import (
 	"bytes"
 	"fmt"
-	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -22,6 +21,14 @@ func (t token) fail(format string, args ...any) {
 func letter(b byte) bool {
 	return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || b == '_'
 }
+
+var punctuation = func() [256]bool {
+	var t [256]bool
+	for _, b := range "{}(),;?:+-*/%<>=!&|^~" {
+		t[b] = true
+	}
+	return t
+}()
 
 func digit(b byte) bool { return '0' <= b && b <= '9' }
 
@@ -98,19 +105,35 @@ func checkSource(source []byte) {
 	}
 }
 
-func lex(source []byte) []token {
-	const maxTokens = 131072
+// The parser needs one token of lookahead. Only keep its spelling and
+// position. Saved tokens point into the same immutable source copy.
+type lexer struct {
+	src           []byte
+	text          string
+	line, column  int32
+	offset, count int
+}
+
+func (l *lexer) start(source []byte) {
 	src := bytes.TrimPrefix(source, []byte("\ufeff"))
 	checkSource(src)
-	var text string
-	var tokens []token
-	line, column := int32(1), int32(1)
+	l.src, l.line, l.column = src, 1, 1
+}
+
+func (l *lexer) next() token {
+	const maxTokens = 131072
+	src, line, column := l.src[l.offset:], l.line, l.column
+	l.offset = len(l.src) // don't resume a failed scan during diagnostic recovery
 	for len(src) > 0 {
 		// Only comments can contain non-ASCII text or span multiple lines.
 		switch src[0] {
 		case ' ', '\t', '\f', '\v', '\r':
-			column++
-			src = src[1:]
+			n := 1
+			for n < len(src) && (src[n] == ' ' || src[n] == '\t') {
+				n++
+			}
+			column += int32(n)
+			src = src[n:]
 			continue
 		case '\n':
 			line++
@@ -161,14 +184,14 @@ func lex(source []byte) []token {
 			if digit(src[0]) && n < len(src) && (src[n] == '+' || src[n] == '-') && strings.IndexByte("eEpP", src[n-1]) >= 0 {
 				t.fail("预处理数字中含有相邻的正负号")
 			}
-		case bytes.HasPrefix(src, []byte("\"C\"")):
+		case src[0] == '"' && len(src) >= 3 && src[1] == 'C' && src[2] == '"':
 			if len(src) > 3 && letter(src[3]) {
 				t.fail("语言链接字符串后需要分隔符")
 			}
 			n = 3
-		case src[0] == '#' || bytes.HasPrefix(src, []byte("%:")):
+		case src[0] == '#' || (src[0] == '%' && len(src) > 1 && src[1] == ':'):
 			t.fail("不支持预处理指令")
-		case strings.IndexByte("{}(),;?:+-*/%<>=!&|^~", src[0]) >= 0:
+		case punctuation[src[0]]:
 			if len(src) >= 2 {
 				switch string(src[:2]) {
 				case "<<", ">>":
@@ -186,25 +209,18 @@ func lex(source []byte) []token {
 			r, _ := utf8.DecodeRune(src)
 			t.fail("不支持字符 %q", r)
 		}
-		if len(tokens) >= maxTokens {
+		if l.count >= maxTokens {
 			t.fail("词法单元超过 131072 个")
 		}
-		// Defer copying the source and reserving token storage until the first
-		// real token. Header-only and comment-only files need neither.
-		if len(tokens) == 0 {
-			text = string(src)
-			tokens = make([]token, 0, min(512, len(src)/3+6))
-		} else if len(tokens) == cap(tokens) {
-			// Estimate density from the consumed prefix, with a bounded growth
-			// factor for inputs whose remaining bytes are mostly comments.
-			more := int(int64(len(tokens))*int64(len(src))/int64(len(text)-len(src))) + 2
-			tokens = slices.Grow(tokens, min(more, 32*len(tokens), maxTokens+1-len(tokens)))
+		if l.text == "" {
+			l.text = string(src)
 		}
-		start := len(text) - len(src)
-		t.s = text[start : start+n]
-		tokens = append(tokens, t)
-		column += int32(n)
-		src = src[n:]
+		start := len(l.text) - len(src)
+		t.s = l.text[start : start+n]
+		l.count++
+		l.offset = len(l.src) - len(src) + n
+		l.line, l.column = line, column+int32(n)
+		return t
 	}
-	return append(tokens, token{line: line, column: column})
+	return token{line: line, column: column}
 }

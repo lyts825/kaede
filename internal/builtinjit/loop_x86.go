@@ -57,6 +57,27 @@ func (a *image) regStore(k kind, src, dst location) {
 	}
 }
 
+// Use LEA when the sum needs a separate destination. Only the loop
+// allocator's registers are allowed here, excluding SP and BP encodings.
+func (a *image) regAdd(k kind, d, x, y location, frame []uint64) {
+	rex := byte(0x40 | (d&8)>>1 | (x&8)>>3)
+	if y >= 8 {
+		rex |= 2
+	}
+	if k == wide {
+		rex |= 8
+	}
+	if rex != 0x40 {
+		a.emit(rex)
+	}
+	if y < 0 {
+		a.emit(0x8d, 0x80|byte(d&7)<<3|byte(x&7))
+		a.imm(int(frame[^y]))
+	} else {
+		a.emit(0x8d, 0x04|byte(d&7)<<3, byte(y&7)<<3|byte(x&7))
+	}
+}
+
 func (a *image) regTest(k kind, x location) {
 	if x < 0 {
 		a.regOp(k, 7, x, 0x83)
@@ -400,16 +421,68 @@ func (a *image) arrayStore(i instruction, src location, start int) bool {
 	return true
 }
 
+// Return the SETcc equivalent of a single-use integer predicate. An i32
+// mask can feed TEST directly. The high bit is the sign flag in either width.
+func (a *image) selectCompare(i instruction, x, y liveValue, frame []uint64) byte {
+	k := i.x.kind
+	if k != integer && k != wide {
+		return 0
+	}
+	if i.op == "&" && k == integer {
+		if x.literal {
+			x, y = y, x
+		}
+		if y.literal {
+			mask := uint32(frame[^y.loc])
+			if mask == 1<<31 {
+				a.regTest(integer, x.loc)
+				return 0x98 // sets
+			}
+			a.regOp(integer, 0, x.loc, 0xf7)
+			a.imm(int(mask))
+		} else {
+			if x.loc < 0 {
+				a.regMove(integer, 1, x.loc)
+				x.loc = 1
+			}
+			a.regOp(integer, x.loc, y.loc, 0x85)
+		}
+		return 0x95 // setne
+	}
+	if cc := integerCC[i.op]; cc != 0 && y.literal {
+		n := frame[^y.loc]
+		if n == 0 {
+			a.regTest(k, x.loc)
+			return cc
+		}
+		if k == integer && uint32(n) == 1<<31 || k == wide && n == 1<<63 {
+			switch i.op {
+			case "<u":
+				a.regTest(k, x.loc)
+				return 0x99 // setns
+			case ">=u":
+				a.regTest(k, x.loc)
+				return 0x98 // sets
+			}
+		}
+	}
+	return a.regCompare(i, x.loc, y.loc)
+}
+
 // select 的条件总是 i32。MOV 保留 TEST 的标志，包括结果和条件共用寄存器的情况。
 // The i32 predicate is tested before moving either operand, including when it aliases the result.
 func (a *image) regSelect(k kind, d, x, y, cond location) {
+	a.regTest(integer, cond)
+	a.regSelectCC(k, d, x, y, 0x95)
+}
+
+func (a *image) regSelectCC(k kind, d, x, y location, cc byte) {
 	reg := d
 	if reg < 0 {
 		reg = scratchReg(k)
 	}
-	a.regTest(integer, cond)
 	a.regMove(k, reg, x)
-	a.regOp(k, reg, y, 0x0f, 0x44) // cmovz
+	a.regOp(k, reg, y, 0x0f, (cc-0x50)^1) // cmov on the inverse condition
 	if d < 0 {
 		a.regStore(k, reg, d)
 	}

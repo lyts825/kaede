@@ -18,14 +18,26 @@ func (i *inst) operands() (slots [4]*int) {
 	return slots
 }
 
+// Use a fresh stack buffer for short functions. Larger inputs use an
+// exactly sized allocation and retain the same source and frame limits.
+func localSlice[T any](n int, local []T) []T {
+	if n <= len(local) {
+		return local[:n:n]
+	}
+	return make([]T, n)
+}
+
 // reuseSlots keeps parameters and values crossing a basic block boundary in
 // dedicated slots. Values confined to one block are dead after their last use,
 // even if a loop later re-enters the block. This bounds scratch space for long
 // straight-line expressions without relying on instruction order across jumps.
 func reuseSlots(f *function) {
-	leaders := blockStarts(f.code)
-	type lifetime struct{ block, last, physical int }
-	life := make([]lifetime, len(f.slots))
+	leaders := blockStarts(f.code, make([]bool, 65))
+	type lifetime struct {
+		block, last, physical int
+		kind                  kind
+	}
+	life := localSlice(len(f.slots), make([]lifetime, 64))
 	block := 1
 	for pc := range f.code {
 		if leaders[pc] {
@@ -44,10 +56,11 @@ func reuseSlots(f *function) {
 			l.last = pc
 		}
 	}
-	var frame []kind
+	// Compact in place. The original type is needed until the last use.
+	frame := f.slots[:0]
 	for s, k := range f.slots {
 		l := &life[s]
-		l.physical = -1
+		l.kind, l.physical = k, -1
 		if s < f.params || l.block < 0 {
 			l.physical = len(frame)
 			l.block = -1
@@ -55,6 +68,10 @@ func reuseSlots(f *function) {
 		}
 	}
 	var free [4][]int
+	var pool [4][8]int
+	for k := range free {
+		free[k] = pool[k][:0]
+	}
 	for pc := range f.code {
 		// Free only after visiting all operands, including repeated reads (x*x).
 		var release [4]int
@@ -63,7 +80,8 @@ func reuseSlots(f *function) {
 			if s == nil {
 				continue
 			}
-			l, k := &life[*s], f.slots[*s]
+			l := &life[*s]
+			k := l.kind
 			if l.physical < 0 {
 				if size := len(free[k]); size > 0 {
 					l.physical = free[k][size-1]
@@ -88,8 +106,8 @@ func reuseSlots(f *function) {
 	f.slots = frame
 }
 
-func blockStarts(code []inst) []bool {
-	leaders := make([]bool, len(code)+1)
+func blockStarts(code []inst, local []bool) []bool {
+	leaders := localSlice(len(code)+1, local)
 	for pc, i := range code {
 		if i.op >= opJmp && i.op <= opJnz {
 			leaders[i.to] = true

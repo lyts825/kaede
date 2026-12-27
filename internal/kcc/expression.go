@@ -3,20 +3,44 @@ package kcc
 import (
 	"math"
 	"strconv"
-	"strings"
 )
 
-var operators = map[string]struct {
+// Most lookups are single punctuation or the end of an expression.
+type operator struct {
 	prec int
 	op   opcode
-}{
-	"||": {1, opJnz}, "&&": {2, opJz},
-	"|": {3, opOr}, "^": {4, opXor}, "&": {5, opAnd},
-	"==": {6, opEQ}, "!=": {6, opNE},
-	"<": {7, opLT}, "<=": {7, opLE}, ">": {7, opGT}, ">=": {7, opGE},
-	"<<": {8, opShl}, ">>": {8, opShr},
-	"+": {9, opAdd}, "-": {9, opSub},
-	"*": {10, opMul}, "/": {10, opDiv}, "%": {10, opRem},
+}
+
+var singleOperators = [256]operator{
+	'|': {3, opOr}, '^': {4, opXor}, '&': {5, opAnd},
+	'<': {7, opLT}, '>': {7, opGT},
+	'+': {9, opAdd}, '-': {9, opSub},
+	'*': {10, opMul}, '/': {10, opDiv}, '%': {10, opRem},
+}
+
+func binaryOperator(s string) operator {
+	if len(s) == 1 {
+		return singleOperators[s[0]]
+	}
+	switch s {
+	case "||":
+		return operator{1, opJnz}
+	case "&&":
+		return operator{2, opJz}
+	case "==":
+		return operator{6, opEQ}
+	case "!=":
+		return operator{6, opNE}
+	case "<=":
+		return operator{7, opLE}
+	case ">=":
+		return operator{7, opGE}
+	case "<<":
+		return operator{8, opShl}
+	case ">>":
+		return operator{8, opShr}
+	}
+	return operator{}
 }
 
 func (p *parser) literal(k kind, n int64) int {
@@ -27,18 +51,22 @@ func (p *parser) literal(k kind, n int64) int {
 
 // A long-long suffix must use the same case for both letters. A single
 // L has a platform-dependent width and is left to the external compiler.
-var normalizeSuffix = strings.NewReplacer("u", "U", "ll", "LL")
-
 func (p *parser) integer(t token) int {
-	s := strings.TrimRight(t.s, "uUlL")
-	suffix := normalizeSuffix.Replace(t.s[len(s):])
+	s := t.s
+	for len(s) > 0 && (s[len(s)-1]|32 == 'u' || s[len(s)-1]|32 == 'l') {
+		s = s[:len(s)-1]
+	}
+	suffix := t.s[len(s):]
+	unsigned := false
 	switch suffix {
-	case "", "U", "LL", "ULL", "LLU":
+	case "", "ll", "LL":
+	case "u", "U", "ull", "uLL", "Ull", "ULL", "llu", "llU", "LLu", "LLU":
+		unsigned = true
 	default:
 		t.fail("不支持的整数后缀 %q", suffix)
 	}
 	base := 10
-	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+	if len(s) > 1 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') {
 		base, s = 16, s[2:]
 	} else if s[0] == '0' {
 		base = 8
@@ -47,8 +75,8 @@ func (p *parser) integer(t token) int {
 	if err != nil {
 		t.fail("不支持的整数字面量 %q", t.s)
 	}
-	if strings.Contains(suffix, "U") {
-		if suffix == "U" && n <= math.MaxUint32 {
+	if unsigned {
+		if len(suffix) == 1 && n <= math.MaxUint32 {
 			return p.literal(u32, int64(n))
 		}
 		return p.literal(u64, int64(n))
@@ -172,7 +200,7 @@ func (p *parser) expression(minPrec int) int {
 	start := len(p.code)
 	x := p.primary()
 	for {
-		operator := operators[p.here().s]
+		operator := binaryOperator(p.here().s)
 		if operator.prec < minPrec {
 			break
 		}
@@ -284,11 +312,11 @@ func (p *parser) action() {
 	var x int
 	switch op.s {
 	case "++", "--":
-		x = p.binary(operators[op.s[:1]].op, b.slot, p.literal(i32, 1))
+		x = p.binary(singleOperators[op.s[0]].op, b.slot, p.literal(i32, 1))
 	case "=":
 		x = p.expression(1)
 	case "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=":
-		x = p.binary(operators[strings.TrimSuffix(op.s, "=")].op, b.slot, p.expression(1))
+		x = p.binary(binaryOperator(op.s[:len(op.s)-1]).op, b.slot, p.expression(1))
 	default:
 		op.fail("需要赋值或自增减运算符，读到 %q", op.s)
 	}

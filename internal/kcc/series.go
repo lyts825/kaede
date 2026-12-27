@@ -30,7 +30,7 @@ func (r reduction) reads(s, input int) bool {
 // The parser emits init, test, update, body. Verify all edges and writes
 // before replacing the loop. The exclusive bound is at most 2^32. In
 // particular, unsigned i <= UINT_MAX may not terminate with a 32-bit i.
-func reduceSeries(f *function) {
+func reduceSeries(f *function, wasm bool) {
 	c := f.code
 	end := len(c) - 2
 	if end < 11 || len(c) > 32768-48 || c[end+1].op != opRet || c[end].op != opJmp {
@@ -82,6 +82,10 @@ func reduceSeries(f *function) {
 		}
 	}
 
+	if end-body > 5 && c[body].op == opConst && c[body+1].op == opMul &&
+		advanceState(f, start, step, end, init.dst, wasm) {
+		return
+	}
 	if init.value == 0 && f.slots[index] == u32 && end-body >= 4 && c[body].op == opConst &&
 		c[body+1].op == opMov && c[body+2].op == opMul {
 		scaleInduction(f, index, bound, start, step, body, end)
@@ -103,6 +107,15 @@ func reduceSeries(f *function) {
 			if prev.dst == i.dst {
 				return
 			}
+		}
+	}
+
+	if init.value == 0 && f.slots[index] == u32 {
+		if last.op == opMov && reduceAffine(f, r, last, bound, start) {
+			return
+		}
+		if last.op == opSelect && r.advancePredicate(f, last, start, step, wasm) {
+			return
 		}
 	}
 
@@ -150,7 +163,7 @@ func reduceSeries(f *function) {
 	}
 	x := p.convert(acc, u64)
 	if last.op == opSelect {
-		x = p.sparse(x, n, mask+1, phase, hit, miss)
+		x = p.sparse(x, n, mask+1, phase, hit, miss, wasm)
 	} else {
 		// Starting at 0 or 1 is equivalent because the zero term vanishes.
 		delta := p.triangle(n)
@@ -221,6 +234,113 @@ func (p *parser) triangle(n int) int {
 	return p.binary(opShr, product, p.literal(u32, 1))
 }
 
+// For a predicate on i*C, maintain the unsigned product with one add.
+// Starting at -C makes the first value zero and handles wrap modulo 2^32.
+// Both arms still use the original index and execute in source order.
+func (r reduction) advancePredicate(f *function, sel inst, start, step int, wasm bool) bool {
+	if len(r.body) < 4 {
+		return false
+	}
+	tail := r.body[len(r.body)-4:]
+	c, mul, limit, test := tail[0], tail[1], tail[2], tail[3]
+	if c.op != opConst || mul.op != opMul || mul.x != r.index || mul.y != c.dst || f.slots[mul.dst] != u32 ||
+		limit.op != opConst || test.x != mul.dst || test.y != limit.dst || test.dst != sel.to ||
+		test.op != opAnd && (test.op < opEQ || test.op > opGE) {
+		return false
+	}
+	// The product has a fresh slot, and the only back edges were verified
+	// by reduceSeries. The new initialization is outside both edges.
+	tail[1].op, tail[1].x = opAdd, mul.dst
+	if wasm {
+		// Place the product before the arms so the select operands
+		// form contiguous single-use trees on the Wasm stack.
+		update := tail[1]
+		copy(r.body[2:len(r.body)-2], r.body[:len(r.body)-4])
+		r.body[0], r.body[1] = c, update
+	}
+	setup := []inst{{op: opConst, dst: mul.dst, value: int64(-uint32(c.value))}}
+	replaceLoopHead(f, start, step, setup, nil, 0)
+	return true
+}
+
+// The first update s = a*s + b feeds a conditional expression in the
+// same iteration. Hold s(i) and s(i+1) and compute s(i+2) from s(i).
+// Successive multiplications can overlap; the body sees s(i+1) as before.
+// No iteration is dropped or duplicated, including an odd final iteration.
+func advanceState(f *function, start, step, end, first int, wasm bool) bool {
+	body := step + 4
+	head := f.code[body : body+5]
+	scale, mul, bias, add, set := head[0], head[1], head[2], head[3], head[4]
+	state := mul.x
+	if mul.y != scale.dst || bias.op != opConst || add.op != opAdd || add.x != mul.dst || add.y != bias.dst ||
+		set.op != opMov || set.dst != state || set.x != add.dst || state >= first ||
+		f.slots[state] != u32 || f.slots[mul.dst] != u32 || f.slots[add.dst] != u32 {
+		return false
+	}
+	// Skip control flow and any further modification of the state. No other
+	// instruction may depend on the original intermediates.
+	conditional := false
+	for j := body + 5; j < end; j++ {
+		i := &f.code[j]
+		if i.op >= opJmp || i.dst == state {
+			return false
+		}
+		if i.op == opSelect {
+			// Keep larger expression trees on the Wasm operand stack.
+			// An extra carried local costs more than it saves there.
+			if wasm && i.dst != f.code[end+1].x {
+				return false
+			}
+			conditional = true
+		}
+		for _, s := range i.operands() {
+			if s != nil && (*s == mul.dst || *s == add.dst || *s == scale.dst || *s == bias.dst) {
+				return false
+			}
+		}
+	}
+	if !conditional {
+		return false
+	}
+	// Fresh local slots keep the one-time calculation off the back edge.
+	base := len(f.slots)
+	f.slots = append(f.slots, u32, u32, u32, u32)
+	lead := base + 3
+	setup := []inst{
+		{op: opConst, dst: base, value: scale.value},
+		{op: opMul, dst: base + 1, x: state, y: base},
+		{op: opConst, dst: base + 2, value: bias.value},
+		{op: opAdd, dst: lead, x: base + 1, y: base + 2},
+	}
+	a, b := uint32(scale.value), uint32(bias.value)
+	scale.value, bias.value = int64(a*a), int64((a+1)*b)
+	replacement := []inst{scale, mul, bias, add,
+		{op: opMov, dst: state, x: lead},
+		{op: opMov, dst: lead, x: add.dst},
+	}
+	replaceLoopHead(f, start, step, setup, replacement, len(head))
+	return true
+}
+
+// Only valid on the single-entry counted loop checked by reduceSeries.
+// Both rewrites preserve the loop test and its original zero-trip edge.
+func replaceLoopHead(f *function, start, step int, setup, head []inst, remove int) {
+	body := step + 4
+	old := f.code
+	code := make([]inst, 0, len(old)+len(setup)+len(head)-remove)
+	code = append(code, old[:start]...)
+	code = append(code, setup...)
+	code = append(code, old[start:body]...)
+	code = append(code, head...)
+	code = append(code, old[body+remove:]...)
+	step += len(setup)
+	code[step-2].to = len(code) - 1
+	code[step-1].to = step + 4
+	code[step+3].to = start + len(setup)
+	code[len(code)-2].to = step
+	f.code = code
+}
+
 // Match a low-bit equality (or its inverse) and two updates of the same
 // accumulator. A missing else arm keeps the old value.
 func (r reduction) periodic(sel inst) (mask, phase int64, hit, miss opcode, ok bool) {
@@ -276,7 +396,7 @@ func (r reduction) periodic(sel inst) (mask, phase int64, hit, miss opcode, ok b
 	return
 }
 
-func (p *parser) sparse(x, n int, period, phase int64, hit, miss opcode) int {
+func (p *parser) sparse(x, n int, period, phase int64, hit, miss opcode, wasm bool) int {
 	apply := func(op opcode, x, delta int) int {
 		if op == opMov {
 			return x
@@ -315,6 +435,12 @@ func (p *parser) sparse(x, n int, period, phase int64, hit, miss opcode) int {
 	if miss != opMov {
 		prefix := p.triangle(i)
 		v = p.binary(opXor, apply(miss, bias, prefix), i)
+		if !wasm {
+			// The old bias is dead. Keep the XOR in its register while
+			// computing the next prefix. Wasm can keep it on the stack.
+			p.emit(inst{op: opMov, dst: bias, x: v})
+			v = bias
+		}
 		inverse := opSub
 		if miss == opSub {
 			inverse = opAdd

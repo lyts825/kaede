@@ -173,7 +173,7 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 	start := len(a.code)
 	// 末条比较可直接分支，不必先将标志物化为 i32 再测试。
 	// Branch on the final comparison flags without materializing and retesting an i32.
-	var exit byte
+	var exit, selectCC byte
 	for i, ins := range code {
 		if ins.dst.kind == invalid {
 			src := live[ins.y.slot]
@@ -219,8 +219,53 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 			free.gp |= 1<<0 | 1<<2
 		}
 		pos := i + 1
+		// A wrapping i32 result only consumes the low half. Conversely,
+		// i32 arithmetic already cleared the high half for a following extend_u.
+		if !t.checked && x.loc >= 0 {
+			if ins.op == "move" && ins.x.kind == wide && ins.dst.kind == integer && x.last == pos {
+				v.loc = x.loc
+				continue
+			}
+			if ins.op == "extend_u" && (x.last == pos || x.last > v.last) && t.zeroHigh(ins.x) {
+				// If the original outlives this view, keep the register
+				// protected until the original's last use.
+				v.loc, v.last = x.loc, max(v.last, x.last)
+				continue
+			}
+		}
+		// Forward flags only to the immediately following select, and only
+		// when neither arm nor a later instruction needs the predicate value.
+		if !t.checked && ins.dst.kind == integer && v.last == pos+1 && pos < len(code) {
+			next := code[pos]
+			if next.op == "select" && next.target == ins.dst.slot && next.x != ins.dst && next.y != ins.dst {
+				if cc := a.selectCompare(ins, x, y, frame); cc != 0 {
+					selectCC = cc
+					v.loc = slotAt(ins.dst.slot)
+					if x.last == pos && x.loc >= 0 {
+						free.gp |= 1 << x.loc
+					}
+					if ins.y.kind != invalid && y.last == pos && y.loc >= 0 {
+						free.gp |= 1 << y.loc
+					}
+					continue
+				}
+			}
+		}
+		// Copy the input while the intermediate is being computed, keeping
+		// that MOV off the dependency chain when both operands survive.
+		if !t.checked && ins.y.slot < len(t.inputs) && ins.x.slot >= len(t.inputs) &&
+			y.loc >= 0 && x.last > pos && y.last > pos && (ins.op == "^" || ins.op == "&" || ins.op == "|") {
+			x, y = y, x
+			ins.x, ins.y = ins.y, ins.x
+		}
 		if ins.when == 0 && ins.x.kind != real && y.loc >= 0 && y.last == pos && (x.last != pos || x.loc < 0 || y.loc < x.loc) {
 			switch ins.op {
+			case "select":
+				if selectCC == 0 {
+					break
+				}
+				selectCC ^= 1
+				fallthrough
 			case "+", "*", "&", "|", "^":
 				x, y = y, x
 				ins.x, ins.y = ins.y, ins.x
@@ -234,9 +279,21 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 			}
 		}
 		k := ins.dst.kind
-		if ins.x.kind != invalid && x.loc >= 0 && x.last == pos && free.pool(ins.x.kind) == free.pool(k) {
+		// An output's home may already be free. Compute into it to avoid
+		// a copy or a register cycle at the latch.
+		v.loc = -1
+		if !t.checked && k != real && v.last == len(code)+2 {
+			for j := range t.inputs {
+				if dst := home[j]; out[j] == ins.dst && dst >= 0 && free.gp&(1<<dst) != 0 {
+					v.loc = dst
+					free.gp &^= 1 << dst
+					break
+				}
+			}
+		}
+		if v.loc < 0 && ins.x.kind != invalid && x.loc >= 0 && x.last == pos && free.pool(ins.x.kind) == free.pool(k) {
 			v.loc = x.loc
-		} else {
+		} else if v.loc < 0 {
 			v.loc = free.take(k)
 		}
 		if v.loc < 0 {
@@ -259,12 +316,18 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 			}
 			skip = a.skip(branch)
 		}
-		if ins.op == "select" {
+		if selectCC != 0 {
+			a.regSelectCC(k, v.loc, x.loc, y.loc, selectCC)
+			selectCC = 0
+		} else if ins.op == "select" {
 			a.regSelect(k, v.loc, x.loc, y.loc, live[ins.target].loc)
 		} else if ins.x.kind == invalid {
 			if t.stream == nil || !a.arrayLoad(ins, v.loc, (t.slots+1)*8) {
 				return false
 			}
+		} else if !t.checked && !last && ins.op == "+" && k != real && v.loc >= 0 && x.loc >= 0 && v.loc != x.loc &&
+			(y.loc >= 0 || y.literal && int64(int32(frame[^y.loc])) == int64(frame[^y.loc])) {
+			a.regAdd(k, v.loc, x.loc, y.loc, frame)
 		} else if !a.loopCompute(ins, v.loc, left, y.loc, y.literal, frame) {
 			return false
 		}
@@ -311,7 +374,7 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 			}
 			a.regStore(in.kind, src, home[j])
 		} else {
-			moves[n] = regCopy{in.kind, home[j], src, in.slot}
+			moves[n] = regCopy{in.kind, home[j], src}
 			n++
 		}
 	}
@@ -326,8 +389,12 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 		a.backEdge(0x72, start) // jb
 	} else {
 		done := a.skip(exit)
-		a.emit(0x41, 0x81, 0xe8) // sub r8d,cost
-		a.imm(t.cost)
+		if t.cost <= 127 {
+			a.emit(0x41, 0x83, 0xe8, byte(t.cost))
+		} else {
+			a.emit(0x41, 0x81, 0xe8) // sub r8d,cost
+			a.imm(t.cost)
+		}
 		a.backEdge(0x77, start) // ja
 		a.emit(0xb9)            // mov ecx,poll
 		a.imm(len(a.events) + 1)
@@ -357,6 +424,21 @@ func (t *numericLoop) emit(a *image, frame []uint64) bool {
 	return true
 }
 
+// Incoming i32 registers are loaded with MOV r32. On the back edge a
+// local may stay in place, so require a 32-bit writer on every iteration.
+func (t *numericLoop) zeroHigh(v value) bool {
+	if v.slot < len(t.inputs) {
+		v = t.outputs[v.slot]
+	}
+	if i := v.slot - (t.slots - len(t.body)); i >= 0 && i < len(t.body) && t.body[i].dst == v {
+		switch t.body[i].op {
+		case "+", "-", "*", "&", "|", "^":
+			return true
+		}
+	}
+	return false
+}
+
 func scratchReg(k kind) location {
 	if k == real {
 		return 5
@@ -371,11 +453,11 @@ func (t *numericLoop) needsGuard(i instruction) bool {
 type regCopy struct {
 	k        kind
 	dst, src location
-	slot     int
 }
 
-// 先覆盖不再作为源的寄存器。成环时用目标自身的帧槽暂存旧值。
-// Overwrite only registers no longer used as sources. Break cycles in the destination's own slot.
+// 先覆盖不再作为源的寄存器。成环时用保留的 CX 或 XMM5 暂存旧值。
+// Overwrite only registers no longer used as sources. Break cycles with
+// the reserved scratch register. A source can be wider than its replacement.
 func (a *image) parallelCopies(moves []regCopy) {
 	for len(moves) > 0 {
 		pick := -1
@@ -394,11 +476,14 @@ func (a *image) parallelCopies(moves []regCopy) {
 		}
 		if pick < 0 {
 			m := moves[0]
-			mem := slotAt(m.slot)
-			a.regStore(m.k, m.dst, mem)
+			tmp, k := scratchReg(m.k), m.k
+			if k != real {
+				k = wide
+			}
+			a.regMove(k, tmp, m.dst)
 			for j, n := range moves {
 				if (m.k == real) == (n.k == real) && n.src == m.dst {
-					moves[j].src = mem
+					moves[j].src = tmp
 				}
 			}
 			continue

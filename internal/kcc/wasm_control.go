@@ -16,9 +16,8 @@ type wasmBlock struct {
 // Traverse the taken edge first. Reverse postorder normally keeps the
 // fallthrough adjacent and places a for-loop update after its body. Preserve
 // both successors explicitly, even when the layout changes.
-func (w *wasmEmitter) blocks(leaders []bool) ([]wasmBlock, error) {
-	var blocks []wasmBlock
-	index := make([]int, len(w.code))
+func (w *wasmEmitter) blocks(leaders []bool, blocks []wasmBlock) ([]wasmBlock, error) {
+	index := localSlice(len(w.code), make([]int, 64))
 	var visit func(int) error
 	visit = func(pc int) error {
 		if pc == len(w.code) {
@@ -105,14 +104,14 @@ func wasmRotate(blocks []wasmBlock) {
 type wasmScope struct {
 	start, end int
 	loop       bool
+	previous   int // one-based link to the next scope at this start
 }
 
 // A forward target needs a block ending there. A back edge needs a loop
 // starting at its target. Grow crossing forward scopes outwards in end order.
 // Moving a loop header would change its meaning, so reject non-nested loops.
-func wasmScopes(blocks []wasmBlock) ([][]wasmScope, error) {
-	var scopes []wasmScope
-	first, last := make([]int, len(blocks)), make([]int, len(blocks))
+func wasmScopes(blocks []wasmBlock, scopes []wasmScope, starts []int) ([]wasmScope, error) {
+	first, last := localSlice(len(blocks), make([]int, 8)), localSlice(len(blocks), make([]int, 8))
 	for j := range blocks {
 		first[j] = j
 	}
@@ -129,10 +128,10 @@ func wasmScopes(blocks []wasmBlock) ([][]wasmScope, error) {
 	}
 	for j := range blocks {
 		if last[j] > 0 {
-			scopes = append(scopes, wasmScope{j, last[j], true})
+			scopes = append(scopes, wasmScope{start: j, end: last[j], loop: true})
 		}
 		if first[j] < j {
-			scopes = append(scopes, wasmScope{first[j], j, false})
+			scopes = append(scopes, wasmScope{start: first[j], end: j})
 		}
 	}
 	slices.SortFunc(scopes, func(a, b wasmScope) int {
@@ -148,9 +147,8 @@ func wasmScopes(blocks []wasmBlock) ([][]wasmScope, error) {
 		}
 		return b.start - a.start
 	})
-	starts := make([][]wasmScope, len(blocks))
-	var stack []wasmScope
-	for _, s := range scopes {
+	stack := make([]wasmScope, 0, 8)
+	for j, s := range scopes {
 		for len(stack) != 0 && stack[len(stack)-1].end > s.start {
 			inner := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
@@ -159,10 +157,12 @@ func wasmScopes(blocks []wasmBlock) ([][]wasmScope, error) {
 			}
 			s.start = min(s.start, inner.start)
 		}
-		starts[s.start] = append(starts[s.start], s)
+		// Sharing a start means the outer scope was seen last.
+		s.previous = starts[s.start]
+		scopes[j], starts[s.start] = s, j+1
 		stack = append(stack, s)
 	}
-	return starts, nil
+	return scopes, nil
 }
 
 func wasmControl(out []byte, blocks []wasmBlock) ([]byte, error) {
@@ -170,13 +170,16 @@ func wasmControl(out []byte, blocks []wasmBlock) ([]byte, error) {
 		return append(append(out, blocks[0].ops...), 0x0b), nil
 	}
 	wasmRotate(blocks)
-	starts, err := wasmScopes(blocks)
+	starts := localSlice(len(blocks), make([]int, 8))
+	scopes, err := wasmScopes(blocks, make([]wasmScope, 0, 8), starts)
 	if err != nil {
 		return nil, err
 	}
-	var stack []wasmScope
+	stack := make([]wasmScope, 0, 8)
 	for j, b := range blocks {
-		for _, s := range slices.Backward(starts[j]) {
+		for link := starts[j]; link != 0; {
+			s := scopes[link-1]
+			link = s.previous
 			op := byte(2) // block
 			if s.loop {
 				op = 3
