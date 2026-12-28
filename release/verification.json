@@ -1,8 +1,8 @@
 {
   "format": 1,
   "version": "3.0.0-dev.50",
-  "sha256": "7b69f7dc9ed66c3bd16b68285be0b32967c821c42ab142328289ad5e09019c50",
-  "files": 377,
+  "sha256": "43ab8c8bb263bd5c37b5fed2c7574ec9957a6a5a354ae54e5b0b2ab51729fd7e",
+  "files": 378,
   "packages": [
     "kaede/internal/actioncache",
     "kaede/internal/build",
