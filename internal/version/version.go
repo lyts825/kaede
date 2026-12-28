@@ -1,0 +1,22 @@
+// Package version 提供各平台共用的程序版本和版本分支标识。
+// Package version exposes the program release version and edition identifier shared across platforms.
+package version
+
+import (
+	_ "embed"
+	"strings"
+)
+
+// Edition 区分个人版和团队版，防止两者连接到同一个用户级构建服务。
+// Edition distinguishes personal and team editions so they do not connect to the same user-level build daemon.
+const Edition = "personal"
+
+// release 保存编译期从 VERSION 文件嵌入的原始版本字符串。
+// release holds the raw version string embedded from VERSION at compile time.
+//
+//go:embed VERSION
+var release string
+
+// String 读取编译时嵌入的版本号，去掉版本文件末尾的换行，供命令和元数据共用。
+// String returns the embedded release version with surrounding whitespace trimmed for CLI and metadata use.
+func String() string { return strings.TrimSpace(release) }

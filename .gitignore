@@ -1,0 +1,9 @@
+/kcc
+/kcc.exe
+/.bootstrap/
+/.qa/
+/.kaede/
+/.local/
+/dist/
+/build/
+/internal/**/*_test.go
