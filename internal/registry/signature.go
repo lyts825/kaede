@@ -1,3 +1,6 @@
+// 本文件实现基于 Ed25519 的仓库元数据、配方及构建回执签名信封的构造与验签逻辑。
+// This file implements Ed25519 signed envelope construction and verification for registry metadata, recipes, and build receipts.
+
 package registry
 
 import (
@@ -12,48 +15,61 @@ import (
 )
 
 // 签名格式同时用于信封版本和签名消息首行。密钥数、配方证明与回执各有独立上限。
+// signatureFormat serves as both the envelope version and the first line of the signed message.
+// Key count, recipe proofs, and build receipts each have independent size limits.
 const (
-	signatureFormat = "cpx-ed25519-v1"
-	maxSigningKeys  = 32
-	maxPortProof    = 64 << 10
-	maxReceiptSize  = 8 << 20
+	signatureFormat = "kaede-ed25519-v1" // 信封格式标识及待签名消息首行。Envelope format identifier and first line of the signed message.
+	maxSigningKeys  = 32               // 策略允许的最大可信公钥数及单信封最大签名数。Maximum trusted public keys allowed by policy and maximum signatures per envelope.
+	maxPortProof    = 64 << 10         // 配方元数据签名负载上限（64 KiB）。Maximum signed payload size for recipe metadata (64 KiB).
+	maxReceiptSize  = 8 << 20          // 预编译构建回执负载上限（8 MiB）。Maximum payload size for prebuilt receipts (8 MiB).
 )
 
 // errMetadataSignature 供刷新流程识别仅因当前信任策略或密钥变化而需要重新获取完整文档的情况。
+// errMetadataSignature lets refresh flows recognize when a full document must be re-fetched solely because the trust policy or keys changed.
 var errMetadataSignature = errors.New("registry metadata signature invalid")
 
 // SignatureSubject 用对象类型、仓库名和业务标识限定签名的适用范围，
 // 镜像地址变化不改变签名主体。
+// SignatureSubject scopes a signature by object kind, registry name, and logical identity;
+// changing mirror URLs does not alter the signature subject.
 type SignatureSubject struct {
-	Kind, Registry, Identity string
+	Kind, Registry, Identity string // 分别表示对象类型（config/index/port/receipt/release）、仓库逻辑名及不含控制字符的业务标识。Object kind (config/index/port/receipt/release), logical registry name, and control-character-free identity.
 }
 
 // SignaturePolicy 记录是否强制签名、通过验签所需的不同可信密钥数和本地认可的公钥集合。
+// SignaturePolicy records whether signatures are required, how many distinct trusted keys must sign,
+// and the locally trusted public key set.
 type SignaturePolicy struct {
-	Required  bool
-	threshold int
-	keys      map[string]ed25519.PublicKey
+	Required  bool                         // 为 true 时拒绝未带签名的历史元数据。When true, rejects legacy unsigned metadata.
+	threshold int                          // 验签至少需要命中的不同可信公钥数量。Minimum number of distinct trusted public keys required for verification.
+	keys      map[string]ed25519.PublicKey // 公钥 SHA-256 指纹到 Ed25519 公钥的映射。Map from lowercase SHA-256 public key fingerprint to Ed25519 public key.
 }
 
 // signedEnvelope 将原始负载字节与一组签名一起编码，验签无需重新序列化内部 JSON。
+// signedEnvelope encodes the raw payload bytes together with its signatures so verification avoids re-serializing inner JSON.
 type signedEnvelope struct {
-	Format     string           `json:"signature-format"`
-	Payload    []byte           `json:"payload"`
-	Signatures []signatureEntry `json:"signatures"`
+	Format     string           `json:"signature-format"` // 签名信封格式版本（固定为 signatureFormat）。Envelope format version (must match signatureFormat).
+	Payload    []byte           `json:"payload"`          // 原始待签名负载字节（JSON 中以 Base64 编码）。Raw signed payload bytes (Base64-encoded in JSON).
+	Signatures []signatureEntry `json:"signatures"`       // 按 KeyID 升序排列的签名条目列表。Signature entries sorted in ascending order by KeyID.
 }
 
 // signatureEntry 通过公钥指纹引用签名者，验签公钥来自独立的信任策略。
+// signatureEntry references the signer by public key fingerprint; verification keys come from a separate trust policy.
 type signatureEntry struct {
-	KeyID string `json:"key-id"`
-	Value []byte `json:"signature"`
+	KeyID string `json:"key-id"`    // 签名者公钥的小写 SHA-256 指纹。Lowercase SHA-256 fingerprint of the signer's public key.
+	Value []byte `json:"signature"` // Ed25519 原始签名字节（定长 64 字节）。Raw Ed25519 signature bytes (fixed 64 bytes).
 }
 
 // VerificationKeyID 返回原始 Ed25519 公钥字节的小写 SHA-256 指纹，
 // 供信任配置与签名条目关联。
+// VerificationKeyID returns the lowercase SHA-256 fingerprint of raw Ed25519 public key bytes
+// to link trust configuration with signature entries.
 func VerificationKeyID(key ed25519.PublicKey) string { return digestBytes(key) }
 
 // NewSignaturePolicy 构建验签策略并核对每个指纹与公钥是否匹配。
 // 阈值为零时默认至少一个有效签名，强制验签时必须有可信公钥。
+// NewSignaturePolicy builds a verification policy and confirms every fingerprint matches its public key.
+// A zero threshold defaults to at least one valid signature, and Required policies must supply trusted keys.
 func NewSignaturePolicy(required bool, threshold int, encoded map[string]string) (SignaturePolicy, error) {
 	keys := make(map[string]ed25519.PublicKey, len(encoded))
 	if len(encoded) > maxSigningKeys || threshold < 0 || threshold > len(encoded) || required && len(encoded) == 0 {
@@ -77,6 +93,8 @@ func NewSignaturePolicy(required bool, threshold int, encoded map[string]string)
 
 // message 按固定行顺序组合签名版本、类型、仓库、对象标识和原始负载摘要。
 // 禁止标识中的控制字符破坏字段边界。
+// message joins the signature format, kind, registry, identity, and raw payload digest in a fixed line order.
+// Control characters are rejected in Identity so they cannot break field boundaries.
 func (s SignatureSubject) message(payload []byte) ([]byte, error) {
 	switch s.Kind {
 	case "config", "index", "port", "receipt", "release":
@@ -91,6 +109,9 @@ func (s SignatureSubject) message(payload []byte) ([]byte, error) {
 
 // SignEnvelope 为同一主体与精确负载生成多密钥签名信封。校验私钥内部一致性并拒绝重复密钥，
 // 按公钥指纹排序以消除输入顺序的影响。
+// SignEnvelope generates a multi-key signed envelope for the given subject and exact payload.
+// It checks private-key internal consistency, rejects duplicate keys, and sorts entries by key fingerprint
+// so the output does not depend on input order.
 func SignEnvelope(subject SignatureSubject, payload []byte, keys ...ed25519.PrivateKey) ([]byte, error) {
 	if len(payload) == 0 || len(keys) == 0 || len(keys) > maxSigningKeys {
 		return nil, fmt.Errorf("expected a payload and signing keys")
@@ -102,6 +123,8 @@ func SignEnvelope(subject SignatureSubject, payload []byte, keys ...ed25519.Priv
 	envelope := signedEnvelope{Format: signatureFormat, Payload: payload}
 	seen := make(map[string]bool, len(keys))
 	for _, key := range keys {
+		// 通过 Seed 重建私钥并逐字节比对，确保私钥内嵌的公钥部分与种子一致。
+		// Reconstruct the private key from its seed and compare bytes to ensure the embedded public key matches the seed.
 		if len(key) != ed25519.PrivateKeySize || !bytes.Equal(key, ed25519.NewKeyFromSeed(key.Seed())) {
 			return nil, fmt.Errorf("invalid Ed25519 private key")
 		}
@@ -118,14 +141,23 @@ func SignEnvelope(subject SignatureSubject, payload []byte, keys ...ed25519.Priv
 
 // signedSize 按 Base64 编码后的最大长度估算负载空间，
 // 再为签名列表和 JSON 结构预留固定开销。
+// signedSize estimates the maximum envelope size from the worst-case Base64 payload length
+// plus fixed overhead for the signature list and JSON framing.
 func signedSize(limit int64) int64 { return 4*((limit+2)/3) + 8192 }
 
 // VerifyEnvelope 在策略允许时兼容历史无签名 JSON。只要声明了签名格式，
 // 就必须对指定主体和可信公钥完成验证。返回值包括原始负载及其是否已签名。
+// VerifyEnvelope accepts legacy unsigned JSON when policy permits. Whenever signature-format
+// is declared, full verification against the subject and trusted keys is mandatory.
+// Returns the raw payload bytes and whether the input was signed.
 func VerifyEnvelope(subject SignatureSubject, data []byte, policy SignaturePolicy, maxPayload int64) ([]byte, bool, error) {
 	if int64(len(data)) > signedSize(maxPayload) {
 		return nil, false, fmt.Errorf("signature envelope exceeds the size limit")
 	}
+	// 先探测是否存在 signature-format 字段：缺失时仅在策略不强制签名下兼容旧版无签名 JSON；
+	// 一旦声明了该字段，无论 Required 取值如何都必须完整验签。
+	// Probe for signature-format first: if absent, allow legacy unsigned JSON only when Required is false;
+	// once present, full signature verification is mandatory regardless of Required.
 	var header struct {
 		Format json.RawMessage `json:"signature-format"`
 	}
@@ -155,6 +187,8 @@ func VerifyEnvelope(subject SignatureSubject, data []byte, policy SignaturePolic
 		return nil, false, err
 	}
 	// 重复指纹会使整个信封无效。只有可信公钥验证成功的签名才计入阈值，未知公钥不参与计数。
+	// Any duplicate fingerprint invalidates the entire envelope. Only signatures verified by trusted
+	// public keys count toward the threshold; unknown keys are ignored.
 	valid := 0
 	seen := make(map[string]bool, len(envelope.Signatures))
 	for _, entry := range envelope.Signatures {
@@ -173,12 +207,15 @@ func VerifyEnvelope(subject SignatureSubject, data []byte, policy SignaturePolic
 }
 
 // portSignatureSubject 将配方签名限定到指定仓库中的包、版本和修订号。
+// portSignatureSubject scopes a recipe signature to a package, version, and revision within the named registry.
 func portSignatureSubject(name string, v Version) SignatureSubject {
 	return SignatureSubject{Kind: "port", Registry: name, Identity: v.id(name)}
 }
 
 // portSignaturePayload 排除会随撤回、重新签名或索引更新变化的字段，
 // 仅序列化发布后应保持不变的版本内容。
+// portSignaturePayload strips fields that change on yank, re-signing, or index updates,
+// serializing only the immutable version metadata.
 func portSignaturePayload(v Version) ([]byte, error) {
 	v.IndexProofSHA256, v.PortProofSHA256, v.Yanked = "", "", false
 	return json.Marshal(v)
@@ -186,6 +223,8 @@ func portSignaturePayload(v Version) ([]byte, error) {
 
 // SignPortMetadata 用发布者密钥将不可变的配方身份与各对象摘要绑定，
 // 后续撤回操作无需重新计算配方身份。
+// SignPortMetadata binds the immutable recipe identity and object digests with publisher keys
+// so subsequent yank operations do not alter the recipe identity.
 func SignPortMetadata(name string, v Version, keys ...ed25519.PrivateKey) ([]byte, error) {
 	payload, err := portSignaturePayload(v)
 	if err != nil {
@@ -195,17 +234,22 @@ func SignPortMetadata(name string, v Version, keys ...ed25519.PrivateKey) ([]byt
 }
 
 // SignReceipt 把原始构建回执绑定到指定仓库版本的具体变体，防止同一包的不同变体混用证明。
+// SignReceipt binds a raw build receipt to a specific variant of a registry version
+// so proofs cannot be reused across variants of the same package.
 func SignReceipt(name string, v Version, variant string, payload []byte, keys ...ed25519.PrivateKey) ([]byte, error) {
 	return SignEnvelope(receiptSignatureSubject(name, v, variant), payload, keys...)
 }
 
 // receiptSignatureSubject 在完整配方标识后追加变体标识，区分同一修订下的不同构建结果。
+// receiptSignatureSubject appends the variant identifier to the full recipe ID to distinguish builds of the same revision.
 func receiptSignatureSubject(name string, v Version, variant string) SignatureSubject {
 	return SignatureSubject{Kind: "receipt", Registry: name, Identity: v.id(name) + "/" + variant}
 }
 
 // VerifyReceipt 使用仓库快照认可的密钥验证回执。
 // 调用方仍需校验原始字节摘要并检查解码后的回执内容是否符合预期。
+// VerifyReceipt verifies a build receipt using keys trusted by the registry snapshot.
+// Callers must still check the raw digest and validate the decoded receipt contents.
 func (r *Recipe) VerifyReceipt(variant string, data []byte) ([]byte, error) {
 	if r == nil || r.snapshot == nil {
 		return nil, fmt.Errorf("ARTIFACT_UNTRUSTED: receipt has no registry provenance")

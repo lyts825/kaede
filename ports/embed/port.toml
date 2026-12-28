@@ -18,24 +18,24 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "c08c8c0e424fc487dc84a8c52c1b67421961af2c00f685a39999cecb5fd049bc"
-tree-sha256 = "2acea9829f3fe897af42bb83aa61debd9386f3d4661b16f223bd6f5bafc515a0"
+sha256 = "9b2a39a78f0c102c80c92975b6fafe36cc6684ea2f41d3a1a3f3103bb8120229"
+tree-sha256 = "16c0f9e06c576b5469b3715605d2e0e189813c3bb0809aa45f31edab3a79c830"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-zstd = { registry = "cpx", version = "=1.5.7", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+zstd = { registry = "kaede", version = "=1.5.7", public = true }
 
 [[targets]]
 name = "embed"
 kind = "header-only"
 public-headers = ["include"]
-public-defines = ["CPX_EMBED_API=1"]
+public-defines = ["KAEDE_EMBED_API=1"]
 dependencies = ["core", "zstd"]
 
 [targets.export]
-cmake-package = "cpx_embed"
-cmake-targets = ["cpx_embed::embed"]
-pkg-config = ["cpx-embed"]
+cmake-package = "kaede_embed"
+cmake-targets = ["kaede_embed::embed"]
+pkg-config = ["kaede-embed"]

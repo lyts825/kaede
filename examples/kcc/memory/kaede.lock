@@ -1,0 +1,37 @@
+format = 2
+manifest-sha256 = 'cd79218c8c3ede1382195f1e21a451a7d5154d36b3aafde2e3695cfe3bb70493'
+
+[[solution]]
+domain = 'workspace:kcc-memory/kcc-memory'
+host = 'x86_64-unknown-linux-gnu'
+target = 'wasm32-wasip1'
+root-features = []
+selector-sha256 = '5275713ee49e500f7c0111cb0a641bf80e7e0d7c5774e270c986f7723635df4e'
+
+[[solution]]
+domain = 'workspace:kcc-memory/kcc-memory'
+host = 'x86_64-unknown-linux-gnu'
+target = 'x86_64-unknown-linux-gnu'
+root-features = []
+selector-sha256 = '01556851c0a7de694ccf035dc9e7bd88e2d3e51e2006b348e61327243b26a3ab'
+
+[[solution]]
+domain = 'workspace:kcc-memory/kcc-memory'
+host = 'x86_64-w64-windows-gnu'
+target = 'wasm32-wasip1'
+root-features = []
+selector-sha256 = '61aab288e2609a1a28d5e5ef9f8f28d28a053e45013e9e4a02c72b28f8021411'
+
+[[solution]]
+domain = 'workspace:kcc-memory/kcc-memory'
+host = 'x86_64-w64-windows-gnu'
+target = 'x86_64-pc-windows-msvc'
+root-features = []
+selector-sha256 = '04a52663ad36fb938dde4b496c05acf1b903e55a2004cbdc51741d6a87c1c48a'
+
+[[solution]]
+domain = 'workspace:kcc-memory/kcc-memory'
+host = 'x86_64-w64-windows-gnu'
+target = 'x86_64-w64-windows-gnu'
+root-features = []
+selector-sha256 = '80d50f83eeeff1f71f6c40df5f14d174d52e518870369657a98e501bdb5f927c'

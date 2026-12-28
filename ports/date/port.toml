@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "3f57246f110486656d178994995c47997046a2d0f0c50db4f73d3d02fc78b420"
-tree-sha256 = "91b81c6b910a18de1bbfe33b41a05a338abd4c512f4a697cfece4cbc26cdc120"
+sha256 = "14d5512d07e6694f5dedfedf25f2f47af9eabad694b6f335c1237873f503bb94"
+tree-sha256 = "768e2833945a3f50a654697622e8633c15979c1cbf7f29a560b47a1f5cae9c5e"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "date"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_date"
-cmake-targets = ["cpx_date::date"]
-pkg-config = ["cpx-date"]
+cmake-package = "kaede_date"
+cmake-targets = ["kaede_date::date"]
+pkg-config = ["kaede-date"]

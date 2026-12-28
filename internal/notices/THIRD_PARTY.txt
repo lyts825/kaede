@@ -1,4 +1,4 @@
-Third-party notices for cpx
+Third-party notices for kaede
 
 Go 1.27.4 runtime and standard library / LICENSE
 

@@ -18,15 +18,15 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "4af20228caac4023159cf6b43febafe787ed10b83c5d7594d43ddfd60e967370"
-tree-sha256 = "c6ce4df94418a87704975cf26867e24d3a4d31a567a61b42304cf5194fb71e31"
+sha256 = "80179550e7f2e958535a8cb3f740ae1af2c6769531d0732a5ccfbc15b99bac16"
+tree-sha256 = "033be758695e3618a69db0ceb09528fe75fad2fa234d32342b87f7c6808d37b8"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-bits = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+bits = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "stream"
@@ -35,6 +35,6 @@ public-headers = ["include"]
 dependencies = ["core", "bits"]
 
 [targets.export]
-cmake-package = "cpx_stream"
-cmake-targets = ["cpx_stream::stream"]
-pkg-config = ["cpx-stream"]
+cmake-package = "kaede_stream"
+cmake-targets = ["kaede_stream::stream"]
+pkg-config = ["kaede-stream"]

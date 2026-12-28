@@ -18,15 +18,15 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "239b8ff9316c12e65f0ab73220177ea535261dd206c318fc433b1666b2096c22"
-tree-sha256 = "d4a3f36b8c1120d9f63a787191a84940b31ec31ad08593a94acd356aae988e41"
+sha256 = "4cccca57ba680021891a5c1c5bf816cd59cb942a7dcbbc64bd9b549a9c2fb489"
+tree-sha256 = "d7bff0d71d6d3b5a19be77fec8313fbabe617cca8e29f4ad6af1b040b044b20a"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-number = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+number = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "combinatorics"
@@ -35,6 +35,6 @@ public-headers = ["include"]
 dependencies = ["core", "number"]
 
 [targets.export]
-cmake-package = "cpx_combinatorics"
-cmake-targets = ["cpx_combinatorics::combinatorics"]
-pkg-config = ["cpx-combinatorics"]
+cmake-package = "kaede_combinatorics"
+cmake-targets = ["kaede_combinatorics::combinatorics"]
+pkg-config = ["kaede-combinatorics"]

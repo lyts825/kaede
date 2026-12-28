@@ -1,3 +1,9 @@
+// configure_template.go 读取并渲染类 CMake 的配置头模板（@VAR@、#cmakedefine、#cmakedefine01），
+// 将模板快照和探测结果绑定为可缓存的渲染动作。
+// configure_template.go reads and renders CMake-style configure header templates (@VAR@,
+// #cmakedefine, #cmakedefine01) and binds the template snapshot and probe results into a
+// cacheable rendering action.
+
 package build
 
 import (
@@ -16,17 +22,35 @@ import (
 )
 
 // maxConfigureTemplateSize 限制配置模板的原始字节数，打开前后均检查文件大小或实际读取量。
+// maxConfigureTemplateSize limits the raw byte size of a configure template; both file size
+// before opening and bytes actually read after opening are checked.
 const maxConfigureTemplateSize = 1 << 20
 
-// 分别匹配模板变量、CMake 条件宏指令与宏名，保留指令前的缩进和宏名后的替换文本。
+// 以下正则分别匹配模板变量、CMake 条件宏指令与宏名，保留指令前的缩进和宏名后的替换文本。
+// templateDirective 捕获组：1=前导缩进，2=# 后空白，3=指令名（cmakedefine01/cmakedefine），4=其余参数文本。
+// templateMacro 捕获组：1=宏标识符，2=可选的替换值部分（含前导空白）。
+// These regular expressions match template variables, CMake conditional macro directives, and
+// macro identifiers respectively, preserving leading indentation and trailing replacement text.
+// templateDirective capture groups: 1=leading indentation, 2=whitespace after #,
+// 3=directive name (cmakedefine01/cmakedefine), 4=remaining argument text.
+// templateMacro capture groups: 1=macro identifier, 2=optional replacement text with leading whitespace.
 var (
-	templateVariable  = regexp.MustCompile(`@[A-Za-z_][A-Za-z0-9_]*@`)
+	// templateVariable 匹配 @NAME@ 形式的占位变量。
+	// templateVariable matches placeholder variables of the form @NAME@.
+	templateVariable = regexp.MustCompile(`@[A-Za-z_][A-Za-z0-9_]*@`)
+	// templateDirective 匹配单行 #cmakedefine 或 #cmakedefine01 指令。
+	// templateDirective matches a single-line #cmakedefine or #cmakedefine01 directive.
 	templateDirective = regexp.MustCompile(`^([ \t]*)#([ \t]*)(cmakedefine01|cmakedefine)\b[ \t]*(.*)$`)
-	templateMacro     = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)([ \t].*)?$`)
+	// templateMacro 拆解指令参数中的宏名与可选替换文本。
+	// templateMacro splits directive arguments into macro name and optional replacement text.
+	templateMacro = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)([ \t].*)?$`)
 )
 
 // readConfigureTemplate 限定在包根目录下读取模板，逐级拒绝非目录父项，
 // 防止检查与打开之间文件被替换。
+// readConfigureTemplate reads a template confined to the package root directory, rejecting
+// non-directory parent entries at every level and preventing TOCTOU file replacement between
+// inspection and opening.
 func readConfigureTemplate(directory, name string) ([]byte, error) {
 	if err := model.ValidateConfigureTemplate(name); err != nil {
 		return nil, err
@@ -37,6 +61,8 @@ func readConfigureTemplate(directory, name string) ([]byte, error) {
 	}
 	defer root.Close()
 	local := filepath.FromSlash(name)
+	// 逐级检查父目录本身不是符号链接或其他非目录项。
+	// Check each parent directory level to ensure it is not a symlink or other non-directory entry.
 	for dir := filepath.Dir(local); dir != "."; dir = filepath.Dir(dir) {
 		info, err := root.Lstat(dir)
 		if err != nil {
@@ -62,9 +88,14 @@ func readConfigureTemplate(directory, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 用 os.SameFile 校验打开句柄与 Lstat 看到的是同一底层文件，防止检查与打开之间被替换。
+	// Verify via os.SameFile that the opened handle matches the Lstat entry to prevent replacement
+	// between checking and opening.
 	if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
 		return nil, fmt.Errorf("template changed while opening")
 	}
+	// 多读 1 字节以检测打开后文件并发增长超出上限。
+	// Read one extra byte to detect concurrent file growth beyond the limit after opening.
 	data, err := io.ReadAll(io.LimitReader(file, maxConfigureTemplateSize+1))
 	if err != nil {
 		return nil, err
@@ -77,6 +108,9 @@ func readConfigureTemplate(directory, name string) ([]byte, error) {
 
 // renderConfigureTemplate 统一换行后按行渲染，错误带模板行号。按原有行边界拼回结果，
 // 保留末尾换行状态。
+// renderConfigureTemplate normalizes CRLF to LF and renders the template line by line,
+// annotating errors with template line numbers and preserving original line boundaries and
+// trailing newline state.
 func renderConfigureTemplate(template string, values map[string]string) (string, error) {
 	if strings.ContainsRune(template, 0) {
 		return "", fmt.Errorf("template contains a NUL byte")
@@ -94,6 +128,8 @@ func renderConfigureTemplate(template string, values map[string]string) (string,
 
 // renderConfigureLine 先替换 @名称@ 形式的变量，再处理受支持的 CMake 宏定义指令，
 // 未提供的探测变量会报错。
+// renderConfigureLine substitutes @NAME@ placeholders first and then processes supported
+// CMake macro directives, returning an error for any missing probe variable.
 func renderConfigureLine(line string, values map[string]string) (string, error) {
 	var missing string
 	line = templateVariable.ReplaceAllStringFunc(line, func(token string) string {
@@ -112,6 +148,8 @@ func renderConfigureLine(line string, values map[string]string) (string, error) 
 		return line, nil
 	}
 	macro := templateMacro.FindStringSubmatch(strings.TrimSpace(directive[4]))
+	// cmakedefine01 只产出 0 或 1，不允许携带自定义替换文本。
+	// cmakedefine01 only emits 0 or 1 and must not carry custom replacement text.
 	if macro == nil || (directive[3] == "cmakedefine01" && macro[2] != "") {
 		return "", fmt.Errorf("invalid #%s directive", directive[3])
 	}
@@ -120,6 +158,8 @@ func renderConfigureLine(line string, values map[string]string) (string, error) 
 		return "", fmt.Errorf("unknown template variable %q", macro[1])
 	}
 	// cmakedefine01 始终写出零或一。普通 cmakedefine 在假值时只写注释，真值时保留后缀。
+	// cmakedefine01 always emits 0 or 1; plain cmakedefine emits a commented #undef for false
+	// values and preserves the trailing replacement text for true values.
 	if directive[3] == "cmakedefine01" {
 		if value != "0" {
 			value = "1"
@@ -134,6 +174,9 @@ func renderConfigureLine(line string, values map[string]string) (string, error) 
 
 // configureFromTemplate 将模板快照和每项探测结果作为渲染动作输入，
 // 返回模板摘要与命中状态供导出和进度统计。
+// configureFromTemplate binds the template snapshot and every probe result as inputs to a
+// render action, returning the template digest and cache-hit status for export receipts and
+// progress reporting.
 func (b executor) configureFromTemplate(ctx context.Context, p *plan, u *unit, config model.Configure, probes []model.Probe, values map[string]string) (string, bool, error) {
 	data, err := readConfigureTemplate(u.dir, config.Template)
 	if err != nil {
@@ -146,10 +189,12 @@ func (b executor) configureFromTemplate(ctx context.Context, p *plan, u *unit, c
 		return "", false, err
 	}
 	input := filepath.Join(u.dir, filepath.FromSlash(config.Template))
-	a := b.action("cpx-configure-render", "configure-render", u.name+"/"+config.Header, p, u, nil)
+	a := b.action("kaede-configure-render", "configure-render", u.name+"/"+config.Header, p, u, nil)
 	a.Environment, a.DeferOutputs, a.RequireTracked = nil, false, true
 	a.StagingRoot, a.ImmutableRoots = b.stage, b.compileRoots(u)
 	// 以快照为实际输入，保留原模板的逻辑路径，让随机暂存目录不影响动作身份。
+	// Use the snapshot as the physical input while retaining the original template's logical path
+	// so random staging directories do not affect action identity.
 	a.Inputs = []actioncache.Input{{Path: snapshot, LogicalPath: input, Kind: "configure-template"}}
 	a.Outputs = []string{u.generatedHeader(config)}
 	a.Settings = append(a.Settings,
@@ -169,6 +214,8 @@ func (b executor) configureFromTemplate(ctx context.Context, p *plan, u *unit, c
 			return err
 		}
 		// 渲染使用此前读取的内存值。先核对快照与探测结果文件，避免产物与动作记录的输入不一致。
+		// Rendering uses the previously loaded in-memory bytes; re-check the snapshot and probe
+		// result files first so outputs cannot diverge from recorded action inputs.
 		current, err := os.ReadFile(snapshot)
 		if err != nil {
 			return err
@@ -176,6 +223,9 @@ func (b executor) configureFromTemplate(ctx context.Context, p *plan, u *unit, c
 		if digest(string(current)) != hash {
 			return fmt.Errorf("template snapshot changed before rendering")
 		}
+		// a.Inputs[0] 为模板快照，探测结果从下标 1 起与 probes 一一对应。
+		// a.Inputs[0] holds the template snapshot; probe results follow starting at index 1 in
+		// matching order with probes.
 		for i, probe := range probes {
 			result, err := os.ReadFile(a.Inputs[i+1].Path)
 			if err != nil {

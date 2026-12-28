@@ -1,3 +1,6 @@
+// transport_objects.go 负责配方目录导入、配方压缩归档缓存以及结合本地镜像与远端候选的统一对象拉取逻辑。
+// transport_objects.go handles recipe directory import, recipe archive caching, and unified blob fetching across local mirrors and remote candidates.
+
 package registry
 
 import (
@@ -13,6 +16,8 @@ import (
 
 // importPort 优先导入离线镜像中已展开的配方目录。目录不存在时才按索引取得压缩配方，
 // 并分别核对压缩包和树摘要。
+// importPort prefers importing an already-extracted recipe directory from the offline mirror.
+// Only when absent does it fetch the compressed recipe archive and verify both the archive and tree digests.
 func (s *Snapshot) importPort(version Version, stage string) error {
 	id := version.id(s.Name)
 	if err := s.store.copyLocalRecipe(version.PortTreeSHA256, stage); !errors.Is(err, fs.ErrNotExist) {
@@ -38,6 +43,8 @@ func (s *Snapshot) importPort(version Version, stage string) error {
 
 // copyLocalRecipe 逐级检查镜像中的配方目录后，以该目录为根复制成员，
 // 避免将外层路径或目录链接带入暂存区。
+// copyLocalRecipe validates each directory component inside the mirror before opening the recipe directory as a root to copy its entries,
+// preventing outer paths or directory symlinks from entering the staging area.
 func (s *Store) copyLocalRecipe(digest, stage string) error {
 	if s.local == "" {
 		return fs.ErrNotExist
@@ -47,6 +54,8 @@ func (s *Store) copyLocalRecipe(digest, stage string) error {
 		return err
 	}
 	defer root.Close()
+	// 先逐级 Lstat 确认 ports 与目标配方目录均为真实目录（非软链），再以该目录为根复制内容。
+	// Lstat ports and the target recipe directory step by step to ensure they are real directories (not symlinks) before copying from that root.
 	name := filepath.Join("ports", digest)
 	for _, current := range []string{"ports", name} {
 		info, err := root.Lstat(current)
@@ -67,6 +76,8 @@ func (s *Store) copyLocalRecipe(digest, stage string) error {
 
 // portArchive 用传输摘要定位本地归档缓存，用逻辑树摘要定位仓库路径。两者含义不同，
 // 取回后仍需验证原始压缩字节。
+// portArchive addresses the local archive cache by transfer digest and the repository path by logical tree digest.
+// The two digests serve different purposes, and the raw compressed bytes are verified after retrieval.
 func (s *Store) portArchive(registry, owner, digest, treeDigest string) (string, error) {
 	const family, kind, archiveName = "port-archives", "recipe archive", "archive"
 	dest := filepath.Join(s.cache, family, digest)
@@ -102,6 +113,8 @@ func (s *Store) portArchive(registry, owner, digest, treeDigest string) (string,
 
 // fetchBlob 在接收对象的发布租约内获取数据。先尝试目录或已导入 ZIP 的各类本地路径，
 // 只有本地缺失且策略允许时才访问仓库和去重后的上游候选地址。
+// fetchBlob retrieves object data under the destination object's publication lease.
+// It tries local directory/ZIP paths first and falls back to the registry endpoint and deduplicated upstream URLs only when allowed by policy.
 func (s *Store) fetchBlob(registry, family, owner, kind, digest, path string, local, upstream []string, limit int64, allowEmpty bool, destination string) error {
 	request := FetchRequest{URLs: local, SHA256: digest, MaxBytes: limit, AllowEmpty: allowEmpty, Label: owner + " " + kind}
 	if s.local != "" {
@@ -110,6 +123,8 @@ func (s *Store) fetchBlob(registry, family, owner, kind, digest, path string, lo
 			return err
 		}
 	}
+	// 仅在策略允许拉取且存在传输实例时回退到远端，并将改写后的上游地址与仓库主端点去重。
+	// Fall back to remote transport only when fetching is permitted and a transport exists, deduplicating rewritten upstream URLs against the registry endpoint.
 	if s.transport == nil || !s.policy.Fetch {
 		return s.missing(owner, kind, digest)
 	}
@@ -130,9 +145,10 @@ func (s *Store) fetchBlob(registry, family, owner, kind, digest, path string, lo
 		return s.missing(owner, kind, digest)
 	}
 	// 按对象族与摘要隔离续传数据。发布暂存区可能在重试间重建，未完成的前缀需要独立存放。
+	// Isolate resumable download state by object family and digest because staging directories may be recreated between retries.
 	partialDir := filepath.Join(s.cache, "downloads", family, digest)
 	request.PartialPath = filepath.Join(partialDir, "body.part")
-	defer os.Remove(partialDir) // 仅删除空目录，保留仍可续传的文件。
+	defer os.Remove(partialDir) // 仅删除空目录，保留仍可续传的文件 / Removes only if empty, preserving resumable partial files.
 	_, err = s.transport.Fetch(s.ctx, request, destination)
 	if errors.Is(err, ErrDownloadNotFound) {
 		return s.missing(owner, kind, digest)

@@ -33,15 +33,15 @@ version = "0.1.0"
 edition = "c++17"
 
 [dependencies]
-args = { registry = "cpx", version = "^0.1.0" }
-codec = { registry = "cpx", version = "^0.1.0" }
-date = { registry = "cpx", version = "^0.1.0" }
-decimal = { registry = "cpx", version = "^0.1.0" }
-diag = { registry = "cpx", version = "^0.1.0" }
-fs = { registry = "cpx", version = "^0.1.0" }
-glob = { registry = "cpx", version = "^0.1.0" }
-table = { registry = "cpx", version = "^0.1.0" }
-text = { registry = "cpx", version = "^0.1.0" }
+args = { registry = "kaede", version = "^0.1.0" }
+codec = { registry = "kaede", version = "^0.1.0" }
+date = { registry = "kaede", version = "^0.1.0" }
+decimal = { registry = "kaede", version = "^0.1.0" }
+diag = { registry = "kaede", version = "^0.1.0" }
+fs = { registry = "kaede", version = "^0.1.0" }
+glob = { registry = "kaede", version = "^0.1.0" }
+table = { registry = "kaede", version = "^0.1.0" }
+text = { registry = "kaede", version = "^0.1.0" }
 
 [[targets]]
 name = "worklog"

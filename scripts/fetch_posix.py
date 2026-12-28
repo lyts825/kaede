@@ -14,12 +14,16 @@ import tempfile
 import urllib.request
 
 
+# 仓库根目录、支持的 POSIX 平台列表以及并发 HTTP Range 下载的分块大小（2 MiB）。
+# Repository root, supported POSIX platforms, and HTTP Range chunk size (2 MiB) for parallel downloads.
 ROOT = Path(__file__).resolve().parent.parent
 PLATFORMS = ("linux-amd64",)
 CHUNK_SIZE = 2 * 1024 * 1024
 
 
 # 先按发行清单核对长度，快速排除截断的归档，再读取全部内容校验摘要。
+# Check file length against the manifest first to catch truncated archives quickly,
+# then stream the full file to verify its SHA-256 digest.
 def verify(path, archive):
     if path.stat().st_size != archive["size"]:
         raise ValueError(f"Unexpected archive size: {path}")
@@ -27,6 +31,8 @@ def verify(path, archive):
 
 
 # 按文件流计算 SHA-256，下载归档和从源码重建的运行库都必须匹配各自的固定摘要。
+# Stream SHA-256 over a file; both downloaded archives and the rebuilt runtime must
+# match their pinned digests.
 def verify_digest(path, expected):
     with path.open("rb") as file:
         if hashlib.file_digest(file, "sha256").hexdigest() != expected:
@@ -34,11 +40,15 @@ def verify_digest(path, expected):
 
 
 # 并发请求固定区间，再按起始偏移顺序写入同一文件。调用方在文件完成后复核整包摘要。
+# Fetch fixed byte ranges concurrently and write them in ascending offset order.
+# The caller verifies the full archive digest once assembled.
 def download(archive, path):
     size = archive["size"]
 
     # HTTP Range 的结束偏移包含最后一个字节，末块按归档总长度截短。仅对出错的区间重试，
     # 最多请求三次。
+    # HTTP Range end offsets are inclusive, so clamp the final chunk to total size.
+    # Retry only failed chunks, up to three attempts each.
     def read_chunk(start):
         end = min(start + CHUNK_SIZE, size) - 1
         expected = end - start + 1
@@ -49,6 +59,8 @@ def download(archive, path):
             try:
                 with urllib.request.urlopen(request, timeout=20) as response:
                     # 同时检查状态、范围和实际字节数，拒绝忽略 Range 返回整包或声称范围正确却多发数据的响应。
+                    # Check status code, Content-Range header, and exact byte count to reject servers
+                    # that ignore Range or send extra trailing bytes.
                     if response.status != 206 or response.headers.get("Content-Range") != f"bytes {start}-{end}/{size}":
                         raise ValueError(f"Unexpected HTTP range at byte {start}")
                     data = response.read(expected + 1)
@@ -60,6 +72,8 @@ def download(archive, path):
                     raise
 
     # 每个请求的读取量受分块大小限制，map 按输入顺序交付结果，即使不同区间的下载速度不同也不会打乱文件。
+    # Each request is bounded by CHUNK_SIZE; ThreadPoolExecutor.map yields chunks in input
+    # order so out-of-order completions never scramble the output file.
     with ThreadPoolExecutor(max_workers=8) as pool, path.open("wb") as output:
         for data in pool.map(read_chunk, range(0, size, CHUNK_SIZE)):
             output.write(data)
@@ -67,6 +81,8 @@ def download(archive, path):
 
 # 从平台清单定位 Zig 归档，缓存命中也须重新核验。新下载先写入暂存目录，
 # 验证通过才发布到固定路径。
+# Locate the Zig archive from the platform manifest and re-verify even on cache hits.
+# New downloads go into a staging directory and are moved into place only after verification.
 def acquire(platform, cache, extract):
     manifest = json.loads((ROOT / "release" / f"{platform}.json").read_text(encoding="utf-8"))
     archive = manifest["archive"]
@@ -91,6 +107,7 @@ def acquire(platform, cache, extract):
             contents = Path(stage) / unpacked.name
             try:
                 # 并发进程可能已先完成改名。仅在目标目录中能找到 Zig 程序时接受这一结果。
+                # A concurrent process may have won the rename race; accept it only if the zig binary exists.
                 contents.rename(unpacked)
             except OSError:
                 if not (unpacked / "zig").is_file():
@@ -103,16 +120,19 @@ def acquire(platform, cache, extract):
 
 # 只使用已核验 Zig 发行包中的源码重建 Linux 共享 C++ 运行库，
 # 再以发行清单中的预期摘要进行验收。
+# Rebuild the Linux shared C++ runtime solely from the verified Zig release sources,
+# then validate it against the expected SHA-256 digest in the release manifest.
 def build_linux_runtime(archive, manifest, cache):
     runtime = manifest["derived_runtime"]
     destination = cache / runtime["filename"]
-    with tempfile.TemporaryDirectory(prefix="cpx-linux-runtime-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="kaede-linux-runtime-") as temporary:
         work = Path(temporary)
         with tarfile.open(archive, "r:xz") as source:
             source.extractall(work, filter="data")
         release = work / archive.name.removesuffix(".tar.xz")
         lib = release / "lib"
         # 隔离用户目录和 Zig 缓存，固定时间输入，避免本机已有的编译结果或路径设置影响本次重建。
+        # Isolate HOME and Zig caches and pin SOURCE_DATE_EPOCH so host state cannot affect reproducibility.
         env = {
             "PATH": str(release),
             "HOME": str(work),
@@ -134,10 +154,13 @@ def build_linux_runtime(archive, manifest, cache):
         )
 
         # 所有编译与链接步骤都使用本次解压出的驱动、工作目录和环境，任一步失败即停止发布。
+        # Run every compile/link step with the freshly extracted driver, cwd, and isolated env; abort on any failure.
         def zig(*args):
             subprocess.run((release / "zig", *args), check=True, cwd=release, env=env)
 
         # 使用 Zig 源码中的共享库可见性声明重新编译，分别为 C、C++ 和汇编输入选择相应驱动与参数。
+        # Recompile libunwind with the shared-library visibility flags from Zig sources,
+        # selecting appropriate driver modes and flags for C, C++, and assembly inputs.
         unwind_inputs = {
             "libunwind.cpp": ("c++", *cxx_common, "-fno-rtti", "-fno-exceptions"),
             "UnwindLevel1.c": ("cc", "-std=c99", "-fexceptions"),
@@ -156,6 +179,8 @@ def build_linux_runtime(archive, manifest, cache):
 
         # 按路径排序源码，固定链接输入顺序。
         # 排除这里不参与构建的整数内建实现和无异常版本的 ABI 实现。
+        # Sort source paths to fix link input order, excluding the unused 128-bit builtin
+        # helpers and the no-exceptions ABI implementation.
         cxx = lib / "libcxx/src"
         cxx_sources = sorted(
             source for directory in (cxx, cxx / "filesystem", cxx / "ryu")
@@ -174,6 +199,8 @@ def build_linux_runtime(archive, manifest, cache):
             *cxx_sources, *abi_sources, *objects, "-pthread", "-ldl", "-lm", "-lc", "-o", output,
         )
         # 先在工作区核对派生库，再复制到缓存所在文件系统的临时目录，确保最终替换不跨卷。
+        # Verify the derived library in the temp workspace, then copy into a staging directory
+        # on the cache filesystem so the final replace stays atomic and same-volume.
         verify_digest(output, runtime["sha256"])
         with tempfile.TemporaryDirectory(dir=cache) as stage:
             ready = Path(stage) / destination.name
@@ -184,6 +211,8 @@ def build_linux_runtime(archive, manifest, cache):
 
 # 根据命令行选择下载、解压或重建运行库。下载可在其他宿主执行，
 # 运行库重建仅接受 x86_64 Linux。
+# Dispatch download, extraction, or runtime rebuild from CLI flags.
+# Downloading works on any host; rebuilding the Linux runtime requires x86_64 Linux.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("platform", choices=PLATFORMS + ("all",), nargs="?", default="all")

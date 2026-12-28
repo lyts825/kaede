@@ -1,0 +1,48 @@
+# 稀疏注册表离线重放所需的历史源码。按包名、版本、修订固定归档和解包后的源码树。
+# Historical sources for sparse offline replay. Each package@version#revision pins both archive and tree.
+# 两个仓库共用上游源码。项目自有头文件的包含路径、命名空间和 NOTICE 随仓库名变化。
+# External sources are shared. First-party include paths, namespaces and NOTICE differ by registry.
+format = 1
+
+[shared]
+"asio@1.38.2#1" = { archive = "86b9b0b9c843ad845049d8cd06e9fe7ae1eaa8eeb3d066c905eddb667e11505a", tree = "9197344fe800b9c2d901d1a9b0d5b1567215dd8032520a88bf5170fe04d7d851" }
+"cjson@1.7.19#4" = { archive = "3d6ccaf2ed14c3cf4c81deb16d0c42a0c7ada369b4b6af2397b75632bb1019ab", tree = "b999c7a9257d241b39f0258edf8210982860dcde8287dc654abc0fef97311684" }
+"csv-parser@5.9.1#1" = { archive = "aa4439320c1bfcd83677e78745d37c33a463bd62d022aeb875efebb35773d07f", tree = "8a459f555b57ca5ac2303897fdf256b30ab3e753bc7014cb060d4019a796b27f" }
+"doctest@2.5.3#1" = { archive = "ab46574c3a4095969937d69bf17434479af19d14381efd16fcf1784ec8c8168a", tree = "8ec424da71a5cf3884001a9f775271e1a47264fa15379720b14265cdc4470fbf" }
+"eigen@5.0.1#1" = { archive = "1db5d148f8cdfc511be27a90b105e0556308493555bedd6835cb60c64b38a64d", tree = "7fb4a0e21c154ad791aeaa40380f339bccf774a475ed1ebbd3e80b32e4cfb1bf" }
+"fmt@12.2.0#5" = { archive = "8ced244bb10f4867296d3c3eae0de1bbc7502655cf3d5cc3510edb85e72e76b4", tree = "acda0ea8ba19a35bd0100e77dfcd901fc23d6ef7d6b0173c47a61fa174ffc15e" }
+"fmt@12.2.0#6" = { archive = "8ced244bb10f4867296d3c3eae0de1bbc7502655cf3d5cc3510edb85e72e76b4", tree = "acda0ea8ba19a35bd0100e77dfcd901fc23d6ef7d6b0173c47a61fa174ffc15e" }
+"gtest@1.18.0#1" = { archive = "3f5d936e769fb89b8fddf2d5c7d63c0e11c754e1589639c5f06db1c5f39f3a43", tree = "d1fa889865135e766940c078f08141270757fe614442af3b239c7bbac8b5654b" }
+"libpng@1.6.59#1" = { archive = "09b91fd3d3d0f80adfbd2767396c1cfb4777c7d59f7acb82d768df36038bda35", tree = "b6b3ac09c2a54866b8b4c132b53b1c6b74c5f895c2bd6f9b84944b6e496fff25" }
+"lz4@1.11.1#1" = { archive = "fedb9c647c99e95825828588c5befc570257385115514f139acf6e9cd4465ac9", tree = "3c5c7282923be4d21c1501181f7e71fd743406a6f6ecc511d9af6f5c22a8aadf" }
+"nlohmann-json@3.12.0#5" = { archive = "0c6d7380d8e8d3cff80026825989d3c3eee6b8091004bc256fb05ed1ff2cf793", tree = "7071d873518a4eea9667e1b4628155af8350791123a1433b5fb2ae6ae88a9c33" }
+"nlohmann-json@3.12.0#6" = { archive = "0c6d7380d8e8d3cff80026825989d3c3eee6b8091004bc256fb05ed1ff2cf793", tree = "7071d873518a4eea9667e1b4628155af8350791123a1433b5fb2ae6ae88a9c33" }
+"pugixml@1.16.0#1" = { archive = "11894227c43857a7b2b29d2ebee967e4882497e99729b94f1188ef3ce9a6a34d", tree = "6f8de5a54c91aafc7235b12e1c78b91c44a819caabd68c52aaf7f919199e3c9e" }
+"spdlog@1.17.0#3" = { archive = "69bb3481fd9fb179910104df70907df165cd5967fb1d32a3dd34f12839dcff60", tree = "198255d63adfde8dc29c05c8847004dce2dbd913a351a47ea2eb19a6d008aea6" }
+"sqlite3@3.55.0#1" = { archive = "eb1034a238c64b91f3c41e7b0805991846a7afbf968b8fc1ae2f2b38e9bb103c", tree = "619a0bc07cda4096edecfe6eeda863096c68adfd20b72b379ed82755acc84805" }
+"tomlplusplus@3.5.1#1" = { archive = "0e81955699c841dd7ed4f95a06f48d08322db1b6def6d5de4059a746353162b5", tree = "a04b27b165cdbad53cf53416db7f6659a2c811b90fc42b9b214d70cca7995d8d" }
+"tomlplusplus@3.5.1#2" = { archive = "0e81955699c841dd7ed4f95a06f48d08322db1b6def6d5de4059a746353162b5", tree = "a04b27b165cdbad53cf53416db7f6659a2c811b90fc42b9b214d70cca7995d8d" }
+"utf8cpp@5.0.1#1" = { archive = "770007da15241444633da6b59344eb36a30a09cd80522d435b07a96efd68014c", tree = "04739e3e71842b364ed21f743ef9a9af4fe1f28548915c96cb063457f28e0ef9" }
+"xxhash@0.8.4#1" = { archive = "2d88819cb9babc1bfac080fb8d305f12a5179bb657e950e0361887e108e008d4", tree = "4a3f982774c8a5eb7a363dbd18c9c52d10eef6c407921b00b82c8bbbe67fc2fa" }
+"zlib@1.4.0#4" = { archive = "b473218df2b186e232d3306ed321a7c6c65e06761abe8a56c960c6adadde0eb2", tree = "65bd330f449acd32969e602d512b817328edabb8c9ed1be6f375c4a9c223ec0b" }
+"zstd@1.5.7#4" = { archive = "2d9dcffc2fc1e44ba51bc15d78a4372766b9b509de06df08730954cf925c63e0", tree = "7db95db98759bec9e1128b7a0e8e3d7d48860544916eb6764fc08a6fbdb5b422" }
+
+[cpx]
+"algorithms@0.1.0#1" = { archive = "b6cb5a86f6cfb3abf7944d9156e3c8bb3bec027c04b3c2b6575f151bd1d47cd3", tree = "eb7429850ed81ef6133556453923f8ddd473b6da6272b4bcce65573acfba7f7a" }
+"algorithms@0.2.0#1" = { archive = "417fe782e2ea9c40e1c4af7e5394da31be2c435527f0433b1274de0445009f8f", tree = "bc705c084991e01850773793135db494b07ef7f37722e44b49bc51b53365bbd7" }
+"algorithms@0.3.0#1" = { archive = "6879367a3330b1ff49081838ff1d02d8ccdc789e0505ac71fd53808ced722813", tree = "6b9d1fe0630b03c01f7a52577d589eb59b8ba5a2ad32f1bc048460336f50396b" }
+"algorithms@0.4.0#1" = { archive = "a6b8792216b3aa2be1e4c90582ee66e822440bfa04f5d884cf6decf2a5aec306", tree = "ed22020d2946529799e9114ceb20179296e2192a7f00fede110b0c7a10708c81" }
+"algorithms@0.5.0#1" = { archive = "a6b8792216b3aa2be1e4c90582ee66e822440bfa04f5d884cf6decf2a5aec306", tree = "ed22020d2946529799e9114ceb20179296e2192a7f00fede110b0c7a10708c81" }
+"args@0.1.0#1" = { archive = "762554e3cfeb8fd6f5c238a621b6a2a0e6fbdf25e0752574fe1a7a744c0f4880", tree = "b7c142e4f57640169cb55cdecdeecfbcafe4bfc149aaa323973935741603a1ba" }
+"optimize@0.1.0#1" = { archive = "aa242ccfd6deb4c25bd37e9d0d77e6a226974beca80a451d893ab0885139613e", tree = "b9a98329b66f5f836d04e6dc06794122a53787b74ff6f374360a0d4c9beeca58" }
+"optimize@0.2.0#1" = { archive = "aad641777d730ec5031311c68ffff244c4ac1e03f0db29797032eb536a45edd0", tree = "4b94610fe7cf6e4966daab99586f3c8c9d7ff17f3460863390fefcecd15a0826" }
+
+[kaede]
+"algorithms@0.1.0#1" = { archive = "2bddc388acc02aa59cfe5f66f25e0850fdb1476f02f7545c274c91c61c91948d", tree = "4bc56e8a948d7f8178b2148ef27391f09e8211a5895b31504006c750a7e6dddb" }
+"algorithms@0.2.0#1" = { archive = "ea8072fd0da78aadb2da94ad68068631a3e65db30940a69b8a2840401d412fbf", tree = "2b78b92c49d4f36ff0362901c899a1b0b1b37c41a2650303bca29a989de3e9b4" }
+"algorithms@0.3.0#1" = { archive = "e929b9ee0a05899ec356f91ca15ef1e3ba2367312ca4942c68b9742ab1c60460", tree = "7d0360b4dfe3e59899bf1a14c49dd4625a59aa88e7c1573aeaeb519fdd402212" }
+"algorithms@0.4.0#1" = { archive = "54d21e8c9b16b0f8c0865d18de3ec32182becbca634db5b5c715304910537bc5", tree = "54dcf8ba0ebb4d3795759025b1a610a709ba8ae025133b07c2869865dd378f16" }
+"algorithms@0.5.0#1" = { archive = "54d21e8c9b16b0f8c0865d18de3ec32182becbca634db5b5c715304910537bc5", tree = "54dcf8ba0ebb4d3795759025b1a610a709ba8ae025133b07c2869865dd378f16" }
+"args@0.1.0#1" = { archive = "a6e2d871fc1fbf031e8f456e1756dcd8f25633dcd05db2f11ff3eaa6b43aa248", tree = "eafffd975ee255eb8c015c70b4efd6608938b7f495ab6e800d40b7ecbb0d358a" }
+"optimize@0.1.0#1" = { archive = "6c42fe11d0a459a10cbd109c83ab72cbdc16d79e0d83debf6294ca303a779336", tree = "4f14896c5f882f4acdc0b9f41dba780a98bd6171a7b6a3c52d7a5c178a29025d" }
+"optimize@0.2.0#1" = { archive = "f7111cec3ce6b5606a309c357ca556bc7658c7547ff7cd97296ea85e4529f247", tree = "25f568aadf2a14390648c0c2fc5f91d71ff50f8bcc06ffc5d5c5e7c067a2a524" }

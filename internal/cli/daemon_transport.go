@@ -43,7 +43,7 @@ type daemonEndpoint struct {
 func localEndpoint(cache string) (daemonEndpoint, error) {
 	config, err := os.UserConfigDir()
 	if err != nil || !filepath.IsAbs(config) {
-		return daemonEndpoint{}, fmt.Errorf("CONFIG_INVALID: 无法定位用户配置目录")
+		return daemonEndpoint{}, fmt.Errorf("CONFIG_INVALID: cannot locate the user configuration directory")
 	}
 	cache, err = filepath.Abs(cache)
 	if err != nil {
@@ -64,9 +64,9 @@ func localEndpoint(cache string) (daemonEndpoint, error) {
 	if len(filepath.Join(dir, "s")) >= 107 {
 		// 配置目录过长时改用较短的临时路径，仍需检查目录是否属于当前用户。
 		// Fall back to a shorter temp directory when the config dir is too long, still validating ownership.
-		dir = filepath.Join(os.TempDir(), "cpx-"+name)
+		dir = filepath.Join(os.TempDir(), "kaede-"+name)
 		if !filepath.IsAbs(dir) || len(filepath.Join(dir, "s")) >= 107 {
-			return daemonEndpoint{}, fmt.Errorf("CONFIG_INVALID: 本地套接字路径过长，请使用较短的用户临时目录")
+			return daemonEndpoint{}, fmt.Errorf("CONFIG_INVALID: local socket path is too long. Use a shorter user temporary directory")
 		}
 	} else if err := os.MkdirAll(parent, 0700); err != nil {
 		return daemonEndpoint{}, err
@@ -179,7 +179,7 @@ func authenticateDaemon(conn net.Conn, key []byte, server bool) error {
 	// Bind protocol version, role, and both nonces into the HMAC so client and server proofs cannot be reflected.
 	tag := func(role string) []byte {
 		mac := hmac.New(sha256.New, key)
-		mac.Write([]byte("cpx-daemon/v1/" + role))
+		mac.Write([]byte("kaede-daemon/v1/" + role))
 		mac.Write(clientNonce[:])
 		mac.Write(serverNonce[:])
 		return mac.Sum(nil)
@@ -291,7 +291,7 @@ func (w daemonWriter) Write(p []byte) (int, error) {
 
 // errDaemonStopped 区分服务尚未启动或无法连接与认证失败、协议异常等其他故障。
 // errDaemonStopped distinguishes a stopped or unreachable daemon from authentication or protocol failures.
-var errDaemonStopped = errors.New("本机常驻构建服务未运行")
+var errDaemonStopped = errors.New("the local build daemon is not running")
 
 // call 建立一次性连接并完成双向认证，转发两路输出直到收到最终响应。
 // 调用方取消时主动关闭连接，使服务端停止对应构建。
@@ -316,7 +316,7 @@ func (e daemonEndpoint) call(ctx context.Context, req daemonRequest, out, errOut
 	}
 	data, err := json.Marshal(req)
 	if err != nil || len(data) > maxRequest {
-		return result, usageError("常驻构建请求过大")
+		return result, usageError("daemon build request is too large")
 	}
 	dial := net.Dialer{Timeout: 3 * time.Second}
 	conn, err := dial.DialContext(ctx, "unix", e.socket)

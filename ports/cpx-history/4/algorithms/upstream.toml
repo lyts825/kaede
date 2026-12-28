@@ -1,4 +1,0 @@
-kind = "local"
-notice = "NOTICE.library"
-include = ["include/cpx/algorithms.hpp"]
-licenses = ["NOTICE"]

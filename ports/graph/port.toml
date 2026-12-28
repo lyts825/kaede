@@ -18,16 +18,16 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "744b3687a7f59a99ca00e9fdf42f3c462b5f25c7b6c4335c740da73bfc6e5101"
-tree-sha256 = "63853405e8c452f235909e6d4f8f5def98d5ac679bb2590aef29fd297e4f388d"
+sha256 = "fb7af6c74454a1e5860fad12fc276bc7c0f206a7390973cd6692e1c381822dbb"
+tree-sha256 = "e89be367096941d3e82f571822f84a4eb39080f2796f5e24842bfc397f2364fc"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-ds = { registry = "cpx", version = "=0.1.0", public = true }
-number = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+ds = { registry = "kaede", version = "=0.1.0", public = true }
+number = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "graph"
@@ -36,6 +36,6 @@ public-headers = ["include"]
 dependencies = ["core", "ds", "number"]
 
 [targets.export]
-cmake-package = "cpx_graph"
-cmake-targets = ["cpx_graph::graph"]
-pkg-config = ["cpx-graph"]
+cmake-package = "kaede_graph"
+cmake-targets = ["kaede_graph::graph"]
+pkg-config = ["kaede-graph"]

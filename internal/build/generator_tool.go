@@ -1,3 +1,8 @@
+// generator_tool.go 管理原生宿主代码生成工具的准入校验、会话级单飞构建、
+// 临时暂存与隔离执行。
+// generator_tool.go manages admission checks, session-scoped single-flight builds, staging,
+// and isolated execution for native host code generator tools.
+
 package build
 
 import (
@@ -19,14 +24,18 @@ import (
 
 // nativeGeneratorTool 记录已准许的宿主程序及其运行库，
 // 把实际运行所需的文件也声明成动作输入。
+// nativeGeneratorTool records an admitted host executable and its runtime libraries, declaring
+// all files needed at runtime as action inputs.
 type nativeGeneratorTool struct {
-	executable   string
-	runtimeFiles []string
-	inputs       []actioncache.Input
+	executable   string              // 暂存区中的宿主可执行文件绝对路径 / Absolute path to the staged host executable
+	runtimeFiles []string            // 运行该工具所需的去重共享库和运行时文件 / Deduplicated shared libraries and runtime files required to run the tool
+	inputs       []actioncache.Input // 带逻辑路径的工具及运行库动作输入清单 / Action inputs with logical paths for the tool and its runtime files
 }
 
 // runNativeGenerator 将已选定的程序、运行库与输入输出映射交给平台层，
 // 按原生生成器的隔离规则执行。
+// runNativeGenerator hands the selected executable, runtime libraries, and I/O mappings to
+// the platform layer to run under native generator isolation rules.
 func runNativeGenerator(ctx context.Context, invocation generatorInvocation) error {
 	if invocation.tool == nil {
 		return fmt.Errorf("OFFLINE_TOOL_UNSUPPORTED: native generator %q has no admitted host executable", invocation.declaration.Name)
@@ -38,28 +47,37 @@ func runNativeGenerator(ctx context.Context, invocation generatorInvocation) err
 }
 
 // nativeGeneratorStateKey 用于在构建上下文中查找本次会话共享的工具状态。
+// nativeGeneratorStateKey is the context key for the session-shared native generator tool state.
 type nativeGeneratorStateKey struct{}
 
 // nativeGeneratorStackKey 按宿主工具身份标记当前递归路径，
 // 区分循环调用和其他任务正在进行的构建。
+// nativeGeneratorStackKey marks the current recursion stack per host tool identity,
+// distinguishing dependency cycles from concurrent builds of the same tool.
 type nativeGeneratorStackKey string
 
 // nativeGeneratorBuild 在 done 关闭时向等待者公布同一次工具构建的成功或失败结果。
+// nativeGeneratorBuild publishes the result of a single host tool build to waiters once done
+// is closed.
 type nativeGeneratorBuild struct {
-	done chan struct{}
-	tool *nativeGeneratorTool
-	err  error
+	done chan struct{}        // 关闭后 tool 与 err 变为只读可见 / Closed once tool and err become immutable and visible
+	tool *nativeGeneratorTool // 构建成功的宿主工具 / Built host tool on success
+	err  error                // 构建失败时的错误 / Build error on failure
 }
 
 // nativeGeneratorState 在整个构建会话中按身份共享宿主工具，统一保管仍在使用的临时目录。
+// nativeGeneratorState shares host tools by identity across the build session and owns their
+// live staging directory cleanup callbacks.
 type nativeGeneratorState struct {
-	mu       sync.Mutex
-	prepared map[string]*nativeGeneratorBuild
-	releases []func() error
+	mu       sync.Mutex                       // 保护 prepared 映射与 releases 追加 / Guards prepared map and releases slice
+	prepared map[string]*nativeGeneratorBuild // 工具身份摘要到单飞构建记录的映射 / Map from tool identity digest to single-flight build entry
+	releases []func() error                   // 各宿主工具暂存目录的释放函数，会话结束时逆序调用 / Staging cleanup callbacks run in reverse order on close
 }
 
 // ownNativeGeneratorTools 建立会话级工具表。结束会话时按登记的逆序释放工具，
 // 单项失败不影响其余清理。
+// ownNativeGeneratorTools initializes the session-scoped tool table and returns a cleanup
+// function that releases tools in reverse order while joining errors.
 func ownNativeGeneratorTools(ctx context.Context) (context.Context, func() error) {
 	state := &nativeGeneratorState{prepared: make(map[string]*nativeGeneratorBuild)}
 	closeTools := func() (err error) {
@@ -73,6 +91,9 @@ func ownNativeGeneratorTools(ctx context.Context) (context.Context, func() error
 
 // prepareNativeGeneratorTool 先校验宿主依赖，再复用正在构建或已完成的同一工具。
 // 递归路径中的重复工具必须先报环，否则当前构建可能等待自己完成。
+// prepareNativeGeneratorTool validates the host dependency and reuses an in-flight or finished
+// build of the same tool. Repeated tools on the active recursion stack must fail with a cycle
+// error first to avoid self-deadlock.
 func prepareNativeGeneratorTool(ctx context.Context, graph model.Graph, declaringNodeID, selector string, opt Options, work string) (*nativeGeneratorTool, error) {
 	hostGraph, err := nativeGeneratorGraph(graph, declaringNodeID, selector, opt)
 	if err != nil {
@@ -98,6 +119,8 @@ func prepareNativeGeneratorTool(ctx context.Context, graph model.Graph, declarin
 		}
 	}
 	// 在锁内占位，实际编译在锁外执行。无论成功或失败，关闭 done 都会唤醒所有等待者。
+	// Reserve the slot under the lock and build outside it; closing done wakes all waiters on
+	// either success or failure.
 	entry := &nativeGeneratorBuild{done: make(chan struct{})}
 	state.prepared[identity] = entry
 	state.mu.Unlock()
@@ -115,6 +138,9 @@ func prepareNativeGeneratorTool(ctx context.Context, graph model.Graph, declarin
 
 // nativeGeneratorGraph 从声明包的宿主构建依赖中选出唯一的可执行目标，
 // 校验显式授权、来源、组件范围及特性条件。
+// nativeGeneratorGraph selects the unique executable target from the declaring package's host
+// build dependencies, checking opt-in authorization, provenance, component scope, and feature
+// conditions.
 func nativeGeneratorGraph(graph model.Graph, declaringNodeID, selector string, opt Options) (model.Graph, error) {
 	if !opt.AllowNativeTools {
 		return model.Graph{}, fmt.Errorf("OFFLINE_TOOL_UNSUPPORTED: native generator %q requires --allow-native-tools", selector)
@@ -150,6 +176,8 @@ func nativeGeneratorGraph(graph model.Graph, declaringNodeID, selector string, o
 	for _, target := range picked.Manifest.Targets {
 		if target.Name == name && target.Kind == "bin" && model.MatchesFeatureConditions(target.When, graph.Host, graph.Host, graph.Conditions, picked.Features) {
 			// 只修改本次传入的图副本，将工具目标设为宿主构建的根，保留原消费方的目标选择。
+			// Mutate only the copied graph to root the host build at the tool target while keeping
+			// the consumer's target selection intact.
 			graph.Root, graph.TargetName, graph.Target = edgeID, name, graph.Host
 			return graph, nil
 		}
@@ -158,6 +186,8 @@ func nativeGeneratorGraph(graph model.Graph, declaringNodeID, selector string, o
 }
 
 // verifiedGeneratorPort 要求外部工具来自有不可变源码树的原生移植包，不直接运行预编译依赖。
+// verifiedGeneratorPort requires external generator tools to come from a native port with an
+// immutable source tree rather than directly executing prebuilt dependencies.
 func verifiedGeneratorPort(node *model.Node) bool {
 	return node != nil && node.Manifest != nil && node.Manifest.Port.Name != "" && node.Manifest.Build.Driver == "native" &&
 		node.Dir != "" && node.SourceTreeImmutable && node.Prebuilt == nil
@@ -165,6 +195,8 @@ func verifiedGeneratorPort(node *model.Node) bool {
 
 // workspaceGeneratorNode 核实节点是工作区内可从源码构建的成员。
 // 规范化目录后再次检查与工作区的包含关系。
+// workspaceGeneratorNode verifies that a node is a workspace member buildable from source,
+// re-checking containment after canonicalizing both paths.
 func workspaceGeneratorNode(node *model.Node, root string) bool {
 	if node == nil || !node.WorkspaceMember || node.Manifest == nil || node.Prebuilt != nil || node.Dir == "" ||
 		node.Manifest.Package.Name == "" || node.Manifest.Build.Driver != "" && node.Manifest.Build.Driver != "native" {
@@ -184,7 +216,11 @@ func workspaceGeneratorNode(node *model.Node, root string) bool {
 
 // nativeGeneratorIdentity 按稳定顺序编码宿主节点、依赖边、特性、目标和配置，
 // 为会话内工具去重及循环检查提供键。
+// nativeGeneratorIdentity canonically encodes host nodes, dependency edges, features, target,
+// and profile to key session deduplication and cycle detection.
 func nativeGeneratorIdentity(graph model.Graph, profile string) string {
+	// nodeIdentity 是参与工具身份哈希的宿主节点快照。
+	// nodeIdentity captures the subset of host node fields hashed into the tool identity.
 	type nodeIdentity struct {
 		ID, Directory string
 		Features      []string
@@ -214,9 +250,13 @@ func nativeGeneratorIdentity(graph model.Graph, profile string) string {
 
 // buildNativeGeneratorTool 为宿主程序重新选择工具链、配置与运行库。
 // 交叉编译时消费目标的 ABI 设置不能直接套用。
+// buildNativeGeneratorTool re-selects the toolchain, profile, and runtime for the host tool.
+// Consumer target ABI settings cannot be applied directly during cross-compilation.
 func buildNativeGeneratorTool(ctx context.Context, graph model.Graph, opt Options, work string) (_ *nativeGeneratorTool, release func() error, resultErr error) {
 	consumerTarget := opt.Target
 	opt.Target, opt.Export, opt.DependenciesOnly, opt.SyncOnly = graph.Host, false, false, false
+	// 仅在交叉构建（当前工具链目标不等于宿主）时校验宿主钉选并临时打开宿主工具链。
+	// Only check the host pin and open a temporary host toolchain when cross-building.
 	if opt.Tools == nil || opt.Tools.Target != graph.Host {
 		if err := toolchain.RequirePin(opt.Root, opt.CacheDir, graph.Host, nil); err != nil {
 			return nil, nil, err
@@ -240,6 +280,7 @@ func buildNativeGeneratorTool(ctx context.Context, graph model.Graph, opt Option
 		return nil, nil, err
 	}
 	// 当工具在非 MSVC 宿主上构建时，清除仅用于 MSVC 消费目标的 CRT 选择。
+	// Clear MSVC-only CRT settings when building a generator tool on a non-MSVC host.
 	if consumerTarget == model.MSVCTarget && graph.Host != model.MSVCTarget {
 		profile.CRT = ""
 	}
@@ -258,6 +299,9 @@ func buildNativeGeneratorTool(ctx context.Context, graph model.Graph, opt Option
 
 // stageNativeGeneratorTool 在独立暂存区构建并复核宿主工具，收集运行所需的共享库。
 // 失败立即清理，成功后将暂存区的释放责任交给外层会话。
+// stageNativeGeneratorTool builds and verifies the host tool in an isolated staging area,
+// collecting required shared libraries. On error it cleans up immediately; on success cleanup
+// ownership transfers to the owning build session.
 func stageNativeGeneratorTool(ctx context.Context, opt Options, work string, hostPlan *plan) (_ *nativeGeneratorTool, release func() error, resultErr error) {
 	stage := newNativeStage(work)
 	defer func() {
@@ -309,9 +353,11 @@ func stageNativeGeneratorTool(ctx context.Context, opt Options, work string, hos
 	}
 	tool.runtimeFiles = unique(tool.runtimeFiles)
 	for i, file := range append([]string{tool.executable}, tool.runtimeFiles...) {
-		tool.inputs = append(tool.inputs, actioncache.Input{Path: file, Kind: "generator-tool", LogicalPath: fmt.Sprintf("/cpx-generator-tool/%d/%s", i, filepath.Base(file))})
+		tool.inputs = append(tool.inputs, actioncache.Input{Path: file, Kind: "generator-tool", LogicalPath: fmt.Sprintf("/kaede-generator-tool/%d/%s", i, filepath.Base(file))})
 	}
 	// 编译沙箱可在此关闭，但生成器执行期间仍要保留程序和运行库所在的目录。
+	// Close the build sandbox now while keeping the directory containing the tool and runtime
+	// libraries alive for generator invocations.
 	if err := stage.sandbox.close(); err != nil {
 		return nil, nil, err
 	}

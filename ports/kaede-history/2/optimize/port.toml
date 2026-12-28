@@ -1,0 +1,39 @@
+format = 1
+supports = [
+  { target = "x86_64-w64-windows-gnu" },
+  { target = "x86_64-unknown-linux-gnu" },
+  { target = "x86_64-pc-windows-msvc" },
+  { target = "wasm32-wasip1" },
+  { target = "wasm32-wasip1-threads" },
+]
+
+[port]
+name = "optimize"
+version = "0.2.0"
+revision = 1
+description = "Bounded, discrete, gradient and multi-objective optimization, from genetic algorithms and annealing to CMA-ES, Adam and NSGA-II"
+license-file = "NOTICE"
+abi = "cxx"
+edition = "c++17"
+
+[source]
+kind = "archive"
+sha256 = "f7111cec3ce6b5606a309c357ca556bc7658c7547ff7cd97296ea85e4529f247"
+tree-sha256 = "25f568aadf2a14390648c0c2fc5f91d71ff50f8bcc06ffc5d5c5e7c067a2a524"
+
+[build]
+driver = "header-only"
+
+[dependencies]
+core = { registry = "kaede", version = "=0.1.0", public = true }
+
+[[targets]]
+name = "optimize"
+kind = "header-only"
+public-headers = ["include"]
+dependencies = ["core"]
+
+[targets.export]
+cmake-package = "kaede_optimize"
+cmake-targets = ["kaede_optimize::optimize"]
+pkg-config = ["kaede-optimize"]

@@ -18,15 +18,15 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "9a3b5043d5d4cc5b329121eec5265876494f2d417f1ac341f0e94483dcd8c41c"
-tree-sha256 = "7ad97396bce31d63a822524a268d88ce3a2d02810aa0d1827c3daaff283a77d6"
+sha256 = "3ee36ab2910a630702bd8b8bf7a6eff9ef1d90f0873c04ccae6ae7e33bbbc644"
+tree-sha256 = "a321d1156f5959b874f6dc21638a66e21f7d274cba1d087d64185de1558dbbd8"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-number = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+number = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "assignment"
@@ -35,6 +35,6 @@ public-headers = ["include"]
 dependencies = ["core", "number"]
 
 [targets.export]
-cmake-package = "cpx_assignment"
-cmake-targets = ["cpx_assignment::assignment"]
-pkg-config = ["cpx-assignment"]
+cmake-package = "kaede_assignment"
+cmake-targets = ["kaede_assignment::assignment"]
+pkg-config = ["kaede-assignment"]

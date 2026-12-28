@@ -35,8 +35,8 @@ version = "0.3.0"
 edition = "c++17"
 
 [dependencies]
-optimize = { registry = "cpx", version = "^0.3.0" }
-args = { registry = "cpx", version = "^0.1.0" }
+optimize = { registry = "kaede", version = "^0.3.0" }
+args = { registry = "kaede", version = "^0.1.0" }
 
 [[targets]]
 name = "optlab"

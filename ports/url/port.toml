@@ -18,16 +18,16 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "63c196256aa906384b14801286bc176e5accde17bb7e4e0aaa6536154f162648"
-tree-sha256 = "187a31ce898ae4bf1b2d02f52e90b47f6c0bc47c8abb991c3a8af51e0d7605fb"
+sha256 = "b153297c9e15530e5d1972ac798fbda65262f61bdea23d44b5bff5adeba4a41e"
+tree-sha256 = "1b4f97021f4c33f5ad28d92b88ab4eba556a096b51852e37a67f3a0d52337f49"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-ip = { registry = "cpx", version = "=0.1.0", public = true }
-codec = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+ip = { registry = "kaede", version = "=0.1.0", public = true }
+codec = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "url"
@@ -36,6 +36,6 @@ public-headers = ["include"]
 dependencies = ["core", "ip", "codec"]
 
 [targets.export]
-cmake-package = "cpx_url"
-cmake-targets = ["cpx_url::url"]
-pkg-config = ["cpx-url"]
+cmake-package = "kaede_url"
+cmake-targets = ["kaede_url::url"]
+pkg-config = ["kaede-url"]

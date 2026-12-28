@@ -1,3 +1,8 @@
+// view.go 管理工作区构建视图（.kaede/view）的多代发布、租约锁定、当前代复用、
+// 历史视图回收（PruneViews）以及工作区构建产物清理（Clean）。
+// view.go manages generational publishing, lease locking, current-view reuse, stale-view pruning
+// (PruneViews), and workspace build-output cleanup (Clean) under .kaede/view.
+
 package build
 
 import (
@@ -14,13 +19,17 @@ import (
 )
 
 // 当前视图指针与各代实际目录分开保存。新目录只使用摘要前缀以缩短路径，复用时仍需核对内容。
+// The current-view pointer is stored separately from generation directories. New directories use a
+// digest prefix to shorten paths while still verifying contents on reuse.
 const (
-	currentView      = ".current"
-	viewDigestPrefix = 20
+	currentView      = ".current" // 指向当前激活视图代名的指针文件名 / Pointer file naming the active view generation
+	viewDigestPrefix = 20         // 新视图目录名截取的摘要十六进制前缀长度 / Hex digest prefix length used for new view directory names
 )
 
 // workspaceLease 在工作区状态目录中取得共享或独占锁。调用方先锁工作区，
 // 再锁具体配置或视图。
+// workspaceLease acquires a shared or exclusive lease under the workspace state directory.
+// Callers must lock the workspace before locking a specific profile or view generation.
 func workspaceLease(ctx context.Context, root string, mode platform.LeaseMode) (func() error, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -38,6 +47,8 @@ func workspaceLease(ctx context.Context, root string, mode platform.LeaseMode) (
 
 // makeBuildDirectory 只创建路径的最后一级。目录已存在时仍要检查路径类型，
 // 避免继续使用不合格的目录。
+// makeBuildDirectory creates only the final path component and verifies the path is a directory
+// even when it already exists.
 func makeBuildDirectory(path string) error {
 	if err := os.Mkdir(path, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
@@ -48,6 +59,8 @@ func makeBuildDirectory(path string) error {
 
 // validViewGeneration 接受短摘要和早期使用的完整摘要。
 // 可选的数字后缀标识同名目录不可复用时创建的替代视图。
+// validViewGeneration accepts both short-prefix and legacy full-digest generation names, with an
+// optional numeric suffix marking replacement views created when an existing directory could not be reused.
 func validViewGeneration(name string) bool {
 	base, suffix, hasSuffix := strings.Cut(name, "-")
 	return (len(base) == viewDigestPrefix || len(base) == 64) && strings.Trim(base, "0123456789abcdef") == "" &&
@@ -56,6 +69,8 @@ func validViewGeneration(name string) bool {
 
 // reuseCurrentView 在共享发布锁内确认当前代与待发布清单一致。返回空路径且无错误时，
 // 调用方应重新准备产物。
+// reuseCurrentView checks under a shared publish lock whether the active generation matches the
+// desired manifest. An empty path with nil error signals the caller to stage products anew.
 func reuseCurrentView(ctx context.Context, state, target, profile, digest string, files []productFile) (view string, release func() error, resultErr error) {
 	views := filepath.Join(state, "view")
 	targetViews := filepath.Join(views, target)
@@ -89,6 +104,7 @@ func reuseCurrentView(ctx context.Context, state, target, profile, digest string
 		return "", nil, nil
 	}
 	// 带后缀的视图将产品树放在唯一的 products 子目录中，检查时不能忽略同级多出的文件。
+	// Suffixed replacement views store outputs inside a sole products subdirectory; reject any extra sibling entries.
 	if nested {
 		entries, err := os.ReadDir(view)
 		if err != nil || len(entries) != 1 || entries[0].Name() != "products" || !entries[0].IsDir() {
@@ -100,16 +116,22 @@ func reuseCurrentView(ctx context.Context, state, target, profile, digest string
 		return "", nil, ctx.Err()
 	}
 	// 释放发布锁前先取得该代的读锁，避免两把锁交接时清理任务删除已验证的目录。
+	// Acquire the generation read lease before releasing the publish lock so pruning cannot delete the verified directory during handoff.
 	release, err = platform.LeaseFile(ctx, filepath.Join(leases, generation+".lock"), platform.SharedLease)
 	return view, release, err
 }
 
 // publish 在工作区锁内校验产物，再独占发布锁来创建或复用视图。
 // 取得新一代的读锁以后才能更新当前代指针，调用方用返回的释放函数结束读取。
+// publish validates staged outputs under the workspace lock and acquires the exclusive publish lock
+// to materialize or reuse a view generation. It takes a read lease on the new generation before
+// updating the current pointer; the caller invokes release when done reading.
 func publish(ctx context.Context, stage, state, target, profile, digest string, files []productFile, finishStage func() error, deferView func(func() error)) (view string, release func() error, resultErr error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
+	// 先确认待发布暂存树与清单完全一致，再按固定顺序（工作区锁 -> 配置发布锁 -> 视图代读锁）完成发布。
+	// Verify the staged tree matches the manifest first, then publish in strict lock order (workspace -> profile publish -> generation read).
 	if err := verifyProductTree(ctx, stage, files); err != nil {
 		return "", nil, err
 	}
@@ -150,6 +172,7 @@ func publish(ctx context.Context, stage, state, target, profile, digest string, 
 		return "", nil, err
 	}
 	// 延迟激活时本次发布锁已在函数返回时释放，回调执行时需要重新独占该锁。
+	// When activation is deferred, this call's publish lock will already be released, so the callback re-acquires it exclusively.
 	if deferView != nil {
 		deferView(func() (err error) {
 			unlock, err := platform.LeaseFile(ctx, filepath.Join(mode, ".publish.lock"), platform.ExclusiveLease)
@@ -166,6 +189,8 @@ func publish(ctx context.Context, stage, state, target, profile, digest string, 
 }
 
 // activateView 切换当前代并尝试回收旧目录。调用方必须同时持有发布锁和新一代的读锁。
+// activateView switches the current-generation pointer and attempts to sweep stale directories.
+// Callers must hold both the publish lock and a read lease on the new generation.
 func activateView(ctx context.Context, mode, generation string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -176,12 +201,15 @@ func activateView(ctx context.Context, mode, generation string) error {
 		}
 	}
 	// 切换已成功。仍有读者或暂时无法访问的旧目录，留给后续回收任务重试。
+	// The pointer switch succeeded; stale directories with active readers or transient errors are left for later sweeps.
 	_, _ = sweepViewMode(ctx, mode, generation, false)
 	return nil
 }
 
 // materializeView 优先以摘要前缀为目录名，只有逐项验证通过才复用已有目录，
 // 同时返回实际路径和代名。
+// materializeView prefers the digest-prefix directory name, reuses an existing directory only if
+// full tree verification passes, and returns both the materialized path and generation name.
 func materializeView(ctx context.Context, stage, mode, digest string, files []productFile) (view, generation string, err error) {
 	name := digest[:viewDigestPrefix]
 	view = filepath.Join(mode, name)
@@ -199,6 +227,7 @@ func materializeView(ctx context.Context, stage, mode, digest string, files []pr
 		return "", "", err
 	}
 	// 已有目录可能损坏或遭到外部修改。保留旧读者正在使用的路径，将替代产物放在旁边。
+	// The existing directory may be corrupt or externally modified; preserve it for existing readers and place the replacement beside it.
 	dir, err := os.MkdirTemp(mode, name+"-")
 	if err != nil {
 		return "", "", err
@@ -213,6 +242,8 @@ func materializeView(ctx context.Context, stage, mode, digest string, files []pr
 
 // PruneViews 回收工作区中无人使用的历史视图。dry 仅计数。尚无当前代指针的旧配置，
 // 等首次成功构建后再清理，避免误删仍在使用的产物。
+// PruneViews reclaims unused historical build views in the workspace (counting only when dry is true).
+// Legacy profiles without a current-view pointer are skipped until their next successful build to avoid deleting active outputs.
 func PruneViews(ctx context.Context, root string, dry bool) (removed int, resultErr error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -225,6 +256,8 @@ func PruneViews(ctx context.Context, root string, dry bool) (removed int, result
 			return 0, err
 		}
 	}
+	// 先取得工作区共享锁，清理各历史目录时由 sweepPublishedViews 再单独独占对应配置的发布锁。
+	// Take a shared workspace lease first; sweepPublishedViews acquires each profile's publish lock exclusively.
 	release, err := workspaceLease(ctx, root, platform.SharedLease)
 	if err != nil {
 		return 0, err
@@ -263,6 +296,8 @@ func PruneViews(ctx context.Context, root string, dry bool) (removed int, result
 
 // sweepPublishedViews 独占发布锁后重新读取当前代。只有当前视图确实存在时，
 // 才能据此识别历史目录。
+// sweepPublishedViews takes the profile publish lock exclusively, reloads the current generation,
+// and sweeps old generations only after verifying the active view directory exists.
 func sweepPublishedViews(ctx context.Context, mode string, dry bool) (removed int, resultErr error) {
 	if _, err := os.Lstat(filepath.Join(mode, currentView)); errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -295,6 +330,8 @@ func sweepPublishedViews(ctx context.Context, mode string, dry bool) (removed in
 
 // readCurrentView 读取单行的当前代指针。文件不存在表示尚未发布，
 // 类型、大小或格式异常则报错。
+// readCurrentView reads the single-line current-generation pointer file. A missing file means no
+// view has been published yet; invalid type, size, or format returns an error.
 func readCurrentView(mode string) (string, error) {
 	file := filepath.Join(mode, currentView)
 	info, err := os.Lstat(file)
@@ -320,6 +357,8 @@ func readCurrentView(mode string) (string, error) {
 
 // sweepViewMode 仅处理符合命名规则的非当前代目录。逐个尝试取得独占锁，
 // 跳过仍有读者的目录并汇总错误。
+// sweepViewMode inspects only non-current directories matching valid generation naming, tries an
+// exclusive lease per directory, skips those with active readers, and joins encountered errors.
 func sweepViewMode(ctx context.Context, mode, generation string, dry bool) (removed int, resultErr error) {
 	leases := filepath.Join(mode, ".leases")
 	if err := makeBuildDirectory(leases); err != nil {
@@ -344,6 +383,7 @@ func sweepViewMode(ctx context.Context, mode, generation string, dry bool) (remo
 		}
 		file := filepath.Join(leases, name+".lock")
 		// 预演时若尚无锁文件，直接计数，避免为即将回收的目录创建锁文件。
+		// In dry-run mode, count directories without a lock file directly instead of creating one.
 		if dry {
 			if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
 				removed++
@@ -353,6 +393,8 @@ func sweepViewMode(ctx context.Context, mode, generation string, dry bool) (remo
 				continue
 			}
 		}
+		// 非阻塞尝试独占该代的锁；仍有读者持有共享锁时跳过，不阻塞当前构建或清理。
+		// Try the exclusive generation lease without blocking; skip generations still held by readers.
 		release, acquired, err := platform.TryLeaseFile(file, platform.ExclusiveLease)
 		if err != nil || !acquired {
 			resultErr = errors.Join(resultErr, err)
@@ -369,6 +411,7 @@ func sweepViewMode(ctx context.Context, mode, generation string, dry bool) (remo
 			removed++
 			if unlockErr == nil {
 				// 外层仍持有配置的发布锁，删除这份锁文件时不会有新读者进入已移除的视图。
+				// The caller still holds the profile publish lock, so removing this lease file cannot race with new readers entering the deleted view.
 				unlockErr = platform.Remove(file)
 			}
 		}
@@ -378,6 +421,8 @@ func sweepViewMode(ctx context.Context, mode, generation string, dry bool) (remo
 }
 
 // Clean 独占工作区后清理原生构建视图、暂存文件和 IDE 输出。发行包与共享缓存单独管理。
+// Clean acquires an exclusive workspace lease and removes native build views, staging files, and
+// IDE outputs; releases and shared caches are managed separately.
 func Clean(ctx context.Context, root string) (resultErr error) {
 	root, err := filepath.Abs(root)
 	if err != nil {

@@ -1,3 +1,6 @@
+// lock.go 定义 kaede.lock 数据结构，并实现严格解析、引用压缩序列化、重放匹配及锁记录构造。
+// lock.go defines the kaede.lock schema and implements strict parsing, edge-deduplicated marshaling, replay matching, and lock record construction.
+
 package resolve
 
 import (
@@ -17,10 +20,12 @@ import (
 )
 
 // lockFormat 写入当前锁文件格式。读取端仍接受格式 1，但旧格式不能使用依赖边引用。
+// lockFormat is the current lockfile schema version written to disk. Readers still accept format 1, which disallows edges-from references.
 const lockFormat = 2
 
 // lockFile 将工作区输入摘要、可共享的来源对象和按任务区分的解分开保存，
 // 使同一包在多个目标中的来源证据只需记录一次。
+// lockFile separates the workspace manifest digest, shared source-object records, and per-job solutions so provenance for a package used across targets is stored once.
 type lockFile struct {
 	Format         int            `toml:"format"`
 	ManifestSHA256 string         `toml:"manifest-sha256"`
@@ -30,6 +35,7 @@ type lockFile struct {
 }
 
 // registryLock 与注册表层共享快照标识和签名状态，避免锁文件和缓存引用各自解释同一份记录。
+// registryLock aliases the registry layer's snapshot identity and signature state so lockfiles and cache references share one definition.
 type registryLock = registry.LockRegistryReference
 
 // packageLock 固定一个具体包修订使用的对象。归档摘要验证下载字节，树摘要验证展开后的目录，
@@ -38,27 +44,45 @@ type registryLock = registry.LockRegistryReference
 // 按文件获取源码时，SourceFiles 逐项记录路径和摘要，取代单一的 ArchiveSHA256。
 // 对于已签名的稀疏仓库，IndexProofSHA256 和 PortProofSHA256 分别固定索引和配方的签名证明。
 // 核对证明后仍须校验下载内容。
+// packageLock pins the artifacts used by a specific package revision. Archive digests verify downloaded bytes, tree digests verify
+// extracted directories, and EffectiveSourceTreeSHA256 is recorded only after overlays or patches are applied.
+// SourceFiles replaces ArchiveSHA256 for multi-file sources, while signed sparse registries pin IndexProofSHA256 and PortProofSHA256
+// alongside downloaded content verification.
 type packageLock struct {
-	ID                        string                         `toml:"id"`
-	Kind                      string                         `toml:"kind,omitempty"`
-	SourceKind                string                         `toml:"source-kind,omitempty"`
-	ArchiveSHA256             string                         `toml:"archive-sha256,omitempty"`
-	SourceFiles               []registry.SourceFileReference `toml:"source-files,omitempty"`
-	SourceTreeSHA256          string                         `toml:"source-tree-sha256,omitempty"`
-	Artifacts                 []registry.ArtifactReference   `toml:"artifacts,omitempty"`
-	PortTreeSHA256            string                         `toml:"port-tree-sha256,omitempty"`
-	EmbeddedManifestSHA256    string                         `toml:"embedded-manifest-sha256,omitempty"`
-	StripComponents           int                            `toml:"strip-components,omitempty"`
-	PortArchiveSHA256         string                         `toml:"port-archive-sha256,omitempty"`
-	IndexProofSHA256          string                         `toml:"index-proof-sha256,omitempty"`
-	PortProofSHA256           string                         `toml:"port-proof-sha256,omitempty"`
-	PatchSHA256               []string                       `toml:"patch-sha256"`
-	OverlaySHA256             string                         `toml:"overlay-sha256,omitempty"`
-	EffectiveSourceTreeSHA256 string                         `toml:"effective-source-tree-sha256,omitempty"`
+	ID string `toml:"id"`
+	// Kind 为 "" 表示注册表包，为 "direct" 表示直连归档包。
+	// Kind is "" for registry packages and "direct" for direct archive packages.
+	Kind string `toml:"kind,omitempty"`
+	// SourceKind 仅对纯预编译注册表包为 "prebuilt"；直连包必须留空。
+	// SourceKind is "prebuilt" only for pure-prebuilt registry packages; it must be empty for direct packages.
+	SourceKind string `toml:"source-kind,omitempty"`
+	// ArchiveSHA256 与 SourceFiles 互斥，分别用于整包归档与按文件取回的源码。
+	// ArchiveSHA256 and SourceFiles are mutually exclusive, covering whole-archive versus per-file sources.
+	ArchiveSHA256    string                         `toml:"archive-sha256,omitempty"`
+	SourceFiles      []registry.SourceFileReference `toml:"source-files,omitempty"`
+	SourceTreeSHA256 string                         `toml:"source-tree-sha256,omitempty"`
+	// Artifacts 按 Variant 严格升序排列，避免重复和排序抖动。
+	// Artifacts are strictly sorted ascending by Variant to prevent duplicates and ordering churn.
+	Artifacts []registry.ArtifactReference `toml:"artifacts,omitempty"`
+	// PortTreeSHA256 与 EmbeddedManifestSHA256 对直连包互斥：后者仅用于内嵌清单且修订固定为 1。
+	// PortTreeSHA256 and EmbeddedManifestSHA256 are mutually exclusive for direct packages; the latter applies only to embedded manifests at revision 1.
+	PortTreeSHA256         string `toml:"port-tree-sha256,omitempty"`
+	EmbeddedManifestSHA256 string `toml:"embedded-manifest-sha256,omitempty"`
+	StripComponents        int    `toml:"strip-components,omitempty"`
+	PortArchiveSHA256      string `toml:"port-archive-sha256,omitempty"`
+	IndexProofSHA256       string `toml:"index-proof-sha256,omitempty"`
+	PortProofSHA256        string `toml:"port-proof-sha256,omitempty"`
+	// PatchSHA256 始终输出（不加 omitempty），先记录配方补丁，再按序追加工作区补丁。
+	// PatchSHA256 is always emitted (no omitempty), listing recipe patches first followed by workspace patches in order.
+	PatchSHA256               []string `toml:"patch-sha256"`
+	OverlaySHA256             string   `toml:"overlay-sha256,omitempty"`
+	EffectiveSourceTreeSHA256 string   `toml:"effective-source-tree-sha256,omitempty"`
 }
 
 // solutionLock 按求解域和选择条件保存根特性、依赖边和预编译选择。
 // EdgesFrom 仅在磁盘表示中引用更早的一组边，读入后恢复为完整列表。
+// solutionLock stores root features, dependency edges, and prebuilt selections for one domain and selector.
+// EdgesFrom deduplicates identical edge lists on disk by referencing an earlier solution and is expanded back on load.
 type solutionLock struct {
 	Domain       string            `toml:"domain"`
 	Host         string            `toml:"host"`
@@ -72,6 +96,7 @@ type solutionLock struct {
 }
 
 // artifactLock 将当前解中的节点绑定到变体及其归档摘要，供重放时与包级记录交叉核对。
+// artifactLock binds a node in the solution to its chosen prebuilt variant and archive digest for cross-checking against packageLock on replay.
 type artifactLock struct {
 	Node    string `toml:"node"`
 	Variant string `toml:"variant"`
@@ -80,6 +105,7 @@ type artifactLock struct {
 
 // edgeLock 记录一条依赖的两端、使用上下文和公开性，
 // 保留请求、覆盖与组件选择以便重放和解释。
+// edgeLock records both endpoints, context, and visibility of a dependency edge, along with request, override, and component details for replay and diagnostics.
 type edgeLock struct {
 	From       string   `toml:"from"`
 	To         string   `toml:"to"`
@@ -94,17 +120,23 @@ type edgeLock struct {
 
 // parseLock 严格读取锁文件，依次检查快照、包记录和解之间的引用关系。
 // 这里检查数据结构能否自洽，是否与可信的来源内容相符由求解和取回阶段另行复核。
+// parseLock strictly decodes and validates a lockfile across registry snapshots, package records, and solution references.
+// It checks structural consistency only; alignment with trusted source content is verified during solve and fetch.
 func parseLock(data []byte) (*lockFile, error) {
 	var lock lockFile
 	if len(data) == 0 {
 		return nil, fmt.Errorf("LOCK_SOLUTION_MISSING: kaede.lock is absent or empty; run kaede lock")
 	}
+	// 阶段 1：严格解码 TOML，拒绝未知字段并校验锁格式版本与清单输入摘要。
+	// Phase 1: strictly decode TOML rejecting unknown fields, then validate lock format version and manifest digest.
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(&lock); err != nil {
 		return nil, fmt.Errorf("LOCK_INVALID: kaede.lock: %w", err)
 	}
 	if (lock.Format != 1 && lock.Format != lockFormat) || !digestValid(lock.ManifestSHA256) {
 		return nil, fmt.Errorf("LOCK_INVALID: kaede.lock has an unsupported format or invalid manifest SHA-256")
 	}
+	// 阶段 2：校验注册表快照记录唯一且类型合法（signed 必须来自稀疏注册表）。
+	// Phase 2: ensure registry snapshot entries are unique and valid (signed requires a sparse registry).
 	registries := make(map[string]registryLock)
 	for _, snapshot := range lock.Registries {
 		if _, exists := registries[snapshot.Name]; !model.ValidName(snapshot.Name) || exists || !digestValid(snapshot.SHA256) ||
@@ -113,6 +145,8 @@ func parseLock(data []byte) (*lockFile, error) {
 		}
 		registries[snapshot.Name] = snapshot
 	}
+	// 阶段 3：逐包核对标识唯一性、来源互斥字段、签名证明配对、变体排序及补丁树摘要。
+	// Phase 3: verify per-package ID uniqueness, mutually exclusive source fields, signature proof pairing, variant ordering, and patch/overlay tree digests.
 	packages := make(map[string]packageLock)
 	for _, p := range lock.Packages {
 		if p.ID == "" || packages[p.ID].ID != "" || p.SourceKind != registry.PrebuiltSourceKind && !digestValid(p.SourceTreeSHA256) {
@@ -136,6 +170,7 @@ func parseLock(data []byte) (*lockFile, error) {
 		name, _, _ := strings.Cut(p.ID, "/")
 		snapshot := registries[name]
 		// 索引证明与配方证明必须同时对应已签名的稀疏快照，不能单独挂在未签名来源上。
+		// Index and port proofs must accompany a signed sparse snapshot together and cannot appear on unsigned sources.
 		if snapshot.Signed {
 			if !digestValid(p.IndexProofSHA256) || !digestValid(p.PortProofSHA256) {
 				return nil, fmt.Errorf("LOCK_INVALID: package %q requires valid index and port proof SHA-256 digests", p.ID)
@@ -174,12 +209,15 @@ func parseLock(data []byte) (*lockFile, error) {
 			return nil, fmt.Errorf("LOCK_INVALID: invalid overlay SHA-256 for %q", p.ID)
 		}
 		// 编辑依据和结果树摘要必须成对出现，避免重放时混淆原始源码和补丁后的源码。
+		// Overlay/patch hashes and the resulting effective tree digest must appear together so replay never confuses raw and patched trees.
 		edited := p.OverlaySHA256 != "" || len(p.PatchSHA256) != 0
 		if !edited && p.EffectiveSourceTreeSHA256 != "" || edited && !digestValid(p.EffectiveSourceTreeSHA256) {
 			return nil, fmt.Errorf("LOCK_INVALID: effective source tree SHA-256 for %q must accompany its overlay or patch hashes", p.ID)
 		}
 		packages[p.ID] = p
 	}
+	// 阶段 4：校验各解的唯一键、边组件名以及 edges-from 引用约束。
+	// Phase 4: validate solution key uniqueness, edge component names, and edges-from reference rules.
 	solutions := make(map[string]bool)
 	for i, solution := range lock.Solutions {
 		key := canonical([]string{solution.Domain, solution.Host, solution.Target, solution.Selector})
@@ -199,6 +237,7 @@ func parseLock(data []byte) (*lockFile, error) {
 			return nil, fmt.Errorf("LOCK_INVALID: solution %d uses edges-from in lock format 1", i+1)
 		}
 		// 引用采用从 1 开始的解序号。只允许指向更早且内联了非空边的解，排除前向引用和引用链。
+		// References use 1-based solution indices and must target an earlier solution with non-empty inline edges, ruling out forward refs and chains.
 		ref := *solution.EdgesFrom
 		if solution.Edges != nil {
 			return nil, fmt.Errorf("LOCK_INVALID: solution %d has both edges-from and inline edges", i+1)
@@ -212,6 +251,7 @@ func parseLock(data []byte) (*lockFile, error) {
 		}
 	}
 	// 先检查所有原始引用再统一展开。若边读边展开，后续指向引用项的非法链会看起来合法。
+	// Validate all raw references before expanding them; expanding inline would mask illegal reference chains.
 	usedArtifacts := make(map[string]map[string]bool)
 	for i := range lock.Solutions {
 		solution := &lock.Solutions[i]
@@ -231,6 +271,7 @@ func parseLock(data []byte) (*lockFile, error) {
 		}
 	}
 	// 纯预编译包的每个固定变体都必须被至少一行选中。原生配方另有构建期选择，因此不受此限。
+	// Every pinned variant of a pure-prebuilt package must be selected by at least one row; native recipes have separate build-time selection.
 	for _, p := range lock.Packages {
 		if p.SourceKind == registry.PrebuiltSourceKind && len(p.Artifacts) != len(usedArtifacts[p.ID]) {
 			return nil, fmt.Errorf("LOCK_INVALID: package %q has prebuilt artifact pins outside the locked matrix", p.ID)
@@ -241,6 +282,7 @@ func parseLock(data []byte) (*lockFile, error) {
 
 // validateArtifactSelections 要求每项变体选择都对应实际依赖节点及其包内固定的变体和摘要，
 // 并按节点严格递增。
+// validateArtifactSelections verifies that each prebuilt selection references an actual dependency node with a pinned variant and digest, sorted strictly ascending by node.
 func validateArtifactSelections(solution *solutionLock, packages map[string]packageLock) error {
 	if len(solution.Artifacts) == 0 {
 		return nil
@@ -263,6 +305,8 @@ func validateArtifactSelections(solution *solutionLock, packages map[string]pack
 
 // marshalLock 复制解列表后再压缩重复边，避免改动供构建使用的内存图。
 // 仅把相同的非空边列表替换为对首次出现位置的引用，变体仍按解独立保存。
+// marshalLock clones the solution slice before deduplicating identical non-empty edge lists via edges-from references,
+// leaving the in-memory graph untouched and keeping artifact selections per solution.
 func marshalLock(lock *lockFile) ([]byte, error) {
 	document := *lock
 	document.Solutions = slices.Clone(lock.Solutions)
@@ -284,6 +328,7 @@ func marshalLock(lock *lockFile) ([]byte, error) {
 }
 
 // equal 比较展开后的逻辑解。锁文件是否通过引用压缩依赖边不影响等价性。
+// equal compares two expanded logical solutions independent of whether edges were compressed via edges-from on disk.
 func (s solutionLock) equal(other solutionLock) bool {
 	return s.Domain == other.Domain && s.Host == other.Host && s.Target == other.Target && s.Selector == other.Selector &&
 		slices.Equal(s.RootFeatures, other.RootFeatures) && maps.Equal(s.Conditions, other.Conditions) &&
@@ -296,6 +341,7 @@ func (s solutionLock) equal(other solutionLock) bool {
 }
 
 // digestValid 锁文件中的 SHA-256 必须使用定长小写十六进制，保证文本比较和对象定位一致。
+// digestValid requires SHA-256 digests in the lockfile to be fixed-length lowercase hex for consistent text comparison and object addressing.
 func digestValid(value string) bool {
 	if len(value) != sha256.Size*2 {
 		return false
@@ -309,6 +355,7 @@ func digestValid(value string) bool {
 }
 
 // matching 按求解域、主机、目标和选择摘要精确查找解，缺少旧锁或对应行时返回 nil。
+// matching looks up a solution by exact domain, host, target, and selector digest, returning nil when absent.
 func (f *lockFile) matching(j job) *solutionLock {
 	if f == nil {
 		return nil
@@ -323,6 +370,7 @@ func (f *lockFile) matching(j job) *solutionLock {
 }
 
 // pkg 按包含版本和修订的完整标识定位包记录，避免误用同名包或另一来源的摘要。
+// pkg finds a package record by its full version-and-revision ID so similarly named packages or other sources cannot collide.
 func (f *lockFile) pkg(id string) *packageLock {
 	for i := range f.Packages {
 		if f.Packages[i].ID == id {
@@ -333,6 +381,7 @@ func (f *lockFile) pkg(id string) *packageLock {
 }
 
 // snapshot 查找指定注册表在这份锁中固定的快照，返回原记录以保留签名状态。
+// snapshot finds the pinned snapshot record for a registry, returning a pointer to preserve its signature state.
 func (f *lockFile) snapshot(name string) *registryLock {
 	for i := range f.Registries {
 		snapshot := &f.Registries[i]
@@ -344,12 +393,14 @@ func (f *lockFile) snapshot(name string) *registryLock {
 }
 
 // selector 对规范化的矩阵行求摘要，使特性或自定义条件不同的同平台任务可以独立重放。
+// selector hashes the canonicalized matrix row so same-platform jobs differing in features or custom conditions replay independently.
 func selector(j job) string {
 	digest := sha256.Sum256([]byte(canonical(j.row)))
 	return hex.EncodeToString(digest[:])
 }
 
 // matches 重放时除源码和配方树外，还要核对配方归档及签名证明的摘要。
+// matches checks port-archive and signature-proof digests in addition to source and port trees during replay.
 func (p packageLock) matches(version registry.Version) bool {
 	return p.PortArchiveSHA256 == version.PortArchiveSHA256 &&
 		p.IndexProofSHA256 == version.IndexProofSHA256 && p.PortProofSHA256 == version.PortProofSHA256 &&
@@ -357,6 +408,7 @@ func (p packageLock) matches(version registry.Version) bool {
 }
 
 // matchesTrees 比较内容身份和来源形式，不把重新取得的签名证明本身当成配方内容的变化。
+// matchesTrees compares content identity and source kind without treating refreshed signature proofs as recipe content changes.
 func (p packageLock) matchesTrees(version registry.Version) bool {
 	return p.PortTreeSHA256 == version.PortTreeSHA256 &&
 		p.SourceTreeSHA256 == version.SourceTreeSHA256 &&
@@ -367,6 +419,8 @@ func (p packageLock) matchesTrees(version registry.Version) bool {
 
 // version 从精确包标识及摘要重建稀疏索引中的版本记录。
 // 多文件来源由文件引用列表识别，修订号必须能按十进制原样往返。
+// version reconstructs a sparse-index version record from the package ID and digests.
+// Multi-file sources are inferred from SourceFiles, and revisions must round-trip cleanly in base 10.
 func (p packageLock) version(registryName string) (registry.Version, error) {
 	packageID, prefixOK := strings.CutPrefix(p.ID, registryName+"/")
 	name, tail, atOK := strings.Cut(packageID, "@")
@@ -391,6 +445,7 @@ func (p packageLock) version(registryName string) (registry.Version, error) {
 
 // references 提取包依赖的缓存对象，包括签名证明、原始源码和编辑后的树，
 // 供注册表保护和离线导出。
+// references extracts all cache objects referenced by a package (proofs, raw sources, and edited trees) for registry retention and offline export.
 func (p packageLock) references() registry.LockPackageReference {
 	return registry.LockPackageReference{
 		Kind: p.Kind, EmbeddedManifestSHA256: p.EmbeddedManifestSHA256,
@@ -404,6 +459,7 @@ func (p packageLock) references() registry.LockPackageReference {
 }
 
 // directPin 把锁内的直连来源还原为归档验证参数，保留剥离目录层数和配方或内嵌清单身份。
+// directPin converts a locked direct package record back into archive verification parameters including strip count and port or embedded manifest identity.
 func (p packageLock) directPin() registry.DirectPin {
 	return registry.DirectPin{
 		ArchiveSHA256: p.ArchiveSHA256, SourceTreeSHA256: p.SourceTreeSHA256,
@@ -415,6 +471,8 @@ func (p packageLock) directPin() registry.DirectPin {
 
 // validateDirect 用固定内容重新计算直连包标识。内嵌清单与独立配方互斥，
 // 前者固定为修订 1，且不能携带配方补丁。
+// validateDirect recomputes the direct package ID from its pinned fields. Embedded manifests and authored recipes are mutually exclusive;
+// embedded manifests are fixed at revision 1 and cannot carry recipe patches.
 func (p packageLock) validateDirect() error {
 	identity, hasPrefix := strings.CutPrefix(p.ID, directPrefix)
 	coordinate, _, _ := strings.Cut(identity, "/")
@@ -426,10 +484,14 @@ func (p packageLock) validateDirect() error {
 		revisionErr != nil || revision <= 0 || p.ID != directID(name, version, revision, p.directPin()) {
 		return fmt.Errorf("LOCK_INVALID: invalid direct package identity %q", p.ID)
 	}
+	// 先按标识重建并核对归档、源码文件数及剥离层数上限（全局 0..2，内嵌清单 0..1）。
+	// Verify archive digest, absence of per-file source entries, and strip-components bounds (0..2 overall, 0..1 for embedded manifests).
 	if !digestValid(p.ArchiveSHA256) || p.SourceFiles != nil || p.PortArchiveSHA256 != "" ||
 		p.StripComponents < 0 || p.StripComponents > 2 {
 		return fmt.Errorf("LOCK_INVALID: invalid direct source pins for %q", p.ID)
 	}
+	// 内嵌清单与独立配方互斥：前者固定为修订 1，且不能附带补丁或覆盖树。
+	// Embedded manifests and authored recipes are mutually exclusive: the former must stay at revision 1 without patches or overlays.
 	if p.PortTreeSHA256 == "" {
 		if !digestValid(p.EmbeddedManifestSHA256) || revision != 1 || p.StripComponents > 1 ||
 			len(p.PatchSHA256) != 0 || p.OverlaySHA256 != "" || p.EffectiveSourceTreeSHA256 != "" {
@@ -443,6 +505,7 @@ func (p packageLock) validateDirect() error {
 
 // fromDirectChoice 将验证后的直连包写入锁，使用内容身份和清单摘要定位，
 // 避免把下载地址当成身份。
+// fromDirectChoice builds a lock record from a verified direct package using content identity and manifest digest instead of download URLs.
 func fromDirectChoice(c *choice) packageLock {
 	pin := c.direct.Pin
 	return packageLock{
@@ -456,6 +519,7 @@ func fromDirectChoice(c *choice) packageLock {
 
 // references 汇总工作区占用的缓存对象。SDK 前缀只出现在依赖边里，
 // 要额外提取并去重，不能只遍历注册表包记录。
+// references aggregates all cached objects referenced by the workspace. SDK prefixes appear only on edges and must be collected and deduplicated separately.
 func (f *lockFile) references() *registry.LockReferences {
 	if f == nil {
 		return nil
@@ -484,6 +548,7 @@ func (f *lockFile) references() *registry.LockReferences {
 
 // fromChoice 从注册表版本和已验证配方构造包记录。先记配方补丁，
 // 再按声明顺序追加工作区补丁。
+// fromChoice builds a lock record from a registry version and verified recipe, listing recipe patches before workspace patches in declaration order.
 func fromChoice(c *choice, patches []model.Patch) packageLock {
 	p := packageLock{
 		ID: c.id, ArchiveSHA256: c.versionRecord.ArchiveSHA256,
@@ -508,6 +573,7 @@ func fromChoice(c *choice, patches []model.Patch) packageLock {
 
 // preferences 按上下文和依赖名还原上次选择。主机标记已经包含在键中，
 // 值保留无前缀的候选标识。
+// preferences restores previous selections keyed by context and dependency name, keeping the value stripped of any "host:" prefix.
 func (s *solutionLock) preferences() map[packageKey]string {
 	preferred := make(map[packageKey]string)
 	if s == nil {
@@ -523,6 +589,7 @@ func (s *solutionLock) preferences() map[packageKey]string {
 
 // lockedSolution 将当前图投影为可重放的解。显式排序变体和边，
 // 避免映射遍历顺序影响锁文件字节。
+// lockedSolution projects the solved graph into a replayable solutionLock, sorting artifacts and edges so map iteration order cannot affect lockfile bytes.
 func lockedSolution(j job, nodes map[packageKey]*choice, state *solutionState) solutionLock {
 	locked := solutionLock{
 		Domain: j.domain, Host: j.row.Host, Target: j.row.Target, Selector: selector(j),

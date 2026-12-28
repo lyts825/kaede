@@ -47,11 +47,11 @@ func findCMake(preferred string) (cmakeConfig, error) {
 	}
 	choices := []generator{{"Ninja", "ninja", "ninja"}, fallback}
 	if preferred != "" && !strings.EqualFold(preferred, choices[0].name) && !strings.EqualFold(preferred, fallback.name) {
-		return cmakeConfig{}, usageError("此平台的 --generator 可选 %q 或 %q", choices[0].name, fallback.name)
+		return cmakeConfig{}, usageError("--generator must be %q or %q on this platform", choices[0].name, fallback.name)
 	}
 	cmake, err := exec.LookPath("cmake")
 	if err != nil {
-		return cmakeConfig{}, withHint(fmt.Errorf("CMAKE_TOOL_MISSING: %w", err), "安装 CMake 并将其加入 PATH")
+		return cmakeConfig{}, withHint(fmt.Errorf("CMAKE_TOOL_MISSING: %w", err), "install CMake and add it to PATH")
 	}
 	for _, choice := range choices {
 		if preferred != "" && !strings.EqualFold(preferred, choice.name) {
@@ -61,8 +61,8 @@ func findCMake(preferred string) (cmakeConfig, error) {
 			return cmakeConfig{cmake, tool, choice.name, choice.dir}, nil
 		}
 	}
-	return cmakeConfig{}, withHint(fmt.Errorf("CMAKE_TOOL_MISSING: PATH 中没有可用的 CMake 构建程序（%s、%s）", choices[0].tool, choices[1].tool),
-		"安装与生成器匹配的构建程序，或用 --mode env 只配置编译器环境")
+	return cmakeConfig{}, withHint(fmt.Errorf("CMAKE_TOOL_MISSING: no suitable CMake build program in PATH (%s, %s)", choices[0].tool, choices[1].tool),
+		"install a build program for the generator, or use --mode env to configure only the compiler environment")
 }
 
 // configureExternalCompiler 在专用工作目录和配置租约内创建编译环境，
@@ -81,7 +81,7 @@ func configureExternalCompiler(ctx context.Context, o options, opt resolve.Optio
 	// 配置目录包含工程侧可重建状态，不能与共享缓存互相包含，避免清理任一方时影响另一方。
 	// The configure directory holds rebuildable project-side state and must not overlap the shared cache, preventing cleanup of one from affecting the other.
 	if inside(opt.CacheDir, work) || inside(work, opt.CacheDir) {
-		return usageError("编译器配置目录 %q 与共享缓存重叠", work)
+		return usageError("compiler configuration directory %q overlaps the shared cache", work)
 	}
 	if err := makeCompilerDirectory(source, work); err != nil {
 		return err
@@ -106,7 +106,7 @@ func configureExternalCompiler(ctx context.Context, o options, opt resolve.Optio
 	result.Environment = dest
 	result.CC = envshim.Program(dest, "cc")
 	result.CXX = envshim.Program(dest, "c++")
-	result.ToolchainFile = filepath.Join(dest, "lib", "cmake", "cpx-toolchain.cmake")
+	result.ToolchainFile = filepath.Join(dest, "lib", "cmake", "kaede-toolchain.cmake")
 	// 仅准备工具链环境（env 模式、离线或冻结）时，不启动外部 cmake。
 	// Do not invoke external cmake when only preparing the toolchain environment (env mode, offline, or frozen).
 	if cmake.executable == "" {
@@ -195,7 +195,7 @@ func verifyCMakeCompilers(result *compilerResult) error {
 		}
 		actual := filepath.Clean(filepath.FromSlash(value))
 		if actual != want && !(runtime.GOOS == "windows" && strings.EqualFold(actual, want)) {
-			return fmt.Errorf("工程将 %s 设为 %q，预期使用 %q", key, actual, want)
+			return fmt.Errorf("the project sets %s to %q, expected %q", key, actual, want)
 		}
 		delete(expected, key)
 	}
@@ -203,7 +203,7 @@ func verifyCMakeCompilers(result *compilerResult) error {
 		return err
 	}
 	if len(expected) != 0 {
-		return fmt.Errorf("CMake 缓存未记录所选 C/C++ 编译器")
+		return fmt.Errorf("the CMake cache does not record the selected C/C++ compilers")
 	}
 	return nil
 }

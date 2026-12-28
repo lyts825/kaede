@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "02314b918f1115c5287a67a01129e0940520064437c2fbf504fc59e41c888476"
-tree-sha256 = "d359f0f0710b2d8eb1afd5f45bd385d3659f186413bdfdc92fe82d7d9b646741"
+sha256 = "3532e5ceff9c03281c09fd263cc74047c32e51b2171684f62a9880135e1b24ed"
+tree-sha256 = "d3a75d2c7061df25b3faf535e3d8ef8a24daa1de1280d445d657f474ef3e5352"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "decimal"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_decimal"
-cmake-targets = ["cpx_decimal::decimal"]
-pkg-config = ["cpx-decimal"]
+cmake-package = "kaede_decimal"
+cmake-targets = ["kaede_decimal::decimal"]
+pkg-config = ["kaede-decimal"]

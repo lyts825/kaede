@@ -34,10 +34,10 @@ version = "0.1.0"
 edition = "c++17"
 
 [dependencies]
-app = { registry = "cpx", version = "^0.1.0" }
-fs = { registry = "cpx", version = "^0.1.0" }
-task = { registry = "cpx", version = "^0.1.0" }
-embed = { registry = "cpx", version = "^0.1.0" }
+app = { registry = "kaede", version = "^0.1.0" }
+fs = { registry = "kaede", version = "^0.1.0" }
+task = { registry = "kaede", version = "^0.1.0" }
+embed = { registry = "kaede", version = "^0.1.0" }
 
 [[targets]]
 name = "wordcount"

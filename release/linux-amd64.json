@@ -16,7 +16,7 @@
     "size": 1432288,
     "sha256": "4c515280738e03a42248d2a319e45f3a138689527858a39f928edded5c83f06e",
     "source": "runtime/linux-amd64/libcpx-cxx.so",
-    "path": "cpx-runtime/libcpx-cxx.so",
+    "path": "kaede-runtime/libcpx-cxx.so",
     "provenance": "由已校验 Zig 0.14.1 归档中的 LLVM 19.1.7 libc++、libc++abi 和 libunwind 源码生成。ABI v1 与命名空间 __1，启用异常，目标为 x86_64-linux-gnu.2.17，CPU 为 baseline。"
   },
   "checksum_source": "https://ziglang.org/download/index.json",

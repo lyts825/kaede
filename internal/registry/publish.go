@@ -1,3 +1,8 @@
+// publish.go 实现传统完整索引镜像的发布流程，涵盖目录租约、历史快照归档、
+// 源码与配方对象暂存校验、原子重命名同步及发布路径重叠检测。
+// publish.go implements publishing for legacy full-index mirrors, covering directory leases, historical snapshot
+// archiving, source and recipe object staging/verification, atomic rename with sync, and output/input overlap checks.
+
 package registry
 
 import (
@@ -19,14 +24,20 @@ import (
 )
 
 // indexDocument 是传统离线仓库使用的完整索引，同一个文档包含该仓库所有包的版本和修订记录。
+// indexDocument represents the full index used by legacy offline registries, containing all package versions and revisions in one document.
 type indexDocument struct {
-	Format   int       `json:"format"`
-	Name     string    `json:"name"`
+	// 索引格式版本，当前固定为 1。 / Index format version, currently fixed at 1.
+	Format int `json:"format"`
+	// 所属仓库逻辑名称。 / Logical name of the owning registry.
+	Name string `json:"name"`
+	// 按 compareVersions 排序的全部包版本与修订记录。 / All package version and revision records sorted by compareVersions.
 	Versions []Version `json:"versions"`
 }
 
 // publishPreparedPort 在镜像目录租约内核实发布位置、版本冲突和对象完整性。
 // 先保存旧索引供历史重放，再通过重命名切换当前索引。
+// publishPreparedPort verifies destination integrity, version conflicts, and object completeness under a mirror directory lease.
+// It archives the previous index for historical replay before atomically switching the active index via rename.
 func publishPreparedPort(ctx context.Context, mirror, name string, port preparedPort) (_ string, err error) {
 	if err := os.MkdirAll(mirror, 0o755); err != nil {
 		return "", err
@@ -38,6 +49,9 @@ func publishPreparedPort(ctx context.Context, mirror, name string, port prepared
 	if !info.IsDir() {
 		return "", fmt.Errorf("ARTIFACT_UNTRUSTED: the mirror must be a regular directory")
 	}
+	// 规范化路径后获取非阻塞目录租约，并通过 OpenRoot+SameFile 防止目录在加锁前被替换。
+	// Canonicalize the path, acquire a non-blocking directory lease, and verify identity via OpenRoot+SameFile
+	// to guard against directory replacement before locking.
 	mirror, err = platform.CanonicalPath(mirror)
 	if err != nil {
 		return "", err
@@ -65,6 +79,8 @@ func publishPreparedPort(ctx context.Context, mirror, name string, port prepared
 	if err := rejectConflictingSparsePublication(mirror, name); err != nil {
 		return "", err
 	}
+	// 按父目录到子目录的顺序确保镜像布局存在，使每次新建后的父目录同步有序完成。
+	// Ensure the mirror directory layout from parent to child so parent syncs happen in order after each creation.
 	indexDir := filepath.Join("registries", name)
 	historyDir := filepath.Join(indexDir, "snapshots")
 	for _, dir := range []string{"archives", "ports", "registries", indexDir, historyDir} {
@@ -77,7 +93,9 @@ func publishPreparedPort(ctx context.Context, mirror, name string, port prepared
 	if err != nil {
 		return "", err
 	}
-	stage := ".cpx-registry-" + rand.Text()
+	// 在镜像根下创建独占随机暂存目录，无论成败都尝试清理残留暂存文件。
+	// Create an exclusive random staging directory under the mirror root and always attempt cleanup on return.
+	stage := ".kaede-registry-" + rand.Text()
 	if err := root.Mkdir(stage, 0o700); err != nil {
 		return "", err
 	}
@@ -85,6 +103,8 @@ func publishPreparedPort(ctx context.Context, mirror, name string, port prepared
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	// 必须先发布全部源码对象和配方目录，再切换 index.json，避免消费者看到悬空引用。
+	// Publish all source objects and recipe directories before switching index.json so consumers never see dangling references.
 	if err := publishMirrorObjects(root, mirror, stage, port); err != nil {
 		return "", err
 	}
@@ -92,6 +112,8 @@ func publishPreparedPort(ctx context.Context, mirror, name string, port prepared
 		return digestBytes(next), nil
 	}
 	// 用原始索引字节的摘要命名历史快照。已有同名快照时必须逐字节一致，不能覆盖损坏的历史依据。
+	// Name historical snapshots by the digest of raw index bytes; existing snapshots must match byte-for-byte
+	// and corrupted historical records must not be overwritten.
 	if len(previous) != 0 {
 		digest := digestBytes(previous)
 		file := filepath.Join(historyDir, digest+".json")
@@ -123,6 +145,8 @@ func publishPreparedPort(ctx context.Context, mirror, name string, port prepared
 
 // ensureMirrorDirectory 验证已有条目为真实目录，缺失时新建并同步父目录。
 // 调用方应按从父到子的顺序处理多级路径。
+// ensureMirrorDirectory confirms an existing entry is a real directory, or creates it and syncs its parent when missing.
+// Callers should process multi-level paths from parent to child.
 func ensureMirrorDirectory(root *os.Root, name string) error {
 	info, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -142,6 +166,8 @@ func ensureMirrorDirectory(root *os.Root, name string) error {
 
 // nextMirrorIndex 对当前和历史快照检查同一修订的内容是否一致。
 // 已收录的相同修订返回原始字节，只有新增修订才重编码完整索引。
+// nextMirrorIndex verifies revision content consistency across the current index and all historical snapshots.
+// It returns the original bytes when an identical revision already exists, re-encoding only for new revisions.
 func nextMirrorIndex(mirror, name, index, historyDir string, version Version) (previous, next []byte, err error) {
 	parser := &Store{}
 	previous, err = readRegular(mirror, index)
@@ -156,6 +182,8 @@ func nextMirrorIndex(mirror, name, index, historyDir string, version Version) (p
 	case !errors.Is(err, fs.ErrNotExist):
 		return nil, nil, err
 	}
+	// 比较同一修订时忽略 Yanked 标记，允许已撤回修订保持原内容不变，但禁止同修订号替换不同内容。
+	// Ignore Yanked when comparing a revision so yanked entries keep their original content while different content is rejected.
 	checkVersion := func(versions []Version) (bool, error) {
 		for _, prior := range versions {
 			if prior.Name != version.Name || prior.Version != version.Version || prior.Revision != version.Revision {
@@ -173,6 +201,8 @@ func nextMirrorIndex(mirror, name, index, historyDir string, version Version) (p
 	if err != nil {
 		return nil, nil, err
 	}
+	// 同时扫描全部历史快照，防止曾经发布过但已从当前索引移出的修订被不同内容复用。
+	// Also scan all historical snapshots so revisions removed from the current index cannot be reused with different content.
 	histories, err := historyNames(mirror, name)
 	if err != nil {
 		return nil, nil, err
@@ -204,6 +234,8 @@ func nextMirrorIndex(mirror, name, index, historyDir string, version Version) (p
 
 // publishMirrorObjects 先发布全部源码对象，再检查或创建配方目录。
 // 已有配方必须重新通过整树和包身份验证。
+// publishMirrorObjects publishes all source objects first, then verifies or creates the recipe directory.
+// Existing recipe directories must pass full tree and package identity verification again.
 func publishMirrorObjects(root *os.Root, mirror, stage string, port preparedPort) error {
 	for _, object := range port.objects {
 		if err := publishMirrorSourceObject(root, mirror, stage, object); err != nil {
@@ -248,6 +280,7 @@ func publishMirrorObjects(root *os.Root, mirror, stage string, port preparedPort
 		return err
 	}
 	// 从最深的子目录向上同步，确保暂存树的目录项在最终切换前都已写入。
+	// Sync directories from deepest child upward so all staged directory entries are durable before the final rename.
 	for _, dir := range slices.Backward(directories) {
 		if err := syncMirrorDirectory(root, dir); err != nil {
 			return err
@@ -257,12 +290,15 @@ func publishMirrorObjects(root *os.Root, mirror, stage string, port preparedPort
 }
 
 // publishMirrorSourceObject 按传统镜像的 archives 布局发布单个原始归档或逐文件来源。
+// publishMirrorSourceObject publishes a single raw archive or per-file source under the legacy mirror archives layout.
 func publishMirrorSourceObject(root *os.Root, mirror, stage string, object preparedSourceObject) error {
 	return publishMirrorObjectAt(root, mirror, stage, object, filepath.Join("archives", object.digest))
 }
 
 // publishMirrorObjectAt 复核目标路径下的已有对象，缺失时限量复制源文件，
 // 并重新读取暂存副本核对摘要后才发布。
+// publishMirrorObjectAt re-verifies any existing object at target, or performs a bounded copy into staging
+// and re-hashes the staged copy before renaming it into place.
 func publishMirrorObjectAt(root *os.Root, mirror, stage string, object preparedSourceObject, target string) error {
 	verify := func(name string) error {
 		file, err := openRegular(mirror, name)
@@ -278,6 +314,8 @@ func publishMirrorObjectAt(root *os.Root, mirror, stage string, object preparedS
 		}
 		return nil
 	}
+	// 已存在对象时先复核摘要，仅在目标不存在时才复制新对象，避免覆盖或掩盖损坏。
+	// Re-verify existing objects first and copy only when absent, preventing overwrites or masked corruption.
 	if err := verify(target); !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -289,6 +327,8 @@ func publishMirrorObjectAt(root *os.Root, mirror, stage string, object preparedS
 	if err != nil {
 		return errors.Join(err, source.Close())
 	}
+	// 限制读取 size+1 字节以检测复制期间源文件变大，写完后重新回读暂存副本校验摘要。
+	// Limit the read to size+1 bytes to detect source growth during copying, then re-read and hash the staged file.
 	file := filepath.Join(stage, "source")
 	if err := errors.Join(stageMirrorFile(root, file, io.LimitReader(source, size+1), 0o644), source.Close()); err != nil {
 		return err
@@ -301,6 +341,8 @@ func publishMirrorObjectAt(root *os.Root, mirror, stage string, object preparedS
 
 // renameMirrorPath 在镜像根内移动已完成的暂存内容并同步目标父目录。
 // 同步报错时新名称可能已经可见。
+// renameMirrorPath renames completed staged content inside the mirror root and syncs the target parent directory.
+// Note that the new name may already be visible if the directory sync fails.
 func renameMirrorPath(root *os.Root, old, target string) error {
 	if err := root.Rename(old, target); err != nil {
 		return err
@@ -309,6 +351,7 @@ func renameMirrorPath(root *os.Root, old, target string) error {
 }
 
 // syncMirrorDirectory 在提供目录同步的宿主上同时检查同步和关闭错误，Windows 跳过该操作。
+// syncMirrorDirectory joins sync and close errors on platforms supporting directory fsync, skipping on Windows.
 func syncMirrorDirectory(root *os.Root, name string) error {
 	if runtime.GOOS == "windows" {
 		return nil
@@ -322,6 +365,8 @@ func syncMirrorDirectory(root *os.Root, name string) error {
 
 // stageMirrorFile 独占创建暂存文件并写入完整内容，设置最终权限后同步并关闭，
 // 合并收尾阶段的错误。
+// stageMirrorFile exclusively creates a staging file, copies its full contents, sets its final mode,
+// syncs, and closes it, joining any finalization errors.
 func stageMirrorFile(root *os.Root, name string, data io.Reader, mode fs.FileMode) error {
 	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
@@ -335,6 +380,8 @@ func stageMirrorFile(root *os.Root, name string, data io.Reader, mode fs.FileMod
 
 // checkAuthorPaths 确认工作目录和镜像不位于输入目录内部。否则准备过程可能复制自身，
 // 后续修订也可能意外打包已经发布的镜像。
+// checkAuthorPaths verifies that the work and mirror paths do not lie inside any input directory,
+// preventing self-copying during staging or accidentally bundling an already published mirror in later revisions.
 func checkAuthorPaths(work, mirror string, inputs ...string) error {
 	canonicalWork, err := platform.CanonicalPath(work)
 	if err != nil {
@@ -352,6 +399,8 @@ func checkAuthorPaths(work, mirror string, inputs ...string) error {
 		if err != nil {
 			return err
 		}
+		// 拒绝软链输入，避免借由符号链接绕过后续的输出目录重叠检查。
+		// Reject symlink inputs so symbolic links cannot bypass the output-overlap check below.
 		if info.Mode()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("ARTIFACT_UNTRUSTED: input must not be a symbolic link: %s", input)
 		}
@@ -362,6 +411,8 @@ func checkAuthorPaths(work, mirror string, inputs ...string) error {
 		if err != nil {
 			return err
 		}
+		// 相对路径既不是 ".." 也不以 "../" 开头，说明目标与输入目录重合或位于其子目录内。
+		// A relative path that is neither ".." nor prefixed with "../" means the destination matches or sits inside the input directory.
 		for _, destination := range []string{canonicalWork, resolvedMirror} {
 			relative, err := filepath.Rel(dir, destination)
 			if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
@@ -374,6 +425,8 @@ func checkAuthorPaths(work, mirror string, inputs ...string) error {
 
 // canonicalMissingPath 从目标向上找到最近的已存在祖先，解析实际路径后再拼回缺失部分，
 // 用于尚未创建的镜像和输出路径。
+// canonicalMissingPath walks upward to the nearest existing ancestor, resolves its canonical path,
+// and re-appends the missing suffix for not-yet-created mirror and output paths.
 func canonicalMissingPath(name string) (string, error) {
 	name, err := filepath.Abs(name)
 	if err != nil {

@@ -1,53 +1,53 @@
 format = 2
-manifest-sha256 = '1558533be83a56097b8d9b81af8877411e288bc0d4fe44cf9fdc00768a4f51c8'
+manifest-sha256 = 'ddb2d94c66cd9a07155b3fef2e87f9531e4eec8b83e52960a84c1482bc509860'
 
 [[registry]]
-name = 'cpx'
-snapshot-sha256 = '6ad468d9c6fa87b26189cc1941889b98842de70b344772d70e9dcb6eeb5f4e40'
+name = 'kaede'
+snapshot-sha256 = '1ad001fd4745a8a6c5bbe68374d302b7b322fba110cbb3727587c568370289e6'
 kind = 'sparse'
 
 [[package]]
-id = 'cpx/app@0.1.0#1'
-archive-sha256 = '039155c63a9180e30ee96a90a87d7ea25776b0c7e2eca696a9cbe66d14cf8279'
-source-tree-sha256 = 'f3b3f332bbc6fe95677dcf32c066bfe006b1afc87bd47bd834852e81be3d35b7'
-port-tree-sha256 = '61af890902c3a42ad45e46e3b82db42a05b421d61458a3335990b12018d5200b'
-port-archive-sha256 = 'dfafd25fd578c5e4c52ea59c9877c1bff2d4651044dfc8b936ae0c0c83193b64'
+id = 'kaede/app@0.1.0#1'
+archive-sha256 = 'e2d25fc50e17481b0309fa67d2b47d2a1ca6a667416854662e523161fac4c041'
+source-tree-sha256 = '2f21a5e8382ab8bee7ff6b247f43d94256ecb22c68f431abf0f506f26eee816e'
+port-tree-sha256 = 'f82fb4323efc9f401a554000ff8c63203e074061056f173a0afe4e6802f867e1'
+port-archive-sha256 = 'b125f97f0068a54f0291b3422d6aa978b869282af3be1238da4937132135202e'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/core@0.1.0#1'
-archive-sha256 = 'deb3522a67ca00a52d510682a748b22410e669ec6c7b7745189ae0700ffee024'
-source-tree-sha256 = 'cb5f5dc173fec7f7b6b652979468a78bd7216e7e134f25e3e442f8df38c822d7'
-port-tree-sha256 = '5386cc1895d8304d3683bfa492773b97325db9423c94a58f98cbf766ab935c94'
-port-archive-sha256 = 'c0d7a4ea526e465510e7e0ccef25ef0072d21f788ea7614e4b1ca357fbb4dd09'
+id = 'kaede/core@0.1.0#1'
+archive-sha256 = '86ed6bb81a2578b81877a0232f0d92c087bcbf548fe1e0e7b9046e365b46a05e'
+source-tree-sha256 = '28b1bffb887770d3884a77bafb714b7699736ced3c106168f88fd48320a451a1'
+port-tree-sha256 = '293d7d32ce5defcb03910ff34ff62eb625492625fa4f6681f3baf92765549def'
+port-archive-sha256 = '0e87986437b005162d6e9dc1a527fa93ba2d87d674679c711de7188977b2717c'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/embed@0.1.0#1'
-archive-sha256 = 'c08c8c0e424fc487dc84a8c52c1b67421961af2c00f685a39999cecb5fd049bc'
-source-tree-sha256 = '2acea9829f3fe897af42bb83aa61debd9386f3d4661b16f223bd6f5bafc515a0'
-port-tree-sha256 = '19ba6e8b72d5d1335a130469ce47700f810214f1e55b9e1263849d0dd8f211b3'
-port-archive-sha256 = '2d01f148aa5ffd37e00b8d293ee8efdf02cdf9509a9f603ed5b309037e933389'
+id = 'kaede/embed@0.1.0#1'
+archive-sha256 = '9b2a39a78f0c102c80c92975b6fafe36cc6684ea2f41d3a1a3f3103bb8120229'
+source-tree-sha256 = '16c0f9e06c576b5469b3715605d2e0e189813c3bb0809aa45f31edab3a79c830'
+port-tree-sha256 = 'f04eaccc523e303aba7dbc3daf677bf6cf9a5d3c8611555cf5787481bfcb195f'
+port-archive-sha256 = '9671c8bba61e8f9ab20662aa2a8267754bbb7004021c2cf40ee890e98abc595e'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/fs@0.1.0#1'
-archive-sha256 = '490ea892d6ce97890906ae868af67923ac02868174259e8097e98fab371d1dec'
-source-tree-sha256 = '1853fd95bf2d14911f67db711017d43de127dd23c0106fec23751798e3a460f3'
-port-tree-sha256 = 'edeb821170cf0aa045ff90f96682333d388f6b1ec389bb1eb76913a8df50412a'
-port-archive-sha256 = '9033df2e0471ceada1d9f585bcbd49ea0b8a19b3bb2c5054fc8cfab52da3922d'
+id = 'kaede/fs@0.1.0#1'
+archive-sha256 = '020901b28d018d316cac597e46068e471529fe91402d2ba13d7f2164049df2a1'
+source-tree-sha256 = '44983b27106000fcf86adbb83bfb58fb4b27ce92596b8cb5bcf27fea7387627d'
+port-tree-sha256 = '2b7fec834b225d50dc897abacfc8c5ac792d02a81d6e3e1487c7dd75b53b3fa2'
+port-archive-sha256 = '3863fafb0720da437a846f22b52904065cff4ce7c479c7b0ae3f8cb6114e1fe9'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/task@0.1.0#1'
-archive-sha256 = 'e185dd9c7dd89e4d8d1436d52ec75de4b27bf52fd27771eb67b22d18b0d6129e'
-source-tree-sha256 = '27549dde717e577f2ab22e99c2e51c4e5871d5916a787abf4ed85002e2bc551b'
-port-tree-sha256 = '7c1d6da36d251088424b9f6a0866d02e5efae0641bc233acb0c8f1005c24d2b3'
-port-archive-sha256 = '4e78e88ef0c06b5fb57094b07417193f0edaa34af4bad053b51bed68d642c3e6'
+id = 'kaede/task@0.1.0#1'
+archive-sha256 = '8fd3ec1a98c9d4d13569288fb08f72532d9fa34452512a73a7ce5768c3b6e0be'
+source-tree-sha256 = '58ac1e61da0156b258d4dfd769878628d2578bd8806718faaa5a76e5d6a8af6c'
+port-tree-sha256 = '5f4b32fde07a6c5d0fa29c684b7c674133425e44bdbfcceadb9774d32ae08173'
+port-archive-sha256 = '841c2ff9dc27a0bfe180aaa4cf91955a5d1af448e8048117f57ec24157e01c65'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/zstd@1.5.7#5'
+id = 'kaede/zstd@1.5.7#5'
 archive-sha256 = '2d9dcffc2fc1e44ba51bc15d78a4372766b9b509de06df08730954cf925c63e0'
 source-tree-sha256 = '7db95db98759bec9e1128b7a0e8e3d7d48860544916eb6764fc08a6fbdb5b422'
 port-tree-sha256 = '2d9dda6fb6edc59c6cad746c168a7c18903912ac836867d55eeb6d8b15ef7093'
@@ -62,8 +62,8 @@ root-features = []
 selector-sha256 = '5275713ee49e500f7c0111cb0a641bf80e7e0d7c5774e270c986f7723635df4e'
 
 [[solution.edge]]
-from = 'cpx/embed@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/embed@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -71,8 +71,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/embed@0.1.0#1'
-to = 'cpx/zstd@1.5.7#5'
+from = 'kaede/embed@0.1.0#1'
+to = 'kaede/zstd@1.5.7#5'
 name = 'zstd'
 context = 'target'
 public = true
@@ -80,8 +80,8 @@ features = []
 request = '=1.5.7'
 
 [[solution.edge]]
-from = 'cpx/fs@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/fs@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -89,8 +89,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/task@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/task@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -99,7 +99,7 @@ request = '=0.1.0'
 
 [[solution.edge]]
 from = 'workspace:wordcount'
-to = 'cpx/app@0.1.0#1'
+to = 'kaede/app@0.1.0#1'
 name = 'app'
 context = 'target'
 public = false
@@ -108,7 +108,7 @@ request = '^0.1.0'
 
 [[solution.edge]]
 from = 'workspace:wordcount'
-to = 'cpx/embed@0.1.0#1'
+to = 'kaede/embed@0.1.0#1'
 name = 'embed'
 context = 'target'
 public = false
@@ -117,7 +117,7 @@ request = '^0.1.0'
 
 [[solution.edge]]
 from = 'workspace:wordcount'
-to = 'cpx/fs@0.1.0#1'
+to = 'kaede/fs@0.1.0#1'
 name = 'fs'
 context = 'target'
 public = false
@@ -126,7 +126,7 @@ request = '^0.1.0'
 
 [[solution.edge]]
 from = 'workspace:wordcount'
-to = 'cpx/task@0.1.0#1'
+to = 'kaede/task@0.1.0#1'
 name = 'task'
 context = 'target'
 public = false

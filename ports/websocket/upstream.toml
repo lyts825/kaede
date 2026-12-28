@@ -1,4 +1,4 @@
 kind = "local"
 notice = "NOTICE.library"
-include = ["include/cpx/websocket.hpp"]
+include = ["include/kaede/websocket.hpp"]
 licenses = ["NOTICE"]

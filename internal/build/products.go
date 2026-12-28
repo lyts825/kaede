@@ -1,3 +1,7 @@
+// 本文件实现构建产物的安全读取、视图摘要计算、输出目录树校验、待发布项收集与暂存写出。
+// This file implements safe product reading, view-digest computation, product-tree verification,
+// publication item collection, and staging writes.
+
 package build
 
 import (
@@ -17,6 +21,8 @@ import (
 )
 
 // pendingProduct 描述待发布文件从哪里读取、在视图中放到哪里，以及可选的权限和预期摘要。
+// pendingProduct describes a file queued for publication: its source, destination in the view,
+// and optional file mode override and expected SHA-256 digest.
 type pendingProduct struct {
 	source, destination string
 	mode                os.FileMode
@@ -24,12 +30,16 @@ type pendingProduct struct {
 }
 
 // productFile 保存视图内以斜杠分隔的相对路径、内容摘要和文件权限，供计算和验证视图使用。
+// productFile records a slash-separated view-relative path, content digest, and file permissions
+// for computing and verifying published views.
 type productFile struct {
 	path, digest string
 	mode         os.FileMode
 }
 
 // stagedProduct 将视图清单项关联到内存数据、缓存产物或已有文件，推迟到实际发布时复制。
+// stagedProduct links a productFile manifest entry to in-memory bytes, a cached artifact,
+// or an existing file path, deferring copies until publication.
 type stagedProduct struct {
 	productFile
 	source   string
@@ -39,6 +49,8 @@ type stagedProduct struct {
 
 // readProduct 只读取无特殊权限位的普通文件，打开后再次比较文件身份与模式，
 // 再从同一句柄取摘要。
+// readProduct reads only ordinary regular files without special permission bits,
+// rechecking file identity and mode after open before hashing from the same handle.
 func readProduct(file string) (string, os.FileMode, error) {
 	info, err := os.Lstat(file)
 	if err != nil {
@@ -52,6 +64,8 @@ func readProduct(file string) (string, os.FileMode, error) {
 		return "", 0, err
 	}
 	defer in.Close()
+	// 打开前后核对文件身份与模式，防范 Lstat 与 Open 之间被替换，并从同一句柄计算摘要。
+	// Confirm file identity and mode across Lstat and Open to prevent replacement, then hash the open descriptor.
 	opened, err := in.Stat()
 	if err != nil {
 		return "", 0, err
@@ -67,8 +81,11 @@ func readProduct(file string) (string, os.FileMode, error) {
 }
 
 // viewDigest 由相对路径、可执行位和内容摘要计算视图身份，其他权限位仍在核对目录时检查。
+// viewDigest computes a view identity from relative paths, executable bits, and content digests;
+// remaining permission bits are still verified against the directory tree.
 func viewDigest(files []productFile) string {
 	// 逐级比较路径分量以重现 WalkDir 的顺序，兼容引入延迟写出前生成的视图。
+	// Compare path segments component-wise to match WalkDir order and stay compatible with earlier views.
 	ordered := slices.Clone(files)
 	slices.SortFunc(ordered, func(a, b productFile) int {
 		return slices.Compare(strings.Split(a.path, "/"), strings.Split(b.path, "/"))
@@ -82,7 +99,11 @@ func viewDigest(files []productFile) string {
 
 // verifyProductTree 校验目录与预期清单完全相符，
 // 包括额外文件、意外子目录、权限变化和缺失项。
+// verifyProductTree checks that the directory tree matches the expected file list exactly,
+// rejecting extra files, unexpected subdirectories, mode drift, and missing entries.
 func verifyProductTree(ctx context.Context, root string, files []productFile) error {
+	// 同时记录所有预期文件的各级父目录，使遍历能一并拒绝多余的空子目录。
+	// Track every expected parent directory so the walk also rejects extraneous empty subdirectories.
 	wanted := make(map[string]productFile, len(files))
 	dirs := map[string]bool{".": true}
 	for _, file := range files {
@@ -118,6 +139,7 @@ func verifyProductTree(ctx context.Context, root string, files []productFile) er
 			return fmt.Errorf("build output %q does not match the verified action", file)
 		}
 		// 已匹配的文件从清单移除。遍历结束后仍存在的条目就是缺失的产物。
+		// Remove matched entries; anything remaining after the walk is a missing output.
 		delete(wanted, name)
 		return nil
 	})
@@ -132,6 +154,8 @@ func verifyProductTree(ctx context.Context, root string, files []productFile) er
 
 // collectProducts 将发布计划转换为可校验的清单。拒绝越出视图的目标路径，
 // 对预编译文件再核对锁定摘要。
+// collectProducts converts pending publication items into verifiable stagedProduct entries,
+// rejecting paths that escape root and checking pinned digests on prebuilt assets.
 func (b executor) collectProducts(ctx context.Context, root string, pending []pendingProduct) ([]stagedProduct, error) {
 	files := make([]stagedProduct, 0, len(pending))
 	for _, product := range pending {
@@ -144,6 +168,7 @@ func (b executor) collectProducts(ctx context.Context, root string, pending []pe
 		}
 		file := stagedProduct{productFile: productFile{path: filepath.ToSlash(name)}, source: product.source}
 		// 已有缓存产物可直接取元数据，复用旧视图时便无需为计算摘要额外复制文件。
+		// Read metadata directly from cached artifacts to avoid extra copies when reusing existing views.
 		if artifact := b.artifact(product.source); artifact != nil {
 			file.artifact = artifact
 			file.digest = strings.TrimPrefix(artifact.Digest(), "sha256:")
@@ -167,6 +192,8 @@ func (b executor) collectProducts(ctx context.Context, root string, pending []pe
 
 // stageProducts 在待发布目录中依次写出数据、恢复缓存产物或复制源文件。
 // 中断时由外层清理目录。
+// stageProducts populates the staging directory by writing in-memory data, materializing cached artifacts,
+// or copying source files; cleanup on failure is handled by the caller.
 func stageProducts(ctx context.Context, dir string, products []stagedProduct) error {
 	if err := makeBuildDirectory(dir); err != nil {
 		return err

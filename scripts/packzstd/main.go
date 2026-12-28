@@ -1,4 +1,5 @@
 // Command packzstd 在打包时从标准输入读取发行数据，将 zstd 字节流写到标准输出。
+// Command packzstd reads release payload data from stdin during packaging and writes a zstd stream to stdout.
 package main
 
 import (
@@ -11,6 +12,7 @@ import (
 )
 
 // main 将错误发往标准错误，避免诊断文字混入压缩包。
+// main writes errors to stderr so diagnostic text never corrupts the compressed output stream.
 func main() {
 	if err := encode(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -20,6 +22,9 @@ func main() {
 
 // encode 为工具链载荷和目录清单选择不同的窗口。清单使用较小窗口，
 // 读取清单时无需为整套工具链预留同等解压资源。
+//
+// encode picks distinct compression profiles for the toolchain payload and tree manifest.
+// The manifest uses a smaller window so readers do not need to reserve payload-sized decoder memory.
 func encode(args []string) error {
 	if len(args) != 1 || args[0] != "payload" && args[0] != "tree" {
 		return errors.New("expected one encoding profile: payload or tree")
@@ -35,5 +40,6 @@ func encode(args []string) error {
 	}
 	_, copyErr := io.CopyBuffer(writer, os.Stdin, make([]byte, 1<<20))
 	// 关闭编码器时还要写出末尾数据和校验值，输入复制和收尾的错误都需要保留。
+	// Closing the encoder flushes trailing frames and checksums, so preserve errors from both copy and close.
 	return errors.Join(copyErr, writer.Close())
 }

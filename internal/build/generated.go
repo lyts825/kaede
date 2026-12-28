@@ -1,3 +1,9 @@
+// generated.go 在原生编译前准备映射公开头、合成翻译单元和声明式生成器输出，
+// 将它们物化为内容寻址的不可变目录并管理租约与输入复核。
+// generated.go prepares mapped public headers, synthesized translation units, and declarative
+// generator outputs before native compilation, materializing them into content-addressed
+// immutable directories with lease management and input re-verification.
+
 package build
 
 import (
@@ -18,31 +24,41 @@ import (
 )
 
 // generatedPath 是生成目录在动作键中的逻辑前缀，不随工作区或缓存目录移动。
-const generatedPath = "/cpx-generated/"
+// generatedPath is the logical prefix for generated directories in action keys, independent of
+// where the workspace or cache directory resides.
+const generatedPath = "/kaede-generated/"
 
 // syntheticSource 描述由包含列表合成的翻译单元，保留它独有的宏和参与缓存计算的生成设置。
+// syntheticSource describes a translation unit synthesized from an include list, keeping its
+// own macro definitions and cache-relevant generation settings.
 type syntheticSource struct {
-	file     string
-	defines  []string
-	settings []actioncache.Setting
-	root     actioncache.ImmutableRoot
+	file     string                    // 合成源文件名 / Synthesized source file name
+	defines  []string                  // 目标级宏定义 / Target-specific macro definitions
+	settings []actioncache.Setting     // 参与编译动作键计算的生成设置 / Generation settings included in compile action keys
+	root     actioncache.ImmutableRoot // 物化后的不可变生成目录根 / Materialized immutable root directory
 }
 
 // mappedInput 记录映射头的原始位置与快照摘要，以便校验生成后源文件是否发生变化。
+// mappedInput records a mapped header's original location and snapshot digest so post-generation
+// changes to the source file can be detected.
 type mappedInput struct {
 	dir, relative, checksum string
 }
 
 // generatedInputs 汇总一批计划使用的生成目录、输入复核回调和目录租约，
 // 生命周期延续到消费方验证结束。
+// generatedInputs aggregates the generated directories, input re-check callbacks, and directory
+// leases used by a batch of plans, staying alive until downstream verification finishes.
 type generatedInputs struct {
-	inputs   []mappedInput
-	checks   []func(context.Context) error
-	roots    []actioncache.ImmutableRoot
-	releases []func() error
+	inputs   []mappedInput                 // 映射头的源路径及构建前摘要，用于构建前后复核 / Source paths and pre-build digests for mapped headers
+	checks   []func(context.Context) error // 声明式生成器登记的输入复核回调 / Input verification callbacks registered by declarative generators
+	roots    []actioncache.ImmutableRoot   // 已物化的内容寻址生成目录，发布前校验完整性 / Materialized content-addressed generated roots verified before publish
+	releases []func() error                // 各生成目录的租约释放函数，close 时逆序释放 / Lease release functions invoked in reverse order on close
 }
 
 // close 按逆序释放各生成目录的租约并合并错误，允许没有生成任务时直接调用。
+// close releases all generated directory leases in reverse order and joins any errors; safe to
+// call on a nil receiver when no generation occurred.
 func (g *generatedInputs) close() (err error) {
 	if g != nil {
 		for _, release := range slices.Backward(g.releases) {
@@ -53,6 +69,8 @@ func (g *generatedInputs) close() (err error) {
 }
 
 // readMappedHeader 在包目录约束下读取映射头，打开前后都要求是普通文件。
+// readMappedHeader reads a mapped header confined to the package directory, requiring it to be
+// a regular file both before and after opening.
 func readMappedHeader(dir, relative string) ([]byte, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -83,6 +101,8 @@ func readMappedHeader(dir, relative string) ([]byte, error) {
 }
 
 // checkSources 对比原始映射头的摘要，再运行声明式生成器登记的输入检查。
+// checkSources compares current mapped header digests against snapshots and then runs all input
+// verification callbacks registered by declarative generators.
 func (g *generatedInputs) checkSources(ctx context.Context) error {
 	if g == nil {
 		return nil
@@ -108,6 +128,8 @@ func (g *generatedInputs) checkSources(ctx context.Context) error {
 }
 
 // verify 同时检查提供数据的源文件和编译实际使用的生成目录，覆盖两者之间的变更。
+// verify checks both the source inputs and the materialized generated directories used by
+// compilation, catching mutations in either location.
 func (g *generatedInputs) verify(ctx context.Context) error {
 	if err := g.checkSources(ctx); err != nil || g == nil {
 		return err
@@ -122,6 +144,9 @@ func (g *generatedInputs) verify(ctx context.Context) error {
 
 // prepareGeneratedInputs 按需准备构建所用的映射头、合成源码和声明式生成结果，
 // 临时会话结束后仍保留生成目录的租约。
+// prepareGeneratedInputs prepares mapped headers, synthesized sources, and declarative
+// generator outputs on demand while keeping generated directory leases alive after the
+// temporary session closes.
 func prepareGeneratedInputs(ctx context.Context, opt Options, work string, plans []*plan, trace *exportTrace) (generated *generatedInputs, resultErr error) {
 	var needed bool
 	for _, p := range plans {
@@ -146,17 +171,25 @@ func prepareGeneratedInputs(ctx context.Context, opt Options, work string, plans
 	g := new(generatedInputs)
 	defer func() {
 		resultErr = errors.Join(resultErr, cache.Close(), scratch.close())
+		// 成功返回时必须保留 g 的目录租约到视图发布结束；仅在失败时提前释放。
+		// On success, keep g's directory leases alive until view publishing finishes; only release
+		// them early on error.
 		if resultErr != nil {
 			resultErr = errors.Join(resultErr, g.close())
 			generated = nil
 		}
 	}()
 	b := executor{opt: opt, stage: scratch.path, scratch: scratch, cache: cache, outputs: new(sync.Map), export: trace}
+	// unitIdentity 以目标键和源码目录标识可共享映射头与合成源码的单元。
+	// unitIdentity identifies units eligible to share mapped headers and synthesized sources by
+	// target key and source directory.
 	type unitIdentity struct{ key, dir string }
 	ready := make(map[unitIdentity]*unit)
 	for _, p := range plans {
 		for _, u := range p.units {
 			// 目标键和源码目录都相同的单元可以共享映射头与合成源码，其他生成器仍按各自计划执行。
+			// Units sharing both target key and source directory can reuse mapped headers and
+			// synthesized sources; declarative generators still run per plan.
 			if len(u.headerMap)+len(u.synthesis) != 0 {
 				key := unitIdentity{u.key, u.dir}
 				previous := ready[key]
@@ -186,6 +219,8 @@ func prepareGeneratedInputs(ctx context.Context, opt Options, work string, plans
 
 // generateUnit 将公开头映射为指定别名，并从有序的包含列表合成 C 或 C++ 源文件，
 // 宏定义留给对应编译动作。
+// generateUnit maps public headers to their declared aliases and synthesizes C/C++ source files
+// from ordered include lists, leaving macro definitions for the compile action.
 func (b executor) generateUnit(ctx context.Context, p *plan, u *unit, g *generatedInputs, base string) error {
 	if len(u.headerMap) != 0 {
 		files := make(map[string][]byte, len(u.headerMap))
@@ -222,6 +257,9 @@ func (b executor) generateUnit(ctx context.Context, p *plan, u *unit, g *generat
 		if declaration.Language == "c++" {
 			file += "pp"
 		}
+		// 合成源文件内容只含 #include 列表；目标级 Defines 留待编译动作注入，以便同一源码被不同配置复用。
+		// Synthesized sources contain only #include directives; target-level Defines are injected
+		// during compilation so identical source content can be shared across configurations.
 		var content strings.Builder
 		for _, include := range declaration.Includes {
 			fmt.Fprintf(&content, "#include \"%s\"\n", include)
@@ -252,10 +290,12 @@ func (b executor) generateUnit(ctx context.Context, p *plan, u *unit, g *generat
 
 // generateFiles 把预先计算的映射或合成结果登记为可跟踪的动作，
 // 核对返回产物后再写入按内容寻址的目录。
+// generateFiles registers precomputed mapped or synthesized outputs as a tracked action,
+// verifies the returned artifacts, and materializes them into a content-addressed directory.
 func (b executor) generateFiles(ctx context.Context, p *plan, u *unit, g *generatedInputs, base, group, kind, name string,
 	files map[string][]byte, inputs []actioncache.Input, settings []actioncache.Setting, check func(context.Context) error) (actioncache.ImmutableRoot, error) {
-	a := b.action("cpx/"+kind, kind, name, p, u, []string{name})
-	a.ToolID = "cpx-generated-inputs/v1"
+	a := b.action("kaede/"+kind, kind, name, p, u, []string{name})
+	a.ToolID = "kaede-generated-inputs/v1"
 	a.Settings, a.Inputs = settings, inputs
 	a.Features, a.ImmutableRoots = nil, nil
 	if len(inputs) != 0 && u.sourceTreeSHA256 != "" {
@@ -290,6 +330,8 @@ func (b executor) generateFiles(ctx context.Context, p *plan, u *unit, g *genera
 		return actioncache.ImmutableRoot{}, err
 	}
 	// 生成内容已在内存中确定，即使命中缓存也逐项比对，避免把不匹配的结果交给编译器。
+	// Since expected contents are already known in memory, verify every output digest even on a
+	// cache hit before exposing them to the compiler.
 	for i, file := range names {
 		if len(result.Artifacts) != len(names) || result.Artifacts[i] == nil || result.Artifacts[i].Digest() != "sha256:"+digest(string(files[file])) {
 			return actioncache.ImmutableRoot{}, fmt.Errorf("ARTIFACT_UNTRUSTED: generated output %q does not match its inputs", file)

@@ -18,15 +18,15 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "b1459996502d050573665cfaa26438bd5f1fbea928b1a08f5f2a2a75fc04bdce"
-tree-sha256 = "ba79b1506122e5a50ac05eef5457ab85419d0dad7cc737e89cc5c48ed0776acd"
+sha256 = "61d77fc5beca5ee07ef32e6dfe1026ca923de29b29a9196ddc942d4948e31ada"
+tree-sha256 = "5eefd7aea00b3f3d75147b0860589cde4c5f4e096ff11a1b72b814eaf64d513e"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-number = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+number = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "dp"
@@ -35,6 +35,6 @@ public-headers = ["include"]
 dependencies = ["core", "number"]
 
 [targets.export]
-cmake-package = "cpx_dp"
-cmake-targets = ["cpx_dp::dp"]
-pkg-config = ["cpx-dp"]
+cmake-package = "kaede_dp"
+cmake-targets = ["kaede_dp::dp"]
+pkg-config = ["kaede-dp"]

@@ -1,3 +1,7 @@
+// system_libraries.go 提供系统库名称校验以及 WASI 静态库与 Windows 系统 DLL 的白名单判断。
+// system_libraries.go provides system library name validation and allowlists
+// for WASI static libraries and Windows system DLLs.
+
 package platform
 
 import (
@@ -7,10 +11,17 @@ import (
 
 // systemLibraryName 限制系统库标识符的首字符和后续字符，
 // 排除路径分隔符及以短横线开头的选项。
+// systemLibraryName restricts the leading and subsequent characters of a system
+// library identifier, rejecting path separators and leading-dash flags.
 var systemLibraryName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]*$`)
 
 // ParseSystemLibrary 去掉可选的 sys: 前缀，验证名称字符及末尾句点。
+// 拒绝末尾句点以避免与不带尾点的名称产生歧义或被平台路径规则折叠。
 // 调用方应先检查返回的布尔值，再将名称传入链接阶段。
+// ParseSystemLibrary strips an optional sys: prefix and validates allowed
+// characters and the absence of a trailing dot (which could alias or be folded
+// by platform path rules). Callers must check the returned bool before passing
+// the name to linking.
 func ParseSystemLibrary(value string) (string, bool) {
 	value = strings.TrimPrefix(value, "sys:")
 	return value, systemLibraryName.MatchString(value) && !strings.HasSuffix(value, ".")
@@ -18,6 +29,9 @@ func ParseSystemLibrary(value string) (string, bool) {
 
 // WASISystemLibrary 只允许固定版本 WASI 系统根目录提供的静态库。
 // 模拟库在应用内实现相关接口，不授予宿主进程访问权，pthread 仅供线程目标使用。
+// WASISystemLibrary allows only static libraries supplied by the pinned WASI
+// sysroot. Emulated libraries implement their APIs inside the module without
+// granting host access, and pthread is allowed only for the threads target.
 func WASISystemLibrary(target, name string) bool {
 	if !IsWASI(target) {
 		return false
@@ -26,6 +40,9 @@ func WASISystemLibrary(target, name string) bool {
 	case "c", "m", "wasi-emulated-getpid", "wasi-emulated-mman", "wasi-emulated-process-clocks", "wasi-emulated-signal":
 		return true
 	case "pthread":
+		// 单线程 wasm32-wasip1 目标不提供线程支持，仅多线程目标允许链接 pthread。
+		// Single-threaded wasm32-wasip1 lacks threading support; only the
+		// threads target may link pthread.
 		return target == WASIThreadsTarget
 	}
 	return false
@@ -33,6 +50,9 @@ func WASISystemLibrary(target, name string) bool {
 
 // WindowsSystemDLL 忽略大小写匹配已知系统 DLL 与 API 集名称。
 // 未列入清单的依赖需要由上层继续检查。
+// WindowsSystemDLL performs a case-insensitive lookup against known Windows
+// system DLLs and API set names. Dependencies outside this list must be checked
+// by higher layers.
 func WindowsSystemDLL(name string) bool {
 	switch strings.ToLower(name) {
 	case "advapi32.dll", "bcrypt.dll", "cfgmgr32.dll", "combase.dll", "comctl32.dll", "comdlg32.dll",

@@ -1,3 +1,6 @@
+// 本文件实现按内容摘要寻址的签名证明对象（配方与回执证明）的缓存读取、获取、校验与导出暂存。
+// This file implements caching, fetching, verification, and offline staging for content-addressed signature proof objects.
+
 package registry
 
 import (
@@ -11,6 +14,7 @@ import (
 )
 
 // SignatureProofPath 将有效摘要转换成不可变签名信封的分片路径，格式无效时返回空串。
+// SignatureProofPath converts a valid digest into the sharded path for an immutable signature envelope, returning empty if invalid.
 func SignatureProofPath(digest string) string {
 	if !validDigest(digest) {
 		return ""
@@ -20,6 +24,8 @@ func SignatureProofPath(digest string) string {
 
 // signatureProof 按确切摘要读取或获取签名证明，先核对长度和内容摘要，
 // 再调用 check 验证业务主体、签名及负载。缓存命中也不能跳过检查。
+// signatureProof loads or fetches a signature proof by exact digest, checking size and content hash
+// before invoking check to verify subject, signature, and payload. Cache hits still undergo full verification.
 func (s *Store) signatureProof(name, digest string, limit int64, check func([]byte) error) ([]byte, error) {
 	path := SignatureProofPath(digest)
 	if path == "" {
@@ -38,6 +44,8 @@ func (s *Store) signatureProof(name, digest string, limit int64, check func([]by
 		}
 		return check(data)
 	}
+	// 缓存命中时同样重新执行完整校验（大小、摘要与业务验签），未命中再通过 fetchBlob 拉取并原子发布。
+	// Re-run full verification (size, digest, and business signature check) even on cache hits; fetch and atomically publish on misses.
 	if exists, err := verifyObject(dest, verify); exists || err != nil {
 		return data, err
 	}
@@ -50,6 +58,8 @@ func (s *Store) signatureProof(name, digest string, limit int64, check func([]by
 
 // rememberSignatureProof 将已取得的签名文档按原始字节摘要保存在独立对象目录，
 // 方便锁定重放和离线导出。
+// rememberSignatureProof stores a fetched signature document under its raw-byte digest in a dedicated
+// object directory to support locked replay and offline export.
 func (s *Store) rememberSignatureProof(body []byte) error {
 	digest := digestBytes(body)
 	dest := filepath.Join(s.cache, "proofs", digest)
@@ -67,6 +77,8 @@ func (s *Store) rememberSignatureProof(body []byte) error {
 
 // verifyPortSignature 如有配方证明则必须完成验签，
 // 并将签名负载与去除可变字段的版本记录逐项比对。没有证明时遵循快照的强制验签策略。
+// verifyPortSignature verifies the recipe proof whenever present and compares the signed payload
+// field-for-field against the version record with mutable fields cleared. Missing proofs follow snapshot policy.
 func (s *Snapshot) verifyPortSignature(version Version) error {
 	if version.PortProofSHA256 == "" {
 		if s.signatures.Required {
@@ -74,6 +86,8 @@ func (s *Snapshot) verifyPortSignature(version Version) error {
 		}
 		return nil
 	}
+	// 索引条目已携带配方证明时强制启用 Required，不受快照默认是否强制验签的影响。
+	// Force Required when the index entry carries a recipe proof, regardless of the snapshot's default policy.
 	policy := s.signatures
 	policy.Required = true
 	_, err := s.store.signatureProof(s.Name, version.PortProofSHA256, signedSize(maxPortProof), func(body []byte) error {
@@ -97,6 +111,8 @@ func (s *Snapshot) verifyPortSignature(version Version) error {
 
 // VerifyArtifactReceipt 独立证明必须签署 SDK 中原始回执的确切字节。未指定独立证明时，
 // 允许直接从 SDK 回执中读取签名信封。
+// VerifyArtifactReceipt requires a detached proof to sign the exact raw receipt bytes from the SDK.
+// When no detached proof digest is specified, an embedded signature envelope inside the receipt is allowed.
 func (r *Recipe) VerifyArtifactReceipt(variant, proofDigest string, data []byte) ([]byte, error) {
 	if proofDigest == "" {
 		return r.VerifyReceipt(variant, data)
@@ -104,6 +120,8 @@ func (r *Recipe) VerifyArtifactReceipt(variant, proofDigest string, data []byte)
 	if r == nil || r.snapshot == nil {
 		return nil, fmt.Errorf("ARTIFACT_UNTRUSTED: receipt proof has no registry provenance")
 	}
+	// 分离回执证明与可选的内嵌信封不同，只要锁或配方指定了 proofDigest 就必须验签且字节完全一致。
+	// Unlike an optional embedded envelope, a detached proofDigest specified by lock or recipe must verify and match byte-for-byte.
 	snapshot := r.snapshot
 	policy := snapshot.signatures
 	policy.Required = true
@@ -126,6 +144,8 @@ func (r *Recipe) VerifyArtifactReceipt(variant, proofDigest string, data []byte)
 
 // stageSignatureProof 按摘要将缓存中的证明复制到离线暂存区，写入前复核摘要，
 // 同一路径在本次导出中只写一次。
+// stageSignatureProof copies a cached proof into the offline staging directory by digest,
+// re-verifying the digest before writing and writing each path at most once per export.
 func (s *Store) stageSignatureProof(ctx context.Context, stage, digest string, staged map[string]bool) error {
 	if err := ctx.Err(); err != nil {
 		return err

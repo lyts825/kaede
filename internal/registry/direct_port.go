@@ -1,3 +1,6 @@
+// direct_port.go 实现直接依赖外置工作区配方的安全暂存、缓存恢复、变更复查与内部 Recipe 装配。
+// direct_port.go implements safe staging, cache/mirror recovery, transaction re-verification, and synthetic Recipe loading for external workspace ports of direct dependencies.
+
 package registry
 
 import (
@@ -14,25 +17,33 @@ import (
 )
 
 // directPortManifest 是直接依赖的工作区配方进入缓存后统一使用的清单名称。
+// directPortManifest is the canonical manifest filename assigned when a direct dependency's workspace port enters the cache.
 const directPortManifest = "port.toml"
 
 // errDirectPortMissing 仅表示所选路径缺失。
 // 只有这种情况允许冻结解析按已有摘要寻找替代副本。
+// errDirectPortMissing indicates solely that the selected workspace port path does not exist,
+// the only condition under which frozen resolution may fall back to a digest-matched cached or mirrored copy.
 var errDirectPortMissing = errors.New("the selected workspace port is missing")
 
 // Directory 从快照缓存根和已核实的配方树摘要推导目录，不依赖可修改的公开版本字段。
+// Directory derives the cached recipe directory from the store cache root and verified port tree digest rather than mutable public fields.
 func (recipe *Recipe) Directory() string {
 	return filepath.Join(recipe.snapshot.store.cache, "ports", recipe.version.PortTreeSHA256)
 }
 
 // preparePort 暂存并验证工作区配方。锁定的配方已经缺失时可从已验证缓存或本地镜像恢复，
 // 其他读取错误仍须报告。
+// preparePort stages and authenticates a workspace port. When a locked port is missing, it may recover from a verified cache or local mirror copy;
+// all other read errors still fail.
 func (pkg *DirectPackage) preparePort(request DirectRequest, expected *DirectPin, stage string) error {
 	dir := filepath.Join(stage, "port")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return err
 	}
 	err := stageWorkspacePort(request.Directory, request.Port, dir)
+	// 重放锁文件时若工作区原配方已删除，依次尝试从已验证缓存和本地镜像恢复固定摘要对应的副本。
+	// During lockfile replay, if the original workspace port was deleted, try restoring the pinned digest from verified cache and then local mirror.
 	if errors.Is(err, errDirectPortMissing) && expected != nil {
 		pkg.portMissing = true
 		digest := expected.PortTreeSHA256
@@ -62,6 +73,7 @@ func (pkg *DirectPackage) preparePort(request DirectRequest, expected *DirectPin
 	}
 	pin = pkg.pin.PortTreeSHA256
 	// 用配方树摘要发布缓存对象，并在最终使用前核实声明的每个配方补丁。
+	// Publish the port directory under its tree digest and verify every declared recipe patch before use.
 	err = publishWithCleanupContext(pkg.store.ctx, pkg.PortRoot, func(dir string) error {
 		return pkg.loadDirectPort(dir, pin)
 	}, func(to string) error {
@@ -80,6 +92,8 @@ func (pkg *DirectPackage) preparePort(request DirectRequest, expected *DirectPin
 
 // ConfirmWorkspacePort 发布锁文件或镜像之前重新检查工作区配方。
 // 仅当初次解析时它就已缺失且使用了已认证副本时，才允许复查时仍然缺失。
+// ConfirmWorkspacePort rechecks the workspace port before committing a lockfile or mirror.
+// Absence is tolerated only if the port was already missing during initial resolution and an authenticated copy was used.
 func (pkg *DirectPackage) ConfirmWorkspacePort() (resultErr error) {
 	if pkg.portLocation == "" {
 		return nil
@@ -108,6 +122,8 @@ func (pkg *DirectPackage) ConfirmWorkspacePort() (resultErr error) {
 
 // loadDirectPort 将实际读取的清单与扫描得到的配方树和可选锁定摘要比对，
 // 再校验包名、原始归档摘要及覆盖层，生成内部配方。
+// loadDirectPort matches the read manifest bytes against the scanned recipe tree and optional lock pin,
+// validates package name, raw archive digest, and overlays, and constructs a synthetic Recipe.
 func (pkg *DirectPackage) loadDirectPort(dir, expected string) error {
 	data, err := readMetadataFile(dir, directPortManifest, maxSparsePortManifest)
 	if err != nil {
@@ -118,6 +134,8 @@ func (pkg *DirectPackage) loadDirectPort(dir, expected string) error {
 		return err
 	}
 	manifest := entries[directPortManifest]
+	// 比对单独读取的清单原文与整树扫描结果，捕获两次读取之间的并发修改。
+	// Compare the separately read manifest bytes against the tree scan to catch concurrent modification between the two reads.
 	if manifest.Kind != fileEntry || manifest.SHA256 != digestBytes(data) {
 		return fmt.Errorf("workspace port.toml changed while authenticating its recipe tree")
 	}
@@ -142,6 +160,7 @@ func (pkg *DirectPackage) loadDirectPort(dir, expected string) error {
 	}
 	// 直接依赖的归档由指定 URL 和摘要确定。这里构造内部快照是为了复用配方补丁和缓存流程，
 	// 无需读取仓库索引。
+	// Direct dependency archives are fixed by URL and digest; this synthetic snapshot reuses patch and cache pipelines without reading a registry index.
 	snapshot := &Snapshot{Name: "@direct", store: pkg.store}
 	pkg.recipe = &Recipe{Port: port, Version: version, snapshot: snapshot, version: version,
 		strip: port.Source.StripComponents, plainTar: true, includeFiles: slices.Clone(port.Source.IncludeFiles),
@@ -156,6 +175,8 @@ func (pkg *DirectPackage) loadDirectPort(dir, expected string) error {
 
 // stageWorkspacePort 从工程根逐层打开所选路径并拒绝链接。
 // 若末级是文件则仅暂存该配方及配套输入，否则复制完整配方目录。
+// stageWorkspacePort traverses from the project root rejecting symlinks at every level.
+// A regular file leaf stages only that manifest plus companion inputs; a directory leaf copies the entire recipe directory.
 func stageWorkspacePort(base, relative, destination string) error {
 	root, err := os.OpenRoot(base)
 	if err != nil {
@@ -163,6 +184,8 @@ func stageWorkspacePort(base, relative, destination string) error {
 	}
 	defer func() { root.Close() }()
 	parts := strings.Split(relative, "/")
+	// 逐级使用受限根 Lstat 和身份核对打开子目录，确保路径中不含符号链接或挂载点替换。
+	// Walk via confined-root Lstat and identity-checked directory opens so no symlink or mountpoint swap occurs along the path.
 	for i, part := range parts {
 		info, err := root.Lstat(part)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -171,6 +194,8 @@ func stageWorkspacePort(base, relative, destination string) error {
 		if err != nil {
 			return err
 		}
+		// 仅末级常规文件走单文件配方模式；其余层级均须为真实目录。
+		// Only a regular file at the final component enters single-file recipe mode; every earlier component must be a real directory.
 		if i == len(parts)-1 && info.Mode().IsRegular() {
 			return stageWorkspacePortFile(root, part, info, destination)
 		}
@@ -196,6 +221,8 @@ func stageWorkspacePort(base, relative, destination string) error {
 
 // stageWorkspacePortFile 文件选择器只纳入指定清单和同级的 patches、overlay 目录。
 // 目录选择器则明确包含整个目录的内容。
+// stageWorkspacePortFile copies only the selected manifest file plus sibling patches and overlay directories;
+// directory selectors copy the entire recipe directory explicitly.
 func stageWorkspacePortFile(root *os.Root, location string, expected fs.FileInfo, destination string) error {
 	file, err := root.Open(location)
 	if err != nil {
@@ -233,6 +260,7 @@ func stageWorkspacePortFile(root *os.Root, location string, expected fs.FileInfo
 
 // copyWorkspacePortCompanion 核对配套目录的文件身份，
 // 再按常规配方复制规则将其内容写入新目录。
+// copyWorkspacePortCompanion verifies a companion directory's identity and copies its contents into destination using standard recipe rules.
 func copyWorkspacePortCompanion(root *os.Root, name string, expected fs.FileInfo, destination string) error {
 	dir, err := openWorkspacePortDirectory(root, name, expected)
 	if err != nil {
@@ -247,6 +275,7 @@ func copyWorkspacePortCompanion(root *os.Root, name string, expected fs.FileInfo
 
 // openWorkspacePortDirectory 在受限根内打开子目录，
 // 核对实际句柄与遍历时获取的信息是否指向同一个目录。
+// openWorkspacePortDirectory opens a subdirectory inside a confined root and verifies the handle matches the previously inspected directory identity.
 func openWorkspacePortDirectory(root *os.Root, name string, expected fs.FileInfo) (*os.Root, error) {
 	dir, err := root.OpenRoot(name)
 	if err != nil {

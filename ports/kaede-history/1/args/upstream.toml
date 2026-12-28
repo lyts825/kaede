@@ -1,0 +1,4 @@
+kind = "local"
+notice = "NOTICE.library"
+include = ["include/kaede/args.hpp"]
+licenses = ["NOTICE"]

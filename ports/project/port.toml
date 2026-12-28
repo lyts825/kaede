@@ -9,21 +9,21 @@ supports = [
 name = "project"
 version = "0.1.0"
 revision = 1
-description = "Host workspace metadata and frozen cpx commands"
+description = "Host workspace metadata and frozen kaede commands"
 license-file = "NOTICE"
 abi = "cxx"
 edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "18baad45f1fb7f6205514ca01c5090461ec1d4d814971d372f22e72857d16645"
-tree-sha256 = "58af18b5e12f79b150003eda48624b632ae15267788df1fe7e481cb7e40ff342"
+sha256 = "65f24d21464e04d5a6dbd039575b461963ceac6364e4d3ad2e55427ee6549803"
+tree-sha256 = "fef1fbf6870a3d4ca2422f0d66d348ce5a422dbd319b8583721491a6948d7be5"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-nlohmann-json = { registry = "cpx", version = "=3.12.0", public = true }
+nlohmann-json = { registry = "kaede", version = "=3.12.0", public = true }
 
 [[targets]]
 name = "project"
@@ -32,6 +32,6 @@ public-headers = ["include"]
 dependencies = ["nlohmann-json"]
 
 [targets.export]
-cmake-package = "cpx_project"
-cmake-targets = ["cpx_project::project"]
-pkg-config = ["cpx-project"]
+cmake-package = "kaede_project"
+cmake-targets = ["kaede_project::project"]
+pkg-config = ["kaede-project"]

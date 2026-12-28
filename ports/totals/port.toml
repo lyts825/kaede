@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "625ecf0abb87343abe605302732728bf231aa9712ed49c6f8e587d28de83de96"
-tree-sha256 = "11a2d77616d21187b29a4340a4f503557f2178f695f69452d0abcbaa0928a638"
+sha256 = "f32a9f98aca0cf983f79d9a1c2a2bb50a4288c77b949c8f6e42089b50a41d03f"
+tree-sha256 = "19f153d45247881ec0fb7caa93e0f1e8fc260eb6b2b7ab3ac1da74d56e50ea41"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "totals"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_totals"
-cmake-targets = ["cpx_totals::totals"]
-pkg-config = ["cpx-totals"]
+cmake-package = "kaede_totals"
+cmake-targets = ["kaede_totals::totals"]
+pkg-config = ["kaede-totals"]

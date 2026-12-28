@@ -11,21 +11,21 @@ supports = [
 name = "gen"
 version = "0.1.0"
 revision = 1
-description = "Declared input and output files for cpx build generators"
+description = "Declared input and output files for kaede build generators"
 license-file = "NOTICE"
 abi = "cxx"
 edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "378aff539896487527b63b26be9c7ec62e2cfdb089ba2053b5b8948fce4ccb39"
-tree-sha256 = "1d4b0ab8ae1708e8550107e190add3df63efa03b3fd2e314b013e332bb8de3c1"
+sha256 = "26be9850864163b20ddfc3e92e2faa4914915ebcbf78b2df8d333aa1b41c8c0a"
+tree-sha256 = "b176dad1beb330d6bbb1487def84d27bf8bed3ee40ee965c99e59b4f7efdc5dc"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "gen"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_gen"
-cmake-targets = ["cpx_gen::gen"]
-pkg-config = ["cpx-gen"]
+cmake-package = "kaede_gen"
+cmake-targets = ["kaede_gen::gen"]
+pkg-config = ["kaede-gen"]

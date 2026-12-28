@@ -16,17 +16,17 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "124d13651b29219fe8ef10b85e0c80adc3d331b43d6303121566032c60d3471e"
-tree-sha256 = "71a833170a32b52ee05889cd6476d6a567cb8ed0f590217beb79974293c3aac2"
+sha256 = "7ea6faf993cc8666c082cf423f30f635c8d9a3f7a2181665896456e8c033f17c"
+tree-sha256 = "9de5f56e17cfb48291f249efda994883410b83372a03f7bd906262eec204a199"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-url = { registry = "cpx", version = "=0.1.0", public = true }
-cpp-httplib = { registry = "cpx", version = "=0.70.0", public = true }
-mbedtls = { registry = "cpx", version = "=4.1.2", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+url = { registry = "kaede", version = "=0.1.0", public = true }
+cpp-httplib = { registry = "kaede", version = "=0.70.0", public = true }
+mbedtls = { registry = "kaede", version = "=4.1.2", public = true }
 
 [[targets]]
 name = "http"
@@ -41,6 +41,6 @@ public-defines = ["WIN32_LEAN_AND_MEAN", "NOMINMAX"]
 system-libraries = ["crypt32"]
 
 [targets.export]
-cmake-package = "cpx_http"
-cmake-targets = ["cpx_http::http"]
-pkg-config = ["cpx-http"]
+cmake-package = "kaede_http"
+cmake-targets = ["kaede_http::http"]
+pkg-config = ["kaede-http"]

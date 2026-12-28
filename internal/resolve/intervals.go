@@ -1,24 +1,34 @@
+// intervals.go 提供基于左闭右开候选编号区间的集合运算，供 PubGrub 约束传播使用。
+// intervals.go implements set operations over half-open candidate rank intervals for PubGrub constraint propagation.
+
 package resolve
 
 import "math"
 
 // versionInterval 用左闭右开区间表示同一个包的连续候选编号。每个来源按版本和修订排列，
 // 预发布排除、多个修订或组合约束可能把满足条件的编号分成多段。编号 0 表示不选该包。
+// versionInterval represents a half-open range [lo, hi) of contiguous candidate ranks for one package.
+// Prerelease filtering, multiple revisions, or combined constraints may split matching ranks into multiple spans; rank 0 denotes absence.
 type versionInterval struct{ lo, hi int }
 
 // versionSet 由按起点升序排列的互不相交区间组成，相邻区间在构造时合并。
 // 后续包含判断依赖这一约定，无需逐个枚举版本。
+// versionSet is a sorted slice of disjoint versionInterval spans with adjacent ranges merged on construction,
+// allowing membership and set operations without enumerating individual versions.
 type versionSet []versionInterval
 
 // allVersions 保留尚未加入候选表的编号，使已有约束取补集时也能涵盖后续发现的来源。
+// allVersions spans ranks not yet added to the catalog so complements of existing constraints also cover later-discovered sources.
 var allVersions = versionSet{{0, math.MaxInt}}
 
 // exactVersion 用长度为 1 的区间表示一次确定的选择。
+// exactVersion constructs a singleton interval representing a single concrete candidate rank.
 func exactVersion(rank int) versionSet {
 	return versionSet{{rank, rank + 1}}
 }
 
 // contains 只需检查首个右端点大于待查编号的区间，之后的区间起点只会更大。
+// contains checks only the first interval whose upper bound exceeds rank, since all subsequent intervals start even higher.
 func (s versionSet) contains(rank int) bool {
 	for _, span := range s {
 		if rank < span.hi {
@@ -30,6 +40,7 @@ func (s versionSet) contains(rank int) bool {
 
 // intersection 同步扫描两组有序区间，保留非空交集。先耗尽哪段就推进哪侧，
 // 右端相同则同时推进。
+// intersection sweeps both sorted interval slices in lockstep, emitting non-empty overlaps and advancing whichever span ends first (or both on ties).
 func (s versionSet) intersection(other versionSet) versionSet {
 	var result versionSet
 	for i, j := 0, 0; i < len(s) && j < len(other); {
@@ -49,6 +60,7 @@ func (s versionSet) intersection(other versionSet) versionSet {
 
 // complement 从编号 0 起收集各区间间的空隙，最后补上末段之后的范围。
 // 空集的补集自然包含“不选该包”这一状态。
+// complement collects gaps starting from rank 0 through math.MaxInt; the complement of the empty set naturally includes absence (rank 0).
 func (s versionSet) complement() versionSet {
 	var result versionSet
 	lo := 0
@@ -65,6 +77,7 @@ func (s versionSet) complement() versionSet {
 }
 
 // subsetOf 检查每一段是否被另一集合中的一整段覆盖。已越过的区间无需回看。
+// subsetOf reports whether every span in s is wholly contained within a single span of other, scanning monotonically without backtracking.
 func (s versionSet) subsetOf(other versionSet) bool {
 	for _, span := range s {
 		for len(other) > 0 && other[0].hi <= span.lo {
@@ -78,6 +91,7 @@ func (s versionSet) subsetOf(other versionSet) bool {
 }
 
 // overlaps 只判断两集合是否有共同候选，遇到首个重叠区间即可停止，无需分配交集。
+// overlaps reports whether two version sets share at least one rank, returning on the first overlap without allocating an intersection slice.
 func (s versionSet) overlaps(other versionSet) bool {
 	for len(s) > 0 && len(other) > 0 {
 		a, b := s[0], other[0]

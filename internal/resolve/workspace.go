@@ -1,3 +1,7 @@
+// workspace.go 加载工作区成员与本地路径依赖，展开求解任务并计算仅覆盖求解输入的摘要哈希。
+// workspace.go loads workspace members and local path dependencies, expands resolution jobs,
+// and computes a deterministic hash covering resolution inputs only.
+
 package resolve
 
 import (
@@ -15,22 +19,33 @@ import (
 // workspace 保存一次求解所见的工作区。members 是可作为根的成员，
 // locals 还包括按路径引入的包。
 // rows 是平台与特性组合，jobs 将每行展开到适用的根目标。
+// workspace captures the workspace snapshot seen by a resolution run. members are root-eligible
+// workspace packages, locals additionally includes path dependencies, rows are host/target/feature
+// combinations, and jobs expands each row across applicable root targets.
 type workspace struct {
 	root     string
 	manifest *model.Manifest
-	members  map[string]*localPackage
-	locals   map[string]*localPackage
-	rows     []model.ResolveTarget
-	jobs     []job
-	hash     string
-	sdk      map[string]*model.PrebuiltPackage
-	sdkHold  func(func() error)
+	// members 与 locals 均以 cleanPath 规范化后的绝对目录为键；locals 包含 members 及传递路径依赖。
+	// Both members and locals are keyed by canonical absolute directories; locals includes members and transitive path deps.
+	members map[string]*localPackage
+	locals  map[string]*localPackage
+	rows    []model.ResolveTarget
+	jobs    []job
+	// hash 为仅覆盖求解输入的 SHA-256（小写十六进制），不受构建参数或非声明本机行影响。
+	// hash is the lowercase hex SHA-256 over resolution inputs only, independent of build flags or implicit host rows.
+	hash    string
+	sdk     map[string]*model.PrebuiltPackage
+	sdkHold func(func() error)
 }
 
 // localPackage 将清单和所在目录关联。路径依赖可以暂存加载错误，
 // 直到实际选中该来源时再报告。
 // 归档内的包还记录所属归档，限制相对路径可访问的范围。
+// localPackage pairs a manifest with its directory. Path dependencies may defer load errors until
+// actually selected, and archived packages record their owning archive to confine relative paths.
 type localPackage struct {
+	// id 取 "workspace:<name>"、"workspace:"（虚拟根）、"path:<rel>" 或 "<archiveOwner>/path:<rel>"。
+	// id is "workspace:<name>", "workspace:" (virtual root), "path:<rel>", or "<archiveOwner>/path:<rel>".
 	id           string
 	dir          string
 	manifest     *model.Manifest
@@ -40,6 +55,8 @@ type localPackage struct {
 }
 
 // job 表示一个根目标在一行矩阵条件下的求解任务。domain 由工作区包和目标名共同确定。
+// job represents a resolution task for one root target under one matrix row; domain combines
+// the workspace package ID and target name.
 type job struct {
 	domain string
 	root   *localPackage
@@ -49,6 +66,8 @@ type job struct {
 
 // loadWorkspace 将拟提交的清单与其余磁盘文件组成工作区快照，检查成员、共享依赖和环境选择。
 // 随后枚举任务并计算只覆盖求解输入的摘要。
+// loadWorkspace builds a workspace snapshot from the pending manifest bytes and on-disk members,
+// validates members, inherited dependencies, and environments, enumerates jobs, and hashes resolution inputs.
 func loadWorkspace(root string, data []byte, edit *manifestEdit) (*workspace, error) {
 	manifest, err := model.ParseManifest(data)
 	if err != nil {
@@ -75,6 +94,7 @@ func loadWorkspace(root string, data []byte, edit *manifestEdit) (*workspace, er
 		}
 		var m *model.Manifest
 		// 成员可能正由 add、remove 或迁移命令编辑。优先使用暂存内容，避免把新锁解到旧清单上。
+		// Prefer staged edits from add/remove/migration so the new lock matches pending manifests.
 		if edit := edit.find(relative(root, filepath.Join(dir, "kaede.toml"))); edit != nil {
 			m, err = model.ParseManifest(edit.after)
 		} else {
@@ -100,6 +120,8 @@ func loadWorkspace(root string, data []byte, edit *manifestEdit) (*workspace, er
 		}
 		w.members[dir] = &localPackage{id: "workspace:" + m.Package.Name, dir: dir, manifest: m}
 	}
+	// 校验工作区成员包名全局唯一，并把全部成员纳入 locals 后再递归展开路径依赖。
+	// Ensure workspace member names are unique and register all members in locals before expanding paths.
 	memberNames := make(map[string]string)
 	for _, dir := range sortedKeys(w.members) {
 		pkg := w.members[dir]
@@ -123,6 +145,7 @@ func loadWorkspace(root string, data []byte, edit *manifestEdit) (*workspace, er
 	}
 	// 没有显式矩阵时按当前主机生成运行所需的默认行。
 	// 只有清单实际声明的行进入摘要，避免隐式的本机值改变工程身份。
+	// Synthesize a default host row when none is declared, but hash only explicitly declared rows.
 	w.rows = slices.Clone(manifest.Workspace.ResolveTargets)
 	if len(w.rows) == 0 {
 		w.rows = []model.ResolveTarget{{Target: model.HostTarget()}}
@@ -175,6 +198,7 @@ func loadWorkspace(root string, data []byte, edit *manifestEdit) (*workspace, er
 		return strings.Compare(canonical(a.row), canonical(b.row))
 	})
 	// 对显式按 profile 求解的旧工程保留原有摘要规则。
+	// Preserve legacy hashing rules for projects explicitly solving by profile.
 	legacyProfile := slices.ContainsFunc(w.rows, func(row model.ResolveTarget) bool {
 		return row.Conditions["profile"] != ""
 	})
@@ -192,6 +216,7 @@ func loadWorkspace(root string, data []byte, edit *manifestEdit) (*workspace, er
 	}
 	slices.Sort(members)
 	// 包和成员以相对路径标识。对无序输入排序后再编码，使工程搬迁或遍历顺序不影响锁。
+	// Key packages and members by sorted relative paths so relocation or map order never alters the hash.
 	hashable := struct {
 		Policy        int
 		Rows          []model.ResolveTarget
@@ -217,6 +242,8 @@ func loadWorkspace(root string, data []byte, edit *manifestEdit) (*workspace, er
 }
 
 // loadPaths 沿继承和覆盖后的声明查找路径依赖。开发依赖只从工作区成员继续展开。
+// loadPaths discovers path dependencies after inheritance and overrides, expanding dev dependencies
+// only from workspace members.
 func (w *workspace) loadPaths(pkg *localPackage) {
 	entriesByKind := []map[string]model.Dependency{pkg.manifest.Dependencies, pkg.manifest.BuildDependencies}
 	if w.members[pkg.dir] != nil {
@@ -235,6 +262,8 @@ func (w *workspace) loadPaths(pkg *localPackage) {
 }
 
 // loadPath 缓存本地包并递归加载子路径。递归前先登记路径，避免环形引用造成无限递归。
+// loadPath caches a local package and recursively loads its path dependencies, registering the
+// entry before recursing to prevent infinite loops on path cycles.
 func (w *workspace) loadPath(dir, name string) {
 	path, err := cleanPath(dir, name)
 	if err != nil || w.locals[path] != nil {
@@ -253,6 +282,8 @@ func (w *workspace) loadPath(dir, name string) {
 	if p.err == nil {
 		p.err = w.checkInheritedDependencies(p)
 	}
+	// 先登记 locals 再递归加载子路径依赖，避免路径环导致无限递归。
+	// Register in locals before recursing so path cycles terminate safely.
 	w.locals[path] = p
 	if p.err == nil {
 		w.loadPaths(p)
@@ -261,6 +292,8 @@ func (w *workspace) loadPath(dir, name string) {
 
 // checkInheritedDependencies 仅允许工作区成员引用根清单已声明的共享依赖，
 // 外部路径包不能借用消费方的配置。
+// checkInheritedDependencies permits only workspace members to inherit dependencies declared in
+// [workspace.dependencies], preventing external path packages from borrowing consumer config.
 func (w *workspace) checkInheritedDependencies(pkg *localPackage) error {
 	member := w.members[pkg.dir] != nil
 	tables := []map[string]model.Dependency{pkg.manifest.Dependencies, pkg.manifest.BuildDependencies}
@@ -285,6 +318,8 @@ func (w *workspace) checkInheritedDependencies(pkg *localPackage) error {
 
 // inherit 返回合并后的声明及解释相对路径的基准目录。共享来源写在根清单中，
 // 因此从根目录解析。
+// inherit merges a workspace-inherited dependency with its root declaration and returns the
+// workspace root as the base directory for resolving relative paths.
 func (w *workspace) inherit(name string, dependency model.Dependency, dir string) (model.Dependency, string) {
 	if !dependency.Workspace {
 		return dependency, dir
@@ -294,6 +329,8 @@ func (w *workspace) inherit(name string, dependency model.Dependency, dir string
 }
 
 // override 应用根级覆盖。替换来源时清除与新来源冲突的字段，单独指定版本时保留原位置。
+// override applies root-level dependency overrides, clearing conflicting source fields when
+// replacing the source while preserving the original location for version-only overrides.
 func (w *workspace) override(name string, d model.Dependency, dir string) (model.Dependency, string, bool) {
 	o, ok := w.manifest.Overrides[name]
 	if !ok {
@@ -316,6 +353,8 @@ func (w *workspace) override(name string, d model.Dependency, dir string) (model
 }
 
 // appliesToRoot 预判包是否在当前平台上至少有一个潜在的根目标，稍后再根据完整特性筛选。
+// appliesToRoot checks whether a manifest has at least one potentially applicable root target on
+// the row's platform before full feature filtering.
 func appliesToRoot(m *model.Manifest, row model.ResolveTarget) bool {
 	return supported(m, row.Host, row.Target, row.Conditions) && slices.ContainsFunc(m.Targets, func(target model.Target) bool {
 		return potentialTarget(target.When, row.Host, row.Target, row.Conditions)
@@ -325,6 +364,8 @@ func appliesToRoot(m *model.Manifest, row model.ResolveTarget) bool {
 // jobsForRow 按成员各自声明的特性展开可用目标。
 // 行中请求的每个特性至少要由一个适用成员声明，
 // 不要求所有成员提供相同的特性集。
+// jobsForRow expands applicable root targets for a matrix row using each member's declared
+// features. Every feature requested by the row must be declared by at least one applicable member.
 func (w *workspace) jobsForRow(row model.ResolveTarget, selectedPackage string) ([]job, error) {
 	var jobs []job
 	_, requested := rowFeatures(row)
@@ -334,6 +375,10 @@ func (w *workspace) jobsForRow(row model.ResolveTarget, selectedPackage string) 
 		if !appliesToRoot(pkg.manifest, row) {
 			continue
 		}
+		// 即使按 selectedPackage 过滤目标，也先收集所有适用成员声明的特性，
+		// 使共享矩阵行中的跨成员根特性仍能通过声明检查。
+		// Collect declared features across all applicable members even when filtering by selectedPackage
+		// so cross-member root features in shared rows still validate.
 		defaults, rootRequested := rootFeatures(pkg.manifest, row)
 		for _, name := range rootRequested {
 			declared[name] = true
@@ -361,6 +406,8 @@ func (w *workspace) jobsForRow(row model.ResolveTarget, selectedPackage string) 
 
 // active 依次使用显式目标、工作区默认目标和当前主机选择任务。
 // 第二个返回值标明是否使用临时行，调用方不能把临时结果写回共享锁。
+// active selects resolution jobs using explicit target, workspace default target, or current host
+// in order. The boolean return reports whether a temporary row was used (which must not overwrite the lock).
 func (w *workspace) active(opt Options, allowTemporary bool) ([]job, bool, error) {
 	target := opt.Target
 	host := model.HostTarget()
@@ -386,10 +433,11 @@ func (w *workspace) active(opt Options, allowTemporary bool) ([]job, bool, error
 	if err != nil && opt.CrossCompile && host != target &&
 		!slices.ContainsFunc(w.rows, func(r model.ResolveTarget) bool { return r.Host == host && r.Target == target }) {
 		if opt.Locked || opt.Frozen {
-			return nil, false, fmt.Errorf("%w（请在 workspace.resolve-targets 声明 host = %q, target = %q 后运行 kaede lock）", err, host, target)
+			return nil, false, fmt.Errorf("%w (declare host = %q, target = %q in workspace.resolve-targets, then run kaede lock)", err, host, target)
 		}
 		// 交叉构建可沿用目标平台原生行的特性，但构建工具必须在实际主机上运行。
 		// 这个临时组合不能覆盖原生锁。
+		// Cross-compilation may inherit features from the target's native row while running build tools on host.
 		if native, _, nativeErr := w.activeRow(target, target, opt, allowTemporary); nativeErr == nil {
 			selected, temporary, err = native, true, nil
 			selected.Host = host
@@ -398,9 +446,10 @@ func (w *workspace) active(opt Options, allowTemporary bool) ([]job, bool, error
 	if err != nil && opt.LocalMSVC && host == model.WindowsTarget && target == model.MSVCTarget &&
 		!slices.ContainsFunc(w.rows, func(r model.ResolveTarget) bool { return r.Host == host && r.Target == target }) {
 		if opt.Locked || opt.Frozen {
-			return nil, false, fmt.Errorf("%w（请在 workspace.resolve-targets 声明 %s 后运行 kaede lock，或使用 --compiler default）", err, target)
+			return nil, false, fmt.Errorf("%w (declare %s in workspace.resolve-targets, then run kaede lock, or use --compiler default)", err, target)
 		}
 		// 本机 VS 可以沿用 Windows 行的特性，改用 MSVC ABI 单独求解。
+		// Local MSVC builds can reuse the native Windows row's features while solving under the MSVC ABI.
 		if native, _, nativeErr := w.activeRow(host, host, opt, allowTemporary); nativeErr == nil {
 			selected, temporary, err = native, true, nil
 			selected.Target = target
@@ -410,6 +459,8 @@ func (w *workspace) active(opt Options, allowTemporary bool) ([]job, bool, error
 		return nil, false, err
 	}
 	candidates := w.jobs
+	// 临时行需重新展开目标；启用 AllFeatures 时只展开所选成员的作业，避免误展开其他成员。
+	// Re-expand jobs for temporary rows; scope AllFeatures to the selected member when specified.
 	if temporary {
 		selectedPackage := ""
 		if opt.AllFeatures {
@@ -439,11 +490,17 @@ func (w *workspace) active(opt Options, allowTemporary bool) ([]job, bool, error
 
 // packageInputs 提取会影响求解的包字段。源码列表和编译参数通常只影响构建缓存，
 // 不应迫使依赖重新求解。显式按 profile 求解的旧矩阵另保留相应条件边。
+// packageInputs extracts manifest fields that affect dependency resolution, excluding build-only
+// settings like source lists and compiler flags. Legacy profile-matrix projects retain profile edges.
 func packageInputs(m *model.Manifest, legacyProfile bool) any {
+	// platformInput 表示参与求解摘要的目标级平台条件依赖。
+	// platformInput represents a target-level conditional dependency included in the input hash.
 	type platformInput struct {
 		When         map[string]string
 		Dependencies []string
 	}
+	// targetInput 表示参与求解摘要的目标结构与导出设置。
+	// targetInput represents target metadata and export settings included in the input hash.
 	type targetInput struct {
 		Name, Kind            string
 		When                  map[string]string
@@ -480,6 +537,7 @@ func packageInputs(m *model.Manifest, legacyProfile bool) any {
 
 // supported 未声明 supports 时默认允许。声明多组条件时组间取或，
 // 每组内部的条件全部满足才算命中。
+// supported returns true when supports is omitted, or when any declared condition group matches completely.
 func supported(m *model.Manifest, host, target string, conditions map[string]string) bool {
 	if len(m.Supports) == 0 {
 		return true
@@ -494,6 +552,8 @@ func supported(m *model.Manifest, host, target string, conditions map[string]str
 
 // cleanPath 依据声明目录取得绝对路径，能够解析链接时使用实际位置。
 // 这里仅用于识别和合并路径，访问权限及目录边界由使用方检查。
+// cleanPath resolves path relative to base into an absolute canonical path (following symlinks when
+// possible) for identity and deduplication; callers enforce boundary and permission checks.
 func cleanPath(base, path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(base, path)
@@ -506,6 +566,7 @@ func cleanPath(base, path string) (string, error) {
 }
 
 // relative 优先返回工作区相对路径，跨卷等无法相对化的情况保留原路径，统一改用斜杠。
+// relative returns a slash-separated path relative to root when possible, falling back to the original path.
 func relative(root, path string) string {
 	if rel, err := filepath.Rel(root, path); err == nil {
 		return filepath.ToSlash(rel)
@@ -514,6 +575,7 @@ func relative(root, path string) string {
 }
 
 // sortedKeys 排序字符串键以固定工作区遍历和错误报告顺序。
+// sortedKeys returns sorted map keys for deterministic traversal and error reporting.
 func sortedKeys[V any](values map[string]V) []string {
 	keys := make([]string, 0, len(values))
 	for key := range values {
@@ -524,6 +586,7 @@ func sortedKeys[V any](values map[string]V) []string {
 }
 
 // unique 在副本上排序去重，避免修改清单或调用方共享的切片。
+// unique returns a sorted, deduplicated copy without mutating the caller's slice.
 func unique(values []string) []string {
 	result := append([]string{}, values...)
 	slices.Sort(result)
@@ -531,8 +594,10 @@ func unique(values []string) []string {
 }
 
 // canonical 将内部可序列化的值编码为稳定文本，用于比较选择条件和计算输入摘要。
+// canonical JSON-encodes an internal value into a stable string for comparison and hashing.
 func canonical(value any) string {
 	// 参与求解的字段都有明确的 JSON 编码，且不含自定义序列化方法。
+	// All resolution input fields have deterministic JSON encodings without custom marshalers.
 	encoded, _ := json.Marshal(value)
 	return string(encoded)
 }

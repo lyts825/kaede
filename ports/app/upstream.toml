@@ -1,3 +1,3 @@
 kind = "local"
-include = ["include/cpx/app.h", "include/cpx/app.hpp"]
+include = ["include/kaede/app.h", "include/kaede/app.hpp"]
 licenses = ["NOTICE"]

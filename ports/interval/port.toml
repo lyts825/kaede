@@ -18,16 +18,16 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "b5c3a367c5fca5a1752063f6a0c10d77136071e18e15a42503f6014525bf2ddf"
-tree-sha256 = "3a4d9af805f3bea3dab156e6f278da67c00e97ed2fafb994abb8ea9aa27aa8e0"
+sha256 = "c281a0a82f505ec41b94a5b3ffc353d592f120041b0ef38e04018c9097aac5a6"
+tree-sha256 = "fd15a398b8b3f834baf940f13d49ddf94a472945e3b71696d9007bde90e0bbfc"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-number = { registry = "cpx", version = "=0.1.0", public = true }
-algo = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+number = { registry = "kaede", version = "=0.1.0", public = true }
+algo = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "interval"
@@ -36,6 +36,6 @@ public-headers = ["include"]
 dependencies = ["core", "number", "algo"]
 
 [targets.export]
-cmake-package = "cpx_interval"
-cmake-targets = ["cpx_interval::interval"]
-pkg-config = ["cpx-interval"]
+cmake-package = "kaede_interval"
+cmake-targets = ["kaede_interval::interval"]
+pkg-config = ["kaede-interval"]

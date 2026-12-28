@@ -1,3 +1,6 @@
+// modules.go 编排 C++20 模块的准备、BMI（PCM）预编译、持久化保留、对象文件编译及 Zig Clang 前端调用。
+// modules.go orchestrates C++20 module preparation, BMI (PCM) precompilation, content-addressed retention, module object compilation, and Zig Clang frontend invocations.
+
 package build
 
 import (
@@ -18,24 +21,27 @@ import (
 
 // builtModule 关联模块声明、构建任务和二进制模块接口（BMI）。
 // 分别记录构建前的源码摘要与导出用预处理接口摘要，供发布前复核。
+// builtModule links a module declaration, its build task, and its compiled BMI artifact, recording pre-build source and SDK interface digests for verification before publishing.
 type builtModule struct {
-	provider     *moduleUnit
-	input        actioncache.Input
-	task         *nativeTask
-	verifyInputs func() error
-	sourceSHA256 string
-	sdkSource    string
-	sdkSHA256    string
+	provider     *moduleUnit       // 扫描得到的模块提供者记录 / Discovered module provider record
+	input        actioncache.Input // 指向已保留的稳定 PCM 路径及其逻辑路径 / Retained stable PCM path and its logical path
+	task         *nativeTask       // 对应的原生 BMI 构建任务 / Associated native BMI build task
+	verifyInputs func() error      // 复核编译该 BMI 时跟踪到的全部输入文件 / Re-verifies all tracked inputs used to compile this BMI
+	sourceSHA256 string            // 动作执行前读取的源码摘要 / Source file digest captured before action execution
+	sdkSource    string            // 导出 SDK 时生成的预处理接口文件路径 / Preprocessed interface path produced for SDK export
+	sdkSHA256    string            // 导出 SDK 预处理接口的内容摘要（不含 sha256: 前缀）/ Digest of the SDK preprocessed interface without sha256: prefix
 }
 
 // moduleReferences 将导入的 BMI 同时表示为缓存输入、实际编译参数及用于计算动作键的逻辑参数。
+// moduleReferences represents imported BMIs as cache inputs, physical compile flags, and logical flags used for action keys.
 type moduleReferences struct {
-	inputs          []actioncache.Input
-	actual, logical []string
+	inputs          []actioncache.Input // 传递导入的 BMI 缓存输入列表 / Transitively imported BMI cache inputs
+	actual, logical []string            // 与 inputs 逐项对应的 -fmodule-file= 参数，前者用于执行、后者用于动作键 / Parallel -fmodule-file= flags for execution and action keys
 }
 
 // moduleSource 用构建单元与文件路径共同查找扫描记录，
 // 同一份源码在不同目标下可能有不同的模块依赖。
+// moduleSource looks up the scanned module record by build unit and path because the same source may have different module dependencies across targets.
 func (p *plan) moduleSource(u *unit, source string) *moduleUnit {
 	if p.modules == nil {
 		return nil
@@ -45,6 +51,7 @@ func (p *plan) moduleSource(u *unit, source string) *moduleUnit {
 
 // moduleReferences 递归收集直接和间接导入的模块。按依赖优先的顺序去重，
 // 保证两组参数与输入逐项对应。
+// moduleReferences recursively collects direct and transitive module imports in deduplicated dependency-first order so inputs and both flag slices stay aligned.
 func (p *plan) moduleReferences(record *moduleUnit) moduleReferences {
 	var refs moduleReferences
 	if record == nil {
@@ -73,6 +80,7 @@ func (p *plan) moduleReferences(record *moduleUnit) moduleReferences {
 }
 
 // moduleBuildCandidate 只要有一个计划可能使用模块，就需要在常规编译之前安排模块准备阶段。
+// moduleBuildCandidate reports whether any plan may use C++ modules and therefore requires the module preparation phase before normal compilation.
 func moduleBuildCandidate(plans []*plan) bool {
 	return slices.ContainsFunc(plans, modulePlanCandidate)
 }
@@ -80,6 +88,7 @@ func moduleBuildCandidate(plans []*plan) bool {
 // prepareModules 先准备配置头并解析模块提供者，再为各接口建立 BMI 任务。
 // 每个任务只显式等待直接导入的 BMI，传递依赖由任务图保证。
 // 返回值汇总执行过的任务是否全部命中。
+// prepareModules prepares generated headers, discovers module providers, and schedules BMI tasks. Each task depends only on direct imports while transitive ordering follows the DAG. Returns whether all executed tasks hit the cache.
 func (b executor) prepareModules(ctx context.Context, plans []*plan) (bool, error) {
 	if err := b.scratch.prepare(); err != nil {
 		return false, err
@@ -93,6 +102,8 @@ func (b executor) prepareModules(ctx context.Context, plans []*plan) (bool, erro
 		}
 	}
 	if b.opt.SyncOnly {
+		// 仅同步模式下直接写出生成头，不执行配置探测动作。
+		// In sync-only mode, write generated headers directly without running configure probe actions.
 		work := filepath.Join(b.opt.Root, ".kaede", "work")
 		if err := syncGeneratedHeaders(ctx, b.opt, work, plans, make(map[string]string)); err != nil {
 			return false, err
@@ -101,6 +112,8 @@ func (b executor) prepareModules(ctx context.Context, plans []*plan) (bool, erro
 		return false, err
 	}
 	var tasks []*nativeTask
+	// 配置头就绪后，逐计划扫描模块依赖图、校验预编译 SDK 模块身份，并建立 BMI 构建任务。
+	// Once generated headers are ready, scan each plan's module graph, verify prebuilt SDK module identity, and create BMI tasks.
 	for i, p := range plans {
 		if !modulePlanCandidate(p) {
 			continue
@@ -122,6 +135,7 @@ func (b executor) prepareModules(ctx context.Context, plans []*plan) (bool, erro
 			}
 		}
 		// 扫描结果已按依赖优先排序，所以创建当前任务时可以直接引用先前登记的提供者。
+		// Graph order is dependency-first, so direct provider tasks are already registered when wiring edges.
 		for _, provider := range graph.order {
 			if provider.provides == "" {
 				continue
@@ -153,6 +167,7 @@ func (b executor) prepareModules(ctx context.Context, plans []*plan) (bool, erro
 
 // verifyModuleInputs 在发布前再次检查模块源码和动作记录的输入，
 // 防止构建期间的修改混入同一批产物。
+// verifyModuleInputs re-verifies module interface sources and recorded action inputs before publishing to prevent concurrent workspace edits from mixing into artifacts.
 func verifyModuleInputs(plans []*plan) error {
 	for _, p := range plans {
 		if p.modules == nil {
@@ -183,6 +198,7 @@ func verifyModuleInputs(plans []*plan) error {
 
 // checkSDKModuleIdentity 将实际扫描到的模块名和公开性与预编译 SDK 声明逐项比对，
 // 拒绝接口与清单不符的包。
+// checkSDKModuleIdentity compares scanned module names and export flags against prebuilt SDK declarations, rejecting mismatched packages.
 func (p *plan) checkSDKModuleIdentity() error {
 	for _, unit := range p.units {
 		if unit.prebuilt == nil {
@@ -200,21 +216,24 @@ func (p *plan) checkSDKModuleIdentity() error {
 }
 
 // publicModule 只把导出的主接口视为对外入口，分区随引用它的模块一同处理。
+// publicModule treats only exported primary interfaces as public entry points; partitions follow the modules that import them.
 func publicModule(module *moduleUnit) bool {
 	return module.exported && !strings.Contains(module.provides, ":")
 }
 
 // bmiArguments 为 Clang 组装模块预编译命令，可同时指定用于跟踪头文件的依赖文件。
+// bmiArguments constructs Clang precompile flags for a module interface, optionally emitting a dependency file to track headers.
 func bmiArguments(flags []string, source, output, dep string) []string {
 	args := slices.Clone(flags)
 	if dep != "" {
-		args = append(args, "-MD", "-MF", dep, "-MT", "cpx-module")
+		args = append(args, "-MD", "-MF", dep, "-MT", "kaede-module")
 	}
 	return append(args, "-x", "c++-module", "--precompile", "-o", output, source)
 }
 
 // compileBMI 编译单个模块接口，绑定源码摘要、导入的 BMI 和可见头文件。
 // 需要导出时还将可供 SDK 使用的预处理接口登记为同一动作的第二份输出。
+// compileBMI compiles one module interface bound to its source digest, imported BMIs, and visible headers. When exporting, the preprocessed SDK interface is registered as a second output of the same action.
 func (b executor) compileBMI(ctx context.Context, p *plan, product *builtModule, index int, exportSDK bool) (bool, error) {
 	provider := product.provider
 	u, source := provider.source.unit, provider.source.path
@@ -226,6 +245,7 @@ func (b executor) compileBMI(ctx context.Context, p *plan, product *builtModule,
 	flags = pchTextualFlags(u, source, flags)
 	if runtime.GOOS == "windows" {
 		// Windows 沙箱会在每条命令结束后清除私有输入树，将文件内容嵌入 PCM 供后续前端读取。
+		// The Windows sandbox removes private input trees after each command; embed file contents into the PCM for downstream frontends.
 		flags = append(flags, "-Xclang", "-fmodules-embed-all-files")
 	}
 	sdkModule, fromSDK := u.sdkModule(source)
@@ -240,6 +260,7 @@ func (b executor) compileBMI(ctx context.Context, p *plan, product *builtModule,
 	a.Outputs = []string{output}
 	a.Inputs = append([]actioncache.Input{{Path: source, Kind: "module-interface", ExpectedSHA256: product.sourceSHA256}}, refs.inputs...)
 	// 来自 SDK 的接口受发布清单约束，必须使用清单摘要校验，不能只接受本次读取的值。
+	// SDK interfaces are governed by their manifest digest; verify against it instead of trusting the newly read hash alone.
 	if fromSDK {
 		a.Inputs[0].ExpectedSHA256 = sdkModule.SHA256
 	}
@@ -256,11 +277,14 @@ func (b executor) compileBMI(ctx context.Context, p *plan, product *builtModule,
 		a.Outputs = append(a.Outputs, sdkOutput)
 		a.Settings = append(a.Settings, actioncache.Setting{Name: "module.sdk", Value: "preprocessed-v1"})
 		// 导出的接口必须能追溯到已验证的输入，无法跟踪时不能退回普通的无缓存构建。
+		// Exported interfaces must trace to verified inputs and cannot fall back to untracked uncached builds.
 		a.RequireTracked = true
 	}
 	a.Scan = func(ctx context.Context, dep string) error {
+		// 复用预处理参数并将 -MD/-MF/-MT 插在源文件之前，同时收集头文件依赖与时间宏审计结果。
+		// Reuse preprocess flags and insert -MD/-MF/-MT before the source file to gather header dependencies and date/time macro audits together.
 		args := modulePreprocessArgs(b.opt, actual, source)
-		args = append(args[:len(args)-1], "-MD", "-MF", dep, "-MT", "cpx-module", source)
+		args = append(args[:len(args)-1], "-MD", "-MF", dep, "-MT", "kaede-module", source)
 		var audit datePragmaAudit
 		if err := b.commandOutput(ctx, u.dir, tool, args, &audit); err != nil {
 			if strings.Contains(err.Error(), "[-Werror,-Wdate-time]") {
@@ -310,6 +334,7 @@ func (b executor) compileBMI(ctx context.Context, p *plan, product *builtModule,
 
 // executeModuleBMI 按驱动能力选择执行方式。Zig 需要调用它自带的 Clang 前端，
 // 其他工具直接预编译。
+// executeModuleBMI dispatches BMI precompilation according to driver capabilities: Zig runs its bundled Clang -cc1 frontend while other drivers precompile directly.
 func (b executor) executeModuleBMI(ctx context.Context, dir, tool string, flags []string, source, output, dep string) error {
 	if zigToolchain(b.opt.Tools) {
 		return b.zigModuleCC1(ctx, dir, tool, source, output, dep, flags, "")
@@ -318,6 +343,7 @@ func (b executor) executeModuleBMI(ctx context.Context, dir, tool string, flags 
 }
 
 // retainBMI 按内容摘要保留 BMI，使 IDE 和下游模块在本次暂存目录清理后仍有稳定的物理路径。
+// retainBMI retains each BMI under its content digest so IDEs and downstream modules keep a stable physical path after staging cleanup.
 func (b executor) retainBMI(ctx context.Context, input *actioncache.Input, leaf string) error {
 	var digest string
 	if input.Artifact != nil {
@@ -340,6 +366,7 @@ func (b executor) retainBMI(ctx context.Context, input *actioncache.Input, leaf 
 	}
 	defer release()
 	// 锁内核对已有文件，只有缺失或摘要不符时才从缓存或当前动作输出重新写入。
+	// Under the exclusive lease, verify any existing file and rewrite it only when missing or mismatched.
 	if got, _, err := readProduct(file); err != nil || got != digest {
 		if input.Artifact != nil {
 			if err := input.Artifact.Materialize(ctx, file); err != nil {
@@ -355,6 +382,7 @@ func (b executor) retainBMI(ctx context.Context, input *actioncache.Input, leaf 
 
 // compileModuleObject 将已验证的 PCM 编译成可链接的对象文件，
 // 当前模块和传递导入的 BMI 共同决定缓存键。
+// compileModuleObject compiles a verified PCM into a linkable object file whose cache key depends on both its own BMI and transitively imported BMIs.
 func (b executor) compileModuleObject(ctx context.Context, p *plan, u *unit, source, outputDir, tool string, flags []string, provider *moduleUnit) (actioncache.Input, bool, error) {
 	name := u.objectName(source)
 	output, logical := filepath.Join(outputDir, name), b.logical(p, u, name)
@@ -362,6 +390,8 @@ func (b executor) compileModuleObject(ctx context.Context, p *plan, u *unit, sou
 	refs := p.moduleReferences(provider)
 	args := func(deps []string, input, output string) []string {
 		command := append(slices.Clone(flags), deps...)
+		// 从 PCM 生成对象时不再重新预处理源码，忽略仅对前端编译阶段有意义的参数。
+		// Generating an object from a PCM skips preprocessing, so silence unused frontend-only flags.
 		return append(command, "-Wno-unused-command-line-argument", "-x", "pcm", "-c", "-o", output, input)
 	}
 	a := b.action(tool, "module-object", provider.provides, p, u, args(refs.logical, bmi.LogicalPath, logical))
@@ -386,6 +416,7 @@ func (b executor) compileModuleObject(ctx context.Context, p *plan, u *unit, sou
 // zigModuleCC1 Zig 包装器无法直接选择模块语言。
 // 先用 -### 取得实际目标、资源目录和 ABI 参数，
 // 再用同一可执行文件运行 Clang 前端，按是否提供 PCM 选择生成接口或对象文件。
+// zigModuleCC1 works around Zig's wrapper lacking direct module language selection by querying -### for resolved target/resource/ABI flags and invoking Clang -cc1 to emit either a module interface or an object file.
 func (b executor) zigModuleCC1(ctx context.Context, dir, tool, source, output, dep string, flags []string, pcm string) error {
 	args := append(slices.Clone(flags), "-###", "-x", "c++")
 	args = compileArguments(args, source, output, dep)
@@ -403,6 +434,8 @@ func (b executor) zigModuleCC1(ctx context.Context, dir, tool, source, output, d
 	if pcm == "" {
 		frontend[slices.Index(frontend, "-emit-obj")] = "-emit-module-interface"
 	} else {
+		// 将 -### 输出末尾的 "-x c++ <source>" 原地替换为 "-x pcm <pcm>"。
+		// Replace the trailing "-x c++ <source>" in the -### command line in place with "-x pcm <pcm>".
 		frontend[len(frontend)-2] = "pcm"
 		frontend[len(frontend)-1] = pcm
 	}
@@ -411,6 +444,7 @@ func (b executor) zigModuleCC1(ctx context.Context, dir, tool, source, output, d
 
 // zigModuleFrontend 逐个解码驱动输出的带引号参数。
 // 仅接收工具路径、前端模式、输出操作和末尾源码参数都匹配的命令。
+// zigModuleFrontend decodes quoted arguments printed by the driver and accepts only the invocation matching the tool path, -cc1 mode, -emit-obj action, and trailing source arguments.
 func zigModuleFrontend(trace, tool, source string) ([]string, error) {
 	for _, line := range strings.Split(trace, "\n") {
 		line = strings.TrimSpace(line)
@@ -430,6 +464,8 @@ func zigModuleFrontend(trace, tool, source string) ([]string, error) {
 			args = append(args, value)
 			line = strings.TrimSpace(line[len(quoted):])
 		}
+		// 仅接受与当前工具、-cc1 前端、-emit-obj 动作及末尾源码参数完全匹配的命令行，返回可执行文件后的参数。
+		// Return args after the executable only when tool path, -cc1, -emit-obj, and trailing "-x c++ <source>" all match.
 		if len(args) > 5 && filepath.Clean(args[0]) == filepath.Clean(tool) && args[1] == "-cc1" &&
 			slices.Contains(args, "-emit-obj") && slices.Equal(args[len(args)-3:], []string{"-x", "c++", source}) {
 			return args[1:], nil

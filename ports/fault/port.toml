@@ -18,8 +18,8 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "8c23a626eec4fa70e285d022a8bb02e618a0ef6b19061e0fc78f0ce32e1ebc28"
-tree-sha256 = "13d2fb54efff6b2503b0338bd2495e2afbbb53a0425b4662b4830ee16373ab88"
+sha256 = "c11d23d8558a02f6d3f4588dc9e2951c8aebc39fa51615b19c751d3ccddb5ed1"
+tree-sha256 = "b6a17344060dd3d31a41f35f926f274345a91bc8173cc9d981a11d4debfd776e"
 
 [build]
 driver = "header-only"
@@ -30,6 +30,6 @@ kind = "header-only"
 public-headers = ["include"]
 
 [targets.export]
-cmake-package = "cpx_fault"
-cmake-targets = ["cpx_fault::fault"]
-pkg-config = ["cpx-fault"]
+cmake-package = "kaede_fault"
+cmake-targets = ["kaede_fault::fault"]
+pkg-config = ["kaede-fault"]

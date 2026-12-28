@@ -1,4 +1,5 @@
 // Command releaseauth 使用受信任的源码版本签署或验证发行清单。
+// Command releaseauth signs or verifies a release SHA256SUMS manifest using the trusted source tree.
 package main
 
 import (
@@ -12,6 +13,10 @@ import (
 
 // main 按子命令区分密钥来源。签名读取外部私钥文件，验签要求调用方独立提供公钥，
 // 指定单个文件时仍需验证清单签名。
+//
+// main dispatches key handling by subcommand: sign reads an external private key file,
+// while verify requires an independently trusted public key and always verifies the manifest signature
+// even when checking a single asset.
 func main() {
 	if len(os.Args) < 2 {
 		usage()
@@ -43,10 +48,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "releaseauth:", err)
 		os.Exit(1)
 	}
-	fmt.Printf("%s OK  cpx %s  key %s\n", os.Args[1], version.String(), id)
+	fmt.Printf("%s OK  kaede %s  key %s\n", os.Args[1], version.String(), id)
 }
 
 // usage 以参数错误码退出，便于打包脚本区分调用错误和签名验证失败。
+// usage prints CLI syntax to stderr and exits with code 2 so packaging scripts can distinguish usage errors from verification failures.
 func usage() {
 	fmt.Fprintln(os.Stderr, "releaseauth sign --dir DIR --sign-key PEM\nreleaseauth verify --dir DIR --public-key BASE64 [--file NAME]")
 	os.Exit(2)

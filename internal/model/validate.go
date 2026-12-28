@@ -1,3 +1,8 @@
+// validate.go 实现工程清单与注册表配方的顶层语义校验，包括格式版本、专属字段隔离、
+// 工作区求解矩阵、条件表达式、名称和跨平台相对路径规则。
+// validate.go implements top-level semantic validation for project manifests and registry recipes,
+// covering format versions, reserved-section isolation, workspace matrices, conditions, names, and portable paths.
+
 package model
 
 import (
@@ -14,8 +19,10 @@ import (
 	"github.com/Masterminds/semver/v3"
 )
 
-// 分别限定通用名称和预处理宏名。名称用于文件路径时还要排除 Windows 设备保留名，
-// 保证同一份清单能够跨平台使用。
+// 分别限定通用名称和预处理宏名。名称用于文件路径时还要排除 Windows 设备保留名
+// （包含带 Unicode 上标数字 ¹²³ 的 COM/LPT 变体），保证同一份清单能够跨平台使用。
+// Regular expressions constraining generic identifiers, preprocessor macro names, and Windows reserved device names
+// (including COM/LPT variants with Unicode superscripts ¹²³) so manifests remain portable across platforms.
 var (
 	identifier   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 	macroName    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -23,12 +30,15 @@ var (
 )
 
 // sortedKeys 固定映射的遍历顺序，使相同输入每次先报告同一个错误。
+// sortedKeys returns deterministically sorted map keys so identical inputs always report the same first error.
 func sortedKeys[M ~map[string]V, V any](m M) []string {
 	return slices.Sorted(maps.Keys(m))
 }
 
 // ValidName 按跨平台文件名规则检查包名。Windows 会把带扩展名的设备名也视为保留名，
 // 因此要单独检查第一个点之前的部分。
+// ValidName checks package/identifier names against cross-platform filename rules.
+// Because Windows treats reserved device names with extensions as reserved too, the stem before the first dot is checked separately.
 func ValidName(name string) bool {
 	stem, _, _ := strings.Cut(name, ".")
 	return identifier.MatchString(name) && !strings.HasSuffix(name, ".") && !reservedFile.MatchString(stem)
@@ -36,7 +46,11 @@ func ValidName(name string) bool {
 
 // validate 先检查格式和工程或配方专属字段，再检查共享声明及跨表引用。
 // 工程支持格式 1 和 2，配方仍使用格式 1。
+// validate checks format version and project/port-specific sections first, then shared declarations and cross-table references.
+// Projects support formats 1 and 2; recipes use format 1.
 func validate(m *Manifest, port bool) error {
+	// 第一阶段：校验清单格式版本、环境表（仅工程 format = 2）以及工程/配方专属约束。
+	// Phase 1: validate format version, environments (project format = 2 only), and project/port-specific rules.
 	if m.Format != 1 && (port || m.Format != 2) {
 		return fmt.Errorf("unsupported format %d (projects support 1 and 2, ports support 1)", m.Format)
 	}
@@ -53,6 +67,8 @@ func validate(m *Manifest, port bool) error {
 	} else if err := validateProject(m); err != nil {
 		return err
 	}
+	// 第二阶段：依次校验配置表与各类依赖表，并在开发依赖和普通依赖之间排查大小写重名。
+	// Phase 2: validate profiles and dependency tables, checking case-insensitive overlap between dev and regular dependencies.
 	if err := validateProfiles(m.Profiles); err != nil {
 		return err
 	}
@@ -66,6 +82,7 @@ func validate(m *Manifest, port bool) error {
 		return err
 	}
 	// 开发依赖和普通依赖会出现在同一工程中，名称仅大小写不同也会导致歧义。
+	// Dev and regular dependencies coexist in the same project, so case-only name collisions are ambiguous.
 	for _, name := range sortedKeys(m.DevDependencies) {
 		for normal := range m.Dependencies {
 			if strings.EqualFold(normal, name) {
@@ -79,7 +96,10 @@ func validate(m *Manifest, port bool) error {
 	if err := validateDependencies("overrides", m.Overrides, port); err != nil {
 		return err
 	}
+	// 第三阶段：校验跨表引用（配对依赖、支持平台条件、特性引用与全部构建目标）。
 	// 配对关系必须从主机侧的构建依赖指向目标侧的普通依赖。
+	// Phase 3: validate cross-table references (paired deps, supports conditions, features, and targets).
+	// Paired entries must map a host build dependency to a target regular dependency.
 	for _, host := range sortedKeys(m.PairedDependencies) {
 		target := m.PairedDependencies[host]
 		if _, ok := m.BuildDependencies[host]; !ok {
@@ -104,6 +124,7 @@ func validate(m *Manifest, port bool) error {
 }
 
 // validateProfiles 先验证配置名，再检查各项取值，错误带上可定位的配置路径。
+// validateProfiles checks profile names first and then each profile's settings, attaching the profile path to errors.
 func validateProfiles(profiles map[string]Profile) error {
 	for _, name := range sortedKeys(profiles) {
 		if !ValidName(name) {
@@ -117,12 +138,13 @@ func validateProfiles(profiles map[string]Profile) error {
 }
 
 // validateProject 校验工程专有的构建系统、包元数据和工作区声明，拒绝混入配方专属表。
+// validateProject validates project-specific build system, package metadata, and workspace sections while rejecting recipe-only tables.
 func validateProject(m *Manifest) error {
 	if m.Project != nil && m.Project.BuildSystem != nil {
 		switch *m.Project.BuildSystem {
-		case BuildSystemCPX, BuildSystemCMakeNative, BuildSystemCMakeExternal:
+		case BuildSystemKaede, BuildSystemCMakeNative, BuildSystemCMakeExternal:
 		default:
-			return fmt.Errorf("project.build-system %q is invalid (expected cpx, cmake-native or cmake-external)", *m.Project.BuildSystem)
+			return fmt.Errorf("project.build-system %q is invalid (expected kaede, cmake-native or cmake-external)", *m.Project.BuildSystem)
 		}
 	}
 	if m.Port != (Port{}) || m.Source.configured() || m.Build.Driver != "" || m.Artifacts != nil {
@@ -132,6 +154,7 @@ func validateProject(m *Manifest) error {
 		return err
 	}
 	// 仅负责组织成员的工作区可以没有根包。此时没有目标或开发依赖可以归属的包。
+	// Virtual workspaces that only group members may omit [package], leaving no owning package for targets or dev-dependencies.
 	if !m.Package.declared() {
 		if len(m.Workspace.Members) == 0 || len(m.Targets) != 0 {
 			return fmt.Errorf("package is required for a project with targets or without workspace members")
@@ -168,6 +191,7 @@ func validateProject(m *Manifest) error {
 }
 
 // validatePort 校验可分发配方的身份和构建输入，防止配方依赖调用方的本地工作区设置。
+// validatePort validates distributable recipe identity and build inputs, preventing recipes from relying on caller workspace settings.
 func validatePort(m *Manifest) error {
 	if m.Project != nil {
 		return fmt.Errorf("project section is reserved for kaede.toml")
@@ -196,6 +220,8 @@ func validatePort(m *Manifest) error {
 	}
 	// 原生驱动可附带预编译选项。纯头文件驱动不接收二进制，
 	// 预编译驱动必须提供产物，且不能用源码补丁改变产物。
+	// Native drivers may attach optional prebuilt artifacts; header-only forbids binaries;
+	// prebuilt requires artifacts and forbids altering them via source patches.
 	switch m.Build.Driver {
 	case "native":
 		if m.Artifacts != nil {
@@ -217,6 +243,8 @@ func validatePort(m *Manifest) error {
 	default:
 		return fmt.Errorf("OFFLINE_TOOL_UNSUPPORTED: build.driver %q is unsupported (expected native, header-only or prebuilt)", m.Build.Driver)
 	}
+	// prebuilt 配方仅在显式配置了 source 表时才校验源码字段；native 与 header-only 必须校验源码。
+	// Prebuilt recipes validate [source] only when explicitly configured; native and header-only always require it.
 	if m.Build.Driver != "prebuilt" || m.Source.configured() {
 		if err := validateSource(&m.Source, false); err != nil {
 			return err
@@ -229,6 +257,7 @@ func validatePort(m *Manifest) error {
 }
 
 // declared 识别只写了部分元数据的包，避免把不完整的包声明误判成无根包工作区。
+// declared detects partially filled [package] tables so incomplete declarations are not mistaken for virtual workspaces.
 func (p Package) declared() bool {
 	return p.Name != "" || p.Version != "" || p.Edition != "" || p.ABI != "" ||
 		p.License != "" || p.LicenseFile != "" || p.Description != "" || p.Repository != "" ||
@@ -238,6 +267,8 @@ func (p Package) declared() bool {
 // validatePublicationMetadata 限制描述和许可证文本中的控制字符，
 // 要求许可证文件使用规范的包内路径，
 // 仓库地址沿用来源地址的校验规则。
+// validatePublicationMetadata forbids control characters in descriptions and license identifiers,
+// requires a normalized package-relative license file path, and reuses source URL checks for repository URLs.
 func validatePublicationMetadata(field, license, licenseFile, description, repository string) error {
 	if strings.ContainsFunc(license, unicode.IsControl) || strings.ContainsFunc(description, unicode.IsControl) {
 		return fmt.Errorf("%s.description and %s.license cannot contain control characters", field, field)
@@ -259,6 +290,7 @@ func validatePublicationMetadata(field, license, licenseFile, description, repos
 }
 
 // validatePackageID 要求配方或本地声明的包拥有确切的语义版本。版本范围只用于依赖请求。
+// validatePackageID requires an exact strict semantic version for local packages and recipes (ranges belong only on dependencies).
 func validatePackageID(field, name, version string) error {
 	if !ValidName(name) {
 		return fmt.Errorf("%s.name %q is invalid", field, name)
@@ -270,6 +302,7 @@ func validatePackageID(field, name, version string) error {
 }
 
 // validDigest 检查输入能否表示 32 字节的十六进制摘要，实际内容还需在读取后复核。
+// validDigest reports whether s is a valid 64-character hex-encoded 32-byte digest; content must still be verified on read.
 func validDigest(s string) bool {
 	if len(s) != 64 {
 		return false
@@ -280,6 +313,8 @@ func validDigest(s string) bool {
 
 // validateWorkspace 检查成员路径和求解矩阵的可移植性。成员路径清理后忽略大小写去重，
 // 矩阵行则按补齐默认值后的完整条件组合去重。
+// validateWorkspace checks portability of member paths and the resolution matrix,
+// deduplicating cleaned member paths case-insensitively and matrix rows by canonical defaulted entries.
 func validateWorkspace(w Workspace) error {
 	membersSeen := make(map[string]string)
 	for i, member := range w.Members {
@@ -301,6 +336,7 @@ func validateWorkspace(w Workspace) error {
 			return fmt.Errorf("TARGET_UNSUPPORTED: workspace.resolve-targets[%d].target %q", i, row.Target)
 		}
 		// Wasm 不能作为构建主机，矩阵中必须显式说明在哪个原生平台运行工具。
+		// Wasm cannot serve as a build host, so the matrix must explicitly choose a native Windows or Linux host.
 		if IsWASI(row.Target) && row.Host != WindowsTarget && row.Host != LinuxTarget {
 			return fmt.Errorf("TARGET_UNSUPPORTED: workspace.resolve-targets[%d] requires an explicit Windows or Linux host for %s", i, row.Target)
 		}
@@ -316,7 +352,10 @@ func validateWorkspace(w Workspace) error {
 		if err := ValidateMatrixConditions(row.Conditions); err != nil {
 			return fmt.Errorf("workspace.resolve-targets[%d].conditions: %w", i, err)
 		}
-		// 排序前复制切片，以免去重检查改变原清单。空条件表与省略条件视为同一行。
+		// 排序前复制切片，以免去重检查改变原清单。空条件表与省略条件视为同一行，
+		// 再用 JSON 序列化结果作为规范化去重键（map 键按字典序输出）。
+		// Clone before sorting to avoid mutating the manifest; treat empty and nil condition maps as equivalent,
+		// and marshal to JSON for a canonical deduplication key.
 		row.RootFeatures = slices.Clone(row.RootFeatures)
 		slices.Sort(row.RootFeatures)
 		if len(row.Conditions) == 0 {
@@ -336,17 +375,22 @@ func validateWorkspace(w Workspace) error {
 
 // ValidateMatrixConditions 校验清单和命令行传入的自定义矩阵条件，
 // 保留平台字段供求解器填写。
+// ValidateMatrixConditions validates custom matrix conditions from manifests or CLI flags,
+// reserving built-in platform keys for the resolver.
 func ValidateMatrixConditions(conditions map[string]string) error {
 	return validateConditions(conditions, true)
 }
 
 // ValidateWhen 检查依赖的启用条件，允许引用平台提供的内置选择器。
+// ValidateWhen validates conditional activation maps while allowing references to built-in platform selectors.
 func ValidateWhen(conditions map[string]string) error {
 	return validateConditions(conditions, false)
 }
 
 // validateConditions 区分定义条件和引用条件。矩阵不能重定义平台属性，
 // 引用这些属性时还要检查架构、主机和目标等取值。
+// validateConditions distinguishes defining matrix conditions from referencing them in when clauses.
+// Matrices cannot redefine reserved platform keys; references also validate allowed arch, host, target, and os values.
 func validateConditions(conditions map[string]string, matrix bool) error {
 	for _, key := range sortedKeys(conditions) {
 		value := conditions[key]
@@ -375,6 +419,7 @@ func validateConditions(conditions map[string]string, matrix bool) error {
 }
 
 // validateNames 校验名称列表并拒绝完全重复的条目，保留调用方指定的顺序。
+// validateNames validates a slice of names and rejects exact duplicates while preserving caller order.
 func validateNames(names []string) error {
 	seen := make(map[string]bool, len(names))
 	for _, name := range names {
@@ -391,7 +436,11 @@ func validateNames(names []string) error {
 
 // validatePath 在各主机上按相同的斜杠分隔规则检查相对路径。
 // 由字段语义决定能否引用父目录或写通配符，实际访问时还需检查文件系统边界。
+// validatePath checks relative paths uniformly across hosts using forward slashes.
+// Callers decide whether parent traversal ("..") or globs are allowed; actual I/O still enforces filesystem boundaries.
 func validatePath(p string, glob, allowParent bool) error {
+	// 统一按 "/" 分隔符校验相对路径，拒绝绝对路径、Windows 危险字符与控制字符。
+	// Validate relative paths strictly with "/" separators, rejecting absolute paths, Windows-invalid characters, and control characters.
 	if p == "" || path.IsAbs(p) || strings.ContainsAny(p, `\:<>"|`) || strings.ContainsFunc(p, unicode.IsControl) {
 		return fmt.Errorf("expected a portable relative path, got %q", p)
 	}
@@ -402,6 +451,8 @@ func validatePath(p string, glob, allowParent bool) error {
 		if part == ".." && allowParent {
 			continue
 		}
+		// 去除首个 "." 后的扩展名与尾部空格，再比对 Windows 保留设备名（如 "CON .txt"）。
+		// Strip extensions after the first "." and trailing spaces before matching Windows reserved device names (e.g., "CON .txt").
 		stem, _, _ := strings.Cut(part, ".")
 		if part == "" || strings.HasSuffix(part, ".") || strings.HasSuffix(part, " ") || reservedFile.MatchString(strings.TrimRight(stem, " ")) {
 			return fmt.Errorf("invalid component %q in %q", part, p)

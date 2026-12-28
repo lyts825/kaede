@@ -27,7 +27,7 @@ tree-sha256 = "198255d63adfde8dc29c05c8847004dce2dbd913a351a47ea2eb19a6d008aea6"
 driver = "native"
 
 [dependencies]
-fmt = { registry = "cpx", version = "=12.2.0", public = true }
+fmt = { registry = "kaede", version = "=12.2.0", public = true }
 
 [[targets]]
 name = "spdlog"

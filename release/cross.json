@@ -5,8 +5,8 @@
     "target": "x86_64-unknown-linux-gnu",
     "compiler_target": "x86_64-linux-gnu.2.17",
     "sysroot": {
-      "filename": "cpx-linux-sysroot.tar",
-      "source": "runtime/linux-amd64/cpx-linux-sysroot.tar",
+      "filename": "kaede-linux-sysroot.tar",
+      "source": "runtime/linux-amd64/kaede-linux-sysroot.tar",
       "objcopy": "GNU Binutils for Ubuntu 2.46",
       "sha256": "46219ffd0da929152e3f68a9120ac1e41e6dbaace790a66acb84068759edd1d0",
       "size": 3440640,

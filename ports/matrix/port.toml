@@ -18,16 +18,16 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "d7cd76b30c009bb5699c4e50f0660e37256811640ba836e9f1f35202fac01c73"
-tree-sha256 = "1452bb923d71e30381299c56bc752e839d050b6b4de9d8bea972cfbc4829c14c"
+sha256 = "abb9ca6e8b129a8d5e3cc678859bc6f34aeae19723b50b97037bc2fd83dcaf3a"
+tree-sha256 = "294dd65dac1eeedfe82d87f3025cf690c04b7d3e62a73c37d5aebd0687093555"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-number = { registry = "cpx", version = "=0.1.0", public = true }
-totals = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+number = { registry = "kaede", version = "=0.1.0", public = true }
+totals = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "matrix"
@@ -36,6 +36,6 @@ public-headers = ["include"]
 dependencies = ["core", "number", "totals"]
 
 [targets.export]
-cmake-package = "cpx_matrix"
-cmake-targets = ["cpx_matrix::matrix"]
-pkg-config = ["cpx-matrix"]
+cmake-package = "kaede_matrix"
+cmake-targets = ["kaede_matrix::matrix"]
+pkg-config = ["kaede-matrix"]

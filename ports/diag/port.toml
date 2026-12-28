@@ -11,15 +11,15 @@ supports = [
 name = "diag"
 version = "0.1.0"
 revision = 1
-description = "Structured text and JSON diagnostics for cpx applications"
+description = "Structured text and JSON diagnostics for kaede applications"
 license-file = "NOTICE"
 abi = "cxx"
 edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "d1bd67ec6211caff56dddb3f416216cb7458b7456946ca9691a69c08782740df"
-tree-sha256 = "83b031807bc04f09810f43eecddf4f710e94c3d216a466214258a050ede805ca"
+sha256 = "89a86c320e22e0df988d874350da2fba86cf6ad3c7c533d271db091aa26b10ed"
+tree-sha256 = "73807dd7ffa6f93897b3b05964a132749597ff97a4574fabf90d4d34f7259bdd"
 
 [build]
 driver = "header-only"
@@ -30,6 +30,6 @@ kind = "header-only"
 public-headers = ["include"]
 
 [targets.export]
-cmake-package = "cpx_diag"
-cmake-targets = ["cpx_diag::diag"]
-pkg-config = ["cpx-diag"]
+cmake-package = "kaede_diag"
+cmake-targets = ["kaede_diag::diag"]
+pkg-config = ["kaede-diag"]

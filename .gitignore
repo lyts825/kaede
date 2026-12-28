@@ -9,14 +9,11 @@
 /examples/wordcount/.kaede/
 /examples/wordcount/out/report.txt
 /dist/
-
-# Keep pre-rename workspace caches local.
-/.cpx/
-/examples/ledger/.cpx/
-/examples/settings/.cpx/
-/examples/versiongen/.cpx/
-/examples/wordcount/.cpx/
 /scripts/__pycache__/
+
+# Pre-rename workspace caches.
+/.cpx/
+/examples/*/.cpx/
 
 # Local Go test sources.
 /internal/**/*_test.go
@@ -24,15 +21,26 @@
 # Local project notes and verified release inputs.
 /PROJECT_STATUS.md
 /release/runtime/linux-amd64/cpx-linux-sysroot.tar
+/release/runtime/linux-amd64/kaede-linux-sysroot.tar
 /release/runtime/linux-amd64/libcpx-cxx.so
 
-# Local development documentation.
+# Development guides kept locally, following the publication inventory.
 /development-docs/
 /CHANGELOG.md
-/docs/**/*.md
-/docs/**/*.mdx
-/docs/**/*.rst
-/docs/**/*.adoc
+/docs/DESIGN.md
+/docs/USAGE.md
+/docs/build.md
+/docs/commands.md
+/docs/dependencies.md
+/docs/design/**/*.md
+/docs/environments.md
+/docs/jit.md
+/docs/migration.md
+/docs/registry.md
+/docs/release.md
+/docs/sdk.md
+/docs/toolchains.md
+/docs/wasm.md
 /examples/algokit/README.md
 /examples/algolab/README.md
 /examples/checkout/README.md

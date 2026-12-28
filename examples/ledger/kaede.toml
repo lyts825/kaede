@@ -34,12 +34,12 @@ version = "0.1.0"
 edition = "c++20"
 
 [dependencies]
-zstd = { registry = "cpx", version = "^1.5.7" }
-sqlite3 = { registry = "cpx", version = "^3.55.0" }
-utf8cpp = { registry = "cpx", version = "^5.0.1" }
-fmt = { registry = "cpx", version = "^12.2.0" }
-nlohmann-json = { registry = "cpx", version = "^3.12.0" }
-xxhash = { registry = "cpx", version = "^0.8.4" }
+zstd = { registry = "kaede", version = "^1.5.7" }
+sqlite3 = { registry = "kaede", version = "^3.55.0" }
+utf8cpp = { registry = "kaede", version = "^5.0.1" }
+fmt = { registry = "kaede", version = "^12.2.0" }
+nlohmann-json = { registry = "kaede", version = "^3.12.0" }
+xxhash = { registry = "kaede", version = "^0.8.4" }
 
 [[targets]]
 name = "ledger"

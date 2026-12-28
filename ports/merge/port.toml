@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "0612cb3a1efff0a6e77754a4ba992b40238a7bce89674d5d25970fba4c22ca69"
-tree-sha256 = "460dfb0a6b80b61406049a1aa0ff3151f8a2edcdb09ae72dc720d13510d974e1"
+sha256 = "115d24e58ae162bf67fd275683aa883db24f923990d4840c503dbe876032f255"
+tree-sha256 = "64cd89bc1d485932b9d7f433c8f1c7b15dc04f9ba380ac6bd4119c05c40e01d3"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "merge"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_merge"
-cmake-targets = ["cpx_merge::merge"]
-pkg-config = ["cpx-merge"]
+cmake-package = "kaede_merge"
+cmake-targets = ["kaede_merge::merge"]
+pkg-config = ["kaede-merge"]

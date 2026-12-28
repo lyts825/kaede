@@ -1,7 +1,7 @@
 // optlab 演示任务分配、路线排序、参数拟合、选址和多目标取舍。
 // optlab example demonstrates task balancing, route ordering, curve fitting, 1D site selection, and multi-objective trade-offs.
-#include <cpx/optimize.hpp>
-#include <cpx/process_args.hpp>
+#include <kaede/optimize.hpp>
+#include <kaede/process_args.hpp>
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
@@ -21,9 +21,9 @@
 
 namespace {
 
-namespace opt = cpx::optimize;
-using cpx::errc;
-using cpx::result;
+namespace opt = kaede::optimize;
+using kaede::errc;
+using kaede::result;
 using arguments = std::vector<std::string>;
 
 // 命令行帮助与用法说明。
@@ -398,7 +398,7 @@ result<void> trade(const arguments& args, const settings& cfg) {
 
 // run 解析全局选项并分发至各优化子命令；无位置参数时运行内置 balance 示例。
 // Parses global flags and dispatches to optimization subcommands; runs a default balance sample when empty.
-result<void> run(const cpx::args::arguments& args) {
+result<void> run(const kaede::args::arguments& args) {
     settings cfg;
     if (auto v = args.get("seed"); v && !integer(*v, cfg.seed)) return errc::invalid_argument;
     if (auto v = args.get("budget"); v && (!integer(*v, cfg.budget) || !cfg.budget))
@@ -421,8 +421,8 @@ result<void> run(const cpx::args::arguments& args) {
 // main 解析命令行选项，处理 --help，并把数值/预算失败映射为退出码 1、语法错误映射为退出码 2。
 // Entry point parsing flags, handling --help, and mapping numeric/budget errors to exit 1 and usage errors to exit 2.
 int main(int argc, char** argv) {
-    auto args = cpx::args::parse_main(argc, argv, {
-        {"seed", 's', cpx::args::kind::value}, {"budget", 'b', cpx::args::kind::value},
+    auto args = kaede::args::parse_main(argc, argv, {
+        {"seed", 's', kaede::args::kind::value}, {"budget", 'b', kaede::args::kind::value},
         {"stats"}, {"polish"}, {"help", 'h'}
     });
     if (args) {

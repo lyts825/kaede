@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the pinned Linux runtime inputs for cpx release packaging."""
+"""Prepare the pinned Linux runtime inputs for kaede release packaging."""
 
 import argparse
 import json
@@ -9,13 +9,14 @@ from urllib.parse import quote
 from package import ROOT, fetch_archive, sha256
 
 REPOSITORY = "lyts825/kaede"
-RUNTIME_RELEASE_TAG = "linux-runtime-v1"
+# Bootstrap packagers until these same bytes are available as release assets.
+BOOTSTRAP_REVISION = "b9b3acfb3d8cd639891dfc05be2c820a65d79399"
+LEGACY_RELEASE_ASSETS = {"kaede-linux-sysroot.tar": "cpx-linux-sysroot.tar"}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--release-tag", default=RUNTIME_RELEASE_TAG,
-                        help=f"download missing inputs from this GitHub release tag (default: {RUNTIME_RELEASE_TAG})")
+    parser.add_argument("--release-tag", help="download missing inputs from this GitHub release tag")
     args = parser.parse_args()
 
     release = ROOT / "release"
@@ -28,12 +29,24 @@ def main():
                 if destination.stat().st_size != pin["size"] or sha256(destination) != pin["sha256"]:
                     raise ValueError(f"local input failed verification: {destination}")
             else:
-                tag = quote(args.release_tag or RUNTIME_RELEASE_TAG, safe="")
-                url = f"https://github.com/{REPOSITORY}/releases/download/{tag}/{pin['filename']}"
+                filename = pin["filename"]
+                original = LEGACY_RELEASE_ASSETS.get(filename, filename)
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                fetch_archive({**pin, "url": url}, destination)
+                if args.release_tag:
+                    tag = quote(args.release_tag, safe="")
+                    base = f"https://github.com/{REPOSITORY}/releases/download/{tag}"
+                    try:
+                        fetch_archive({**pin, "url": f"{base}/{filename}"}, destination)
+                    except subprocess.CalledProcessError as error:
+                        if error.returncode != 22 or original == filename:
+                            raise
+                        fetch_archive({**pin, "url": f"{base}/{original}"}, destination)
+                else:
+                    prefix = pin["source"].rsplit("/", 1)[0]
+                    url = f"https://raw.githubusercontent.com/{REPOSITORY}/{BOOTSTRAP_REVISION}/release/{prefix}/{original}"
+                    fetch_archive({**pin, "url": url}, destination)
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
-            parser.exit(1, f"{error}\nSee the root README for release preparation.\n")
+            parser.exit(1, f"{error}\nSee docs/release.md for the pinned runtime inputs.\n")
         print(f"Verified {destination.relative_to(ROOT)}")
 
 

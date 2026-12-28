@@ -18,15 +18,15 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "d0a63d3a12583e6c2e62424a368dee34427586f4d3bd4fb30f38e59e977adf39"
-tree-sha256 = "f7403d7ef484f5968ef97de8a81a10af0e6969550bb17fd4ffd3486893803bc3"
+sha256 = "035fb34cb6c0a6cb92ced36d2df7262e9a9e99722c422d8043efbf008378a87f"
+tree-sha256 = "599cb09753946a17fdafe0d44498cb54f89b4cb3de6e749f23faf6d7f59a72cf"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-totals = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+totals = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "window"
@@ -35,6 +35,6 @@ public-headers = ["include"]
 dependencies = ["core", "totals"]
 
 [targets.export]
-cmake-package = "cpx_window"
-cmake-targets = ["cpx_window::window"]
-pkg-config = ["cpx-window"]
+cmake-package = "kaede_window"
+cmake-targets = ["kaede_window::window"]
+pkg-config = ["kaede-window"]

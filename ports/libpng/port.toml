@@ -28,7 +28,7 @@ patched-tree-sha256 = "138ac74c0b9e808dcecff193c2652a80dfe1deeaa2d32a96e0ef18ad8
 driver = "native"
 
 [dependencies]
-zlib = { registry = "cpx", version = "=1.4.0", public = true }
+zlib = { registry = "kaede", version = "=1.4.0", public = true }
 
 [[targets]]
 name = "libpng"

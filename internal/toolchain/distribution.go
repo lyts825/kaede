@@ -1,3 +1,6 @@
+// distribution.go 管理宿主与交叉编译工具链的发行元数据、可信摘要及离线/在线归档获取逻辑。
+// distribution.go manages release metadata, trusted digests, and offline/online archive retrieval for host and cross-compilation toolchains.
+
 package toolchain
 
 import (
@@ -19,20 +22,32 @@ import (
 
 // crossBundleSHA256 分别固定交叉编译归档、工具索引和完整目录树的 SHA-256，
 // 均由发布流程在链接时注入。
+// crossBundleSHA256, crossIndexSHA256, and crossTreeSHA256 pin the SHA-256 digests of the cross-compilation
+// archive, tool index, and full directory tree respectively; all are injected at link time by the release pipeline.
 var crossBundleSHA256, crossIndexSHA256, crossTreeSHA256 string
 
 // crossRelease 仅在当前构建携带交叉编译索引时初始化，零值表示尚无对应发行资源。
+// crossRelease is initialized only when the build includes cross-compilation indexes; its zero value indicates no release assets are available.
 var crossRelease distribution
 
 // distribution 将归档及两种索引与各自的可信摘要配对。摘要由可执行文件携带，
 // 项目、镜像、旁置文件及未验证的缓存都不能自行指定这些身份。
+// distribution pairs an archive and both indexes with their trusted digests carried by the executable;
+// projects, mirrors, sidecar files, and unverified caches cannot supply these identities.
 type distribution struct {
-	archive, index, tree            string
+	// archive 为内嵌压缩归档原始字节（单独分发时为空），index 为工具索引 JSON，tree 为压缩的完整目录树清单。
+	// archive holds raw embedded archive bytes (empty when distributed separately), index holds the tool index JSON,
+	// and tree holds the compressed full directory tree manifest.
+	archive, index, tree string
+	// digest、indexDigest、treeDigest 分别是归档、工具索引与目录树索引的链接期可信 SHA-256（小写十六进制）。
+	// digest, indexDigest, and treeDigest are the link-time trusted lowercase-hex SHA-256 digests of the archive, tool index, and tree index.
 	digest, indexDigest, treeDigest string
 }
 
 // distributionFor 按目标选择宿主或交叉编译发行数据。
 // WASI 和 MSVC 由各自的打开路径单独处理。
+// distributionFor selects host or cross-compilation release data for the given target.
+// WASI and MSVC are handled separately by their own open paths.
 func distributionFor(target string) distribution {
 	if IsCross(target) {
 		return crossRelease
@@ -41,18 +56,21 @@ func distributionFor(target string) distribution {
 }
 
 // IsCross 只识别与当前宿主不同的 Windows GNU 和 Linux GNU 原生目标，排除 WASI 与 MSVC。
+// IsCross recognizes only Windows GNU and Linux GNU native targets differing from the host, excluding WASI and MSVC.
 func IsCross(target string) bool {
 	return target != HostTarget() && (target == platform.WindowsTarget || target == platform.LinuxTarget)
 }
 
 // SupportsCross 要求目标属于交叉编译范围，且当前构建提供了格式有效的交叉工具链归档摘要。
+// SupportsCross requires target to be a cross-compilation target and the build to carry a syntactically valid cross archive digest.
 func SupportsCross(target string) bool {
 	return IsCross(target) && validDigest(crossRelease.digest)
 }
 
 // archiveName 按运行编译器的宿主系统与架构命名归档，交叉编译版本额外带有 cross 后缀。
+// archiveName names the archive after the host OS and architecture running the compiler, appending -cross for cross toolchains.
 func archiveName(target string) string {
-	name := "cpx-toolchain-" + runtime.GOOS + "-" + runtime.GOARCH
+	name := "kaede-toolchain-" + runtime.GOOS + "-" + runtime.GOARCH
 	if IsCross(target) {
 		name += "-cross"
 	}
@@ -61,13 +79,22 @@ func archiveName(target string) string {
 
 // Source 指定从何处取得发行版已固定的归档。只有显式启用 Fetch 才能联网，
 // 外部文件和内嵌归档共用安装租约与完整性检查。
+// Source specifies where to obtain the release-pinned archive. Network access is permitted only when Fetch is explicitly enabled;
+// external files and embedded archives share the same install lease and integrity checks.
 type Source struct {
+	// Location 为本地归档文件、包含归档的目录或 HTTPS 基址；为空时优先使用内嵌归档，否则按环境变量与程序目录查找。
+	// Location is a local archive file, a directory containing the archive, or an HTTPS base URL; when empty, embedded data is preferred,
+	// falling back to the environment variable and executable directory.
 	Location string
-	Fetch    bool
+	// Fetch 为真时才允许从 HTTPS 基址发起网络下载，默认严格保持离线。
+	// Fetch enables HTTPS downloads when true; defaults to strictly offline mode.
+	Fetch bool
 }
 
 // open 依次考虑显式位置、环境变量和可执行文件所在目录。支持本地文件、目录或 HTTPS 基址，
 // 返回的读取流由调用方关闭。
+// open checks the explicit location, environment variable, and executable directory in order, supporting local files,
+// directories, or HTTPS base URLs. The caller must close the returned reader.
 func (s Source) open(ctx context.Context, target string, size int64) (io.ReadCloser, error) {
 	name := archiveName(target)
 	location := cmp.Or(s.Location, os.Getenv("KAEDE_TOOLCHAIN_SOURCE"))
@@ -78,11 +105,15 @@ func (s Source) open(ctx context.Context, target string, size int64) (io.ReadClo
 		}
 		location = filepath.Dir(exe)
 	}
+	// 包含 "://" 视为 URL 来源，否则按本地文件系统路径处理。
+	// Treat strings containing "://" as URL sources; otherwise handle as a local filesystem path.
 	if strings.Contains(location, "://") {
 		if !s.Fetch {
 			return nil, fmt.Errorf("OFFLINE_OBJECT_MISSING: %s requires kaede compiler prepare --target %s --fetch", name, target)
 		}
 		base, err := url.Parse(location)
+		// 仅接受纯 HTTPS 基址，禁止明文 HTTP、凭据、查询参数和片段，防止降级或凭据泄露。
+		// Accept only bare HTTPS base URLs without credentials, queries, or fragments to prevent downgrade or credential leaks.
 		if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
 			return nil, errors.New("CONFIG_INVALID: use an HTTPS toolchain base URL without credentials, query or fragment")
 		}
@@ -92,8 +123,11 @@ func (s Source) open(ctx context.Context, target string, size int64) (io.ReadClo
 			return nil, err
 		}
 		// 按发布时的原始字节核对长度和摘要，请求服务器不要另加传输内容编码。
+		// Request identity encoding so length and digest verification run against the exact published raw bytes.
 		req.Header.Set("Accept-Encoding", "identity")
 		client := http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			// 重定向同样禁止降级或携带凭据；len(via)>=5 会拒绝第 5 次跳转，最多允许连续重定向 4 次。
+			// Redirects likewise forbid downgrade or credentials; len(via)>=5 rejects the 5th redirect, allowing at most 4 hops.
 			if r.URL.Scheme != "https" || r.URL.User != nil || len(via) >= 5 {
 				return errors.New("invalid toolchain redirect")
 			}
@@ -103,6 +137,8 @@ func (s Source) open(ctx context.Context, target string, size int64) (io.ReadClo
 		if err != nil {
 			return nil, fmt.Errorf("DOWNLOAD_FAILED: %w", err)
 		}
+		// 若响应声明了 Content-Length（>=0），先核对与索引一致再交给流式读取；未声明时依赖后续限量读取校验。
+		// When Content-Length is declared (>=0), verify it matches the index before streaming; otherwise bounded reading enforces it.
 		if resp.StatusCode != http.StatusOK || resp.ContentLength >= 0 && resp.ContentLength != size {
 			resp.Body.Close()
 			return nil, fmt.Errorf("DOWNLOAD_FAILED: %s returned %s (%d bytes, expected %d)", name, resp.Status, resp.ContentLength, size)
@@ -116,6 +152,8 @@ func (s Source) open(ctx context.Context, target string, size int64) (io.ReadClo
 	if err != nil {
 		return nil, fmt.Errorf("TOOLCHAIN_MISSING: %s. Use kaede compiler prepare --target %s --source <directory> or --source <https-url> --fetch: %w", name, target, err)
 	}
+	// 只接受常规文件且字节数与索引完全一致，完整内容仍需在安装前做 SHA-256 校验。
+	// Accept only regular files matching the exact indexed size; full SHA-256 verification still runs before installation.
 	if !info.Mode().IsRegular() || info.Size() != size {
 		return nil, fmt.Errorf("%w: expected a %d-byte toolchain archive at %s", ErrUntrusted, size, location)
 	}
@@ -124,10 +162,16 @@ func (s Source) open(ctx context.Context, target string, size int64) (io.ReadClo
 
 // payload 未显式指定替代位置时优先返回内嵌归档。外部归档按索引大小限制读取量，
 // 并在安装前另行校验摘要。
+// payload returns the embedded archive unless an override location is specified. External archives are read
+// with a strict size limit from the index and verified by digest before installation.
 func (m *index) payload(ctx context.Context) (string, error) {
+	// 显式指定了 Source.Location 时即使用户使用内嵌发行版，也改从指定位置读取外部归档。
+	// An explicit Source.Location overrides even an embedded release archive.
 	if m.release.archive != "" && m.source.Location == "" {
 		return m.release.archive, nil
 	}
+	// 预分配读取缓冲前先限制预期归档体积，防止异常索引导致过大内存分配。
+	// Bound the expected archive size before preallocating the builder to prevent excessive allocation from a bad index.
 	if m.ArchiveSize <= 0 || m.ArchiveSize > maxBundleSize {
 		return "", fmt.Errorf("%w: invalid expected archive size", ErrUntrusted)
 	}
@@ -139,6 +183,7 @@ func (m *index) payload(ctx context.Context) (string, error) {
 	var data strings.Builder
 	data.Grow(int(m.ArchiveSize))
 	// 多读一个字节以区分恰好达到预期大小与仍有尾随数据，也适用于没有声明响应长度的下载。
+	// Read one extra byte to distinguish exact length from trailing data, including responses without Content-Length.
 	r := io.LimitReader(source, m.ArchiveSize+1)
 	buf := make([]byte, 256<<10)
 	for {

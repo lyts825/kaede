@@ -32,9 +32,9 @@ version = "0.1.0"
 edition = "c++17"
 
 [dependencies]
-config = { registry = "cpx", version = "^0.1.0" }
-diag = { registry = "cpx", version = "^0.1.0" }
-store = { registry = "cpx", version = "^0.1.0" }
+config = { registry = "kaede", version = "^0.1.0" }
+diag = { registry = "kaede", version = "^0.1.0" }
+store = { registry = "kaede", version = "^0.1.0" }
 
 [[targets]]
 name = "settings"

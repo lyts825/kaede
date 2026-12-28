@@ -1,0 +1,22 @@
+#pragma once
+
+#include <kaede/algo.hpp>
+#include <kaede/assignment.hpp>
+#include <kaede/bits.hpp>
+#include <kaede/collections.hpp>
+#include <kaede/combinatorics.hpp>
+#include <kaede/connectivity.hpp>
+#include <kaede/dp.hpp>
+#include <kaede/ds.hpp>
+#include <kaede/geometry.hpp>
+#include <kaede/graph.hpp>
+#include <kaede/grid.hpp>
+#include <kaede/interval.hpp>
+#include <kaede/match.hpp>
+#include <kaede/number.hpp>
+#include <kaede/range.hpp>
+#include <kaede/spatial.hpp>
+#include <kaede/stats.hpp>
+#include <kaede/stream.hpp>
+#include <kaede/suffix.hpp>
+#include <kaede/tree.hpp>

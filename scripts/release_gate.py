@@ -20,18 +20,24 @@ import sys
 import tempfile
 import zipfile
 
+# 仓库路径、钉扎清单位置、当前版本和验证归档大小上限（32 MiB）。
+# Repository root, pinned verification manifest path, current version, and max archive size (32 MiB).
 ROOT = Path(__file__).resolve().parents[1]
 PIN = ROOT / "release/verification.json"
 VERSION = (ROOT / "internal/version/VERSION").read_text(encoding="ascii").strip()
 MAX_BYTES = 32 << 20
 # 每段 ASCII 文本都须短于 Windows 对单个环境变量长度的限制。
+# Each base64 ASCII chunk must stay below the Windows per-environment-variable length limit.
 PART_SIZE = 32000
-MAX_PARTS = 16
+MAX_PARTS = 18
 # 不同发行系列使用独立的验证环境。上传前还要检查该环境实际开放的分支和标签范围。
+# Separate release lines use separate verification environments; upload checks their allowed refs.
 BRANCH = "team" if "-team." in VERSION else "main"
-ENVIRONMENT = f"cpx-verification-{BRANCH}"
+ENVIRONMENT = f"kaede-verification-{BRANCH}"
 # 限定允许被验证包带入临时目录的文件。Go 测试通过 overlay 替换，
 # WASI 样本由单独的环境变量定位。
+# Restrict paths allowed inside verification archives: Go tests mount via overlay,
+# while WASI fixture binaries are located through a dedicated environment variable.
 PATH = re.compile(r"internal/(?:[a-z][a-z0-9_]*/)+[a-zA-Z0-9_]+_test\.go")
 FIXTURES = {".qa/m5-wasi/generator.wasm", ".qa/m5-wasi/network.wasm",
             ".qa/wasirun-threads/blocked.wasm", ".qa/wasirun-threads/parallel.wasm",
@@ -42,6 +48,7 @@ CORE = {"actioncache", "build", "bundle", "cli", "env", "model", "platform", "re
 
 
 # 同时用于打包和恢复，防止归档包含生产代码、任意覆盖路径或未登记的运行样本。
+# Shared by pack and restore to block production code, arbitrary overlay targets, or unregistered fixtures.
 def checked_name(name):
     if not PATH.fullmatch(name) and name not in FIXTURES:
         raise ValueError(f"unexpected verification path {name!r}")
@@ -50,6 +57,8 @@ def checked_name(name):
 
 # 从原始 ZIP 字节和文件清单推导校验记录。忽略大小写后路径也必须唯一，
 # 避免跨平台恢复时发生覆盖。
+# Derive the pin metadata from raw ZIP bytes and member names; case-folded paths must be
+# unique to prevent collisions when restoring across filesystems.
 def metadata(data, names):
     if not names or len(data) > MAX_BYTES or len(names) != len({n.casefold() for n in names}):
         raise ValueError("empty, too large or ambiguous verification archive")
@@ -59,6 +68,8 @@ def metadata(data, names):
 
 # 按固定顺序将本地回归输入写入无压缩 ZIP，统一时间与权限。
 # 只有显式要求更新时才改写仓库中的校验清单。
+# Pack local regression inputs in deterministic order into an uncompressed ZIP with fixed
+# timestamps and mode. Rewrite release/verification.json only when --update-pin is passed.
 def pack(dest, update):
     files = sorted((ROOT / "internal").rglob("*_test.go"), key=lambda p: p.as_posix())
     files.extend(ROOT / name for name in sorted(FIXTURES))
@@ -80,6 +91,7 @@ def pack(dest, update):
     require_core(info)
     dest.parent.mkdir(parents=True, exist_ok=True)
     # 内容一致的既有归档可以复用，内容不同则要求选择新位置，避免旧版本的回归输入被覆盖。
+    # Reuse an identical existing archive, but refuse to overwrite differing contents at the destination.
     if dest.exists() and dest.read_bytes() != data:
         raise ValueError(f"refusing to replace a different archive at {dest}")
     if not dest.exists():
@@ -92,6 +104,7 @@ def pack(dest, update):
 
 
 # 在打包与恢复时同时检查必要包是否齐全，避免缺失整个模块的测试却仍产生看似有效的清单。
+# Enforce presence of every mandatory CORE package during both pack and restore so missing suites fail loudly.
 def require_core(pin):
     missing = {"kaede/internal/" + p for p in CORE} - set(pin["packages"])
     if missing:
@@ -99,6 +112,7 @@ def require_core(pin):
 
 
 # 比允许的最大长度多读一个字节，使上层可以可靠区分恰好达到上限和超限的输入。
+# Read one byte past MAX_BYTES so callers can reliably distinguish exact-limit from oversized inputs.
 def read_archive(archive):
     with archive.open("rb") as stream:
         return stream.read(MAX_BYTES + 1)
@@ -106,11 +120,13 @@ def read_archive(archive):
 
 # 先核对版本、摘要和成员清单，再把验证文件写入临时目录并生成 Go overlay。
 # 整个过程无需向检出目录写入测试源码。
+# Verify version, digest, and member inventory, extract inputs to a temp dir, and emit a Go
+# overlay JSON without modifying the repository checkout.
 def overlay(data, work):
     pin = json.loads(PIN.read_text(encoding="utf-8"))
     require_core(pin)
     if pin["format"] != 1 or pin["version"] != VERSION:
-        raise ValueError(f"expected verification inputs for cpx {VERSION}")
+        raise ValueError(f"expected verification inputs for kaede {VERSION}")
     if len(data) > MAX_BYTES or hashlib.sha256(data).hexdigest() != pin["sha256"]:
         raise ValueError("verification archive SHA-256 mismatch")
     replace = {}
@@ -120,6 +136,7 @@ def overlay(data, work):
         for file in bundle.infolist():
             name = checked_name(file.filename)
             # 只接受无压缩的普通文件，确保归档长度限制同时约束恢复的数据量，避免把链接当作测试源码。
+            # Accept only uncompressed regular files so MAX_BYTES bounds extracted size and links cannot sneak in.
             if (file.compress_type != zipfile.ZIP_STORED or file.file_size != file.compress_size
                     or not stat.S_ISREG(file.external_attr >> 16)):
                 raise ValueError(f"invalid verification entry {name}")
@@ -130,9 +147,11 @@ def overlay(data, work):
             with target.open("xb") as stream:
                 stream.write(bundle.read(file))
             # 只有 Go 测试进入虚拟文件映射。WASM 样本在测试运行时直接从临时目录读取。
+            # Only Go test files go into the overlay map; WASM fixtures are read directly from the temp dir.
             if name not in FIXTURES:
                 replace[str(source)] = str(target)
     # 拒绝本地额外测试，防止维护者机器上的文件让原本为空的测试包通过验证。
+    # Reject unlisted local test files so stray checkout files cannot mask an empty suite.
     extra = [p for p in (ROOT / "internal").rglob("*_test.go") if str(p) not in replace]
     if extra:
         raise ValueError(f"unlisted verification inputs include {extra[0]}")
@@ -142,6 +161,7 @@ def overlay(data, work):
 
 
 # 将归档压缩并编码成可传给环境变量的 ASCII 分片，超过预设总容量时在上传前停止。
+# XZ-compress and base64-encode the archive into environment-safe ASCII chunks, failing if it exceeds secret slot capacity.
 def encode_parts(data):
     encoded = base64.b64encode(lzma.compress(data, format=lzma.FORMAT_XZ, preset=6))
     if len(encoded) > MAX_PARTS * PART_SIZE:
@@ -151,11 +171,13 @@ def encode_parts(data):
 
 # 先离线核验归档，再检查指定仓库的验证环境和访问策略。分片键包含整包摘要，
 # 旧版本仍可引用各自的输入。
+# Validate the archive offline and verify the GitHub environment's branch/tag policy before
+# uploading. Secret names include the archive SHA-256 so older versions retain their own inputs.
 def upload(archive, repo):
     if not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repo):
         raise ValueError("expected --repo OWNER/REPO")
     data = read_archive(archive)
-    with tempfile.TemporaryDirectory(prefix="cpx-verification-") as temp:
+    with tempfile.TemporaryDirectory(prefix="kaede-verification-") as temp:
         pin, _ = overlay(data, Path(temp))
     parts = encode_parts(data)
     endpoint = f"repos/{repo}/environments/{ENVIRONMENT}"
@@ -168,19 +190,24 @@ def upload(archive, repo):
     actual = {(r["type"], r["name"]) for r in rules["branch_policies"]}
     # 要求分支规则完整且只覆盖允许的引用。若接口结果未包含全部规则，
     # 也不能据此推断剩余规则符合要求。
+    # Require complete policy pagination and allow only trusted refs; never assume unseen rules are safe.
     if rules["total_count"] != len(actual) or ("branch", BRANCH) not in actual or not actual <= allowed:
         raise ValueError(f"unexpected branch or tag access to {ENVIRONMENT}")
     for index, part in enumerate(parts, 1):
         key = f"KAEDE_VERIFY_{pin['sha256'].upper()}_{index:02d}"
         # 通过标准输入将分片交给 gh 加密并上传，避免把分片内容放在命令行中。
+        # Pass each secret chunk to gh over stdin so payload bytes never appear in process arguments.
         subprocess.run(["gh", "secret", "set", key, "--env", ENVIRONMENT, "--repo", repo],
                        input=part, check=True, capture_output=True)
     print(f"{repo}: stored {len(parts)} encrypted parts in {ENVIRONMENT} for {pin['sha256']}")
 
 
 # 依次恢复运行环境中的验证分片，拒绝中间缺片、过长、截断和附有额外数据的归档。
+# Reassemble verification secret chunks from the environment, rejecting gaps, invalid lengths,
+# truncation, or trailing bytes after the XZ stream.
 def restore():
     # 启动任何子进程前移除所有分片变量，防止 Go 和测试程序继承这些内容。
+    # Pop all chunk env vars before spawning any subprocess so Go and test binaries never inherit them.
     parts = [os.environ.pop(f"KAEDE_VERIFY_{i:02d}", "") for i in range(1, MAX_PARTS + 1)]
     while parts and not parts[-1]:
         parts.pop()
@@ -188,6 +215,7 @@ def restore():
         raise ValueError(f"missing or invalid verification parts in {ENVIRONMENT}")
     compressed = base64.b64decode("".join(parts), validate=True)
     # 分别限制 XZ 解码器自身可用内存和实际解压长度，确保只消费一条完整的压缩数据流。
+    # Bound both decoder memory and output length and ensure exactly one complete XZ stream is consumed.
     decoder = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=64 << 20)
     data = decoder.decompress(compressed, max_length=MAX_BYTES + 1)
     if len(data) > MAX_BYTES or not decoder.eof or decoder.unused_data:
@@ -196,6 +224,8 @@ def restore():
 
 
 # 提取公开诊断允许出现的行号和固定错误类别，避免把私有测试文本或输入值完整写入流水线日志。
+# Extract only allow-listed line numbers and generic error categories for public CI diagnostics
+# without leaking private test text or input values.
 def diagnostic_hints(output):
     hints = {"line " + n for n in re.findall(r"_test\.go:([1-9][0-9]{0,5}):", output)}
     message = output.lower()
@@ -209,10 +239,12 @@ def diagnostic_hints(output):
 
 # 校验回归输入并逐条消费 go test 的 JSON 事件。除返回码和失败事件外，
 # 还要求清单中的每个包确实运行并通过顶层测试。
+# Validate regression inputs and consume `go test -json` events. Beyond exit code and failure
+# events, require every pinned package to actually run and pass at least one top-level test.
 def verify(archive, race):
     private = archive is None
     data = restore() if private else read_archive(archive)
-    with tempfile.TemporaryDirectory(prefix="cpx-verification-") as temp:
+    with tempfile.TemporaryDirectory(prefix="kaede-verification-") as temp:
         pin, config = overlay(data, Path(temp))
         go = subprocess.check_output(["go", "version"], text=True, cwd=ROOT).strip()
         revision = os.environ.get("GITHUB_SHA")
@@ -227,9 +259,11 @@ def verify(archive, race):
         failures, started = set(), set()
         hints = collections.defaultdict(set)
         # 本地失败时只回放相应包的末尾输出，避免长时间运行把完整日志留在内存中。
+        # Keep only a bounded tail buffer per package for local failures to avoid unbounded memory growth.
         tails = collections.defaultdict(lambda: collections.deque(maxlen=40))
         env = dict(os.environ, KAEDE_VERIFICATION_FIXTURES=str(config.parent / ".qa"))
         # 流水线的公开日志不能包含编译器摘录或私有测试的原始输出。
+        # Public CI logs must never expose compiler excerpts or raw private test output.
         with subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL if private else None,
                               encoding="utf-8", errors="replace") as proc:
@@ -246,6 +280,7 @@ def verify(archive, race):
                 elif action == "fail":
                     if private and test:
                         # 用顶层用例名的短摘要与本地测试对应，避免记录用例名和子测试输入。
+                        # Identify the failing top-level test by a short hash to avoid logging names or subtest inputs.
                         token = hashlib.sha256(test.partition("/")[0].encode()).hexdigest()[:12]
                         print(json.dumps(dict(case=token, elapsed=event.get("Elapsed"),
                                               hints=sorted(hints[package, test]))))
@@ -255,6 +290,8 @@ def verify(archive, race):
                         print("".join(tails[package]), file=sys.stderr, end="")
                 # 顶层用例须先出现 run 再出现 pass 才计入通过数。
                 # 子用例和跳过的测试不能替代整个包的有效执行。
+                # Count a top-level test as passed only after seeing both run and pass;
+                # subtests and skips cannot satisfy suite coverage.
                 elif test and "/" not in test:
                     if action == "run":
                         started.add((package, test))
@@ -264,6 +301,7 @@ def verify(archive, race):
                         skipped[package] += 1
             status = proc.wait()
         # 即使 Go 进程正常退出，也要拒绝所有用例均跳过或未执行的必需测试包。
+        # Fail even on exit code 0 if any pinned suite was missing or had all tests skipped.
         empty = sorted(set(pin["packages"]) - set(passed))
         ok = not (status or failures or empty)
         print(json.dumps(dict(version=VERSION, revision=revision, go=go, race=race, sha256=pin["sha256"],
@@ -280,6 +318,8 @@ def verify(archive, race):
 
 # 将归档生成、上传与验证分成独立子命令。
 # 验证时必须在本地文件和流水线注入的分片之间选择一个输入来源。
+# CLI entrypoint splitting pack, upload, and verify subcommands; verify requires choosing
+# either a local archive path or --from-secrets.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="mode", required=True)

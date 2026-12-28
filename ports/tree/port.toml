@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "87b9ebf0a22cfa9fbf9043c1cf1fc8d6bb3b4396ba9b1136170e786078c23ccf"
-tree-sha256 = "09649ff05c67e06b791789b324394e402ecca241347e3b4f057383d7bd47b7cd"
+sha256 = "51ff3064144e003b60219049289670781ef1ee01fddd53963490667ee011e493"
+tree-sha256 = "4aafc1df050bb785b89dcf0fa962d5cce29362bb4583a104e974c3d959b5e433"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "tree"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_tree"
-cmake-targets = ["cpx_tree::tree"]
-pkg-config = ["cpx-tree"]
+cmake-package = "kaede_tree"
+cmake-targets = ["kaede_tree::tree"]
+pkg-config = ["kaede-tree"]

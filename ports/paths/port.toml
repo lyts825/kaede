@@ -18,17 +18,17 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "6db25781fe7cd894da871027c28dcc541a55060b20259997ecce3b4ed450a31a"
-tree-sha256 = "faf1f09509611668a082c55f9ebadb9c2394156ed411e2357f64431955222b4c"
+sha256 = "0e3c8593625f476b357c2a0729dc0c26368561fbc9b0187f10e8754e789baaae"
+tree-sha256 = "1a4459c930d1fa1b787e6b4cfddadbaadd8ec7500a534753f1c25a0fec704834"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-graph = { registry = "cpx", version = "=0.1.0", public = true }
-totals = { registry = "cpx", version = "=0.1.0", public = true }
-ds = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+graph = { registry = "kaede", version = "=0.1.0", public = true }
+totals = { registry = "kaede", version = "=0.1.0", public = true }
+ds = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "paths"
@@ -37,6 +37,6 @@ public-headers = ["include"]
 dependencies = ["core", "graph", "totals", "ds"]
 
 [targets.export]
-cmake-package = "cpx_paths"
-cmake-targets = ["cpx_paths::paths"]
-pkg-config = ["cpx-paths"]
+cmake-package = "kaede_paths"
+cmake-targets = ["kaede_paths::paths"]
+pkg-config = ["kaede-paths"]

@@ -18,15 +18,15 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "7804b54133aad6feb4e5b65b0e54806771b8bc0d1927f121b4c608cf0ff6105f"
-tree-sha256 = "3d9015dadda75a72744d39e2c65cb66113a58611be22fa2d39b29cadfefc919b"
+sha256 = "c310b578d2b6b50576e9dfe07eb57aa7f97b8c5e9cd9239a5189a50d0523dc62"
+tree-sha256 = "e6b8fd04c25e947540b78adc0ad26ce9a12403742eba999e20cb9e01bb7b24cc"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-text = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+text = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "table"
@@ -35,6 +35,6 @@ public-headers = ["include"]
 dependencies = ["core", "text"]
 
 [targets.export]
-cmake-package = "cpx_table"
-cmake-targets = ["cpx_table::table"]
-pkg-config = ["cpx-table"]
+cmake-package = "kaede_table"
+cmake-targets = ["kaede_table::table"]
+pkg-config = ["kaede-table"]

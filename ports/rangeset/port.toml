@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "ba036c6784915d79b9f1d1d040c61a595b9a47bfab61df3e1f290aa328390a69"
-tree-sha256 = "e143d9d73cf9eddea6cabfa0faf4d688dc6a83e2af8cfc75f7c40e5dac468489"
+sha256 = "7d6decdbae012d6f247207808fe1192624940d7737b71069b8def1c63321c275"
+tree-sha256 = "097302b0759dc57f02f79cf1826f25bb2ea1fdf35e0cf9346173b957c15a6192"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "rangeset"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_rangeset"
-cmake-targets = ["cpx_rangeset::rangeset"]
-pkg-config = ["cpx-rangeset"]
+cmake-package = "kaede_rangeset"
+cmake-targets = ["kaede_rangeset::rangeset"]
+pkg-config = ["kaede-rangeset"]

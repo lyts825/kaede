@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build cpx release executables from the pinned toolchain archives in .bootstrap."""
+"""Build kaede release executables from the pinned toolchain archives in .bootstrap."""
 
 import argparse
 import base64
@@ -27,21 +27,25 @@ from portable_cli import portable_name, write_portable_cli
 
 ROOT = Path(__file__).resolve().parent.parent
 # 发行工具链版本还用于核对第三方许可说明，开发机的引导脚本也从这里读取同一版本。
+# Release Go version is also checked against third-party notices and reused by scripts/bootstrap_go.py.
 RELEASE_GO_VERSION = "go1.27.4"
 ENCODER = ROOT / "scripts" / "packzstd"
 # 与 Go 安装端约定的载荷、索引和树清单名称。安装完成标记和租约文件由接收端管理，
 # 不能由上游归档提供。
+# Artifact names shared with the Go installer. Completion marker and lease files are managed
+# by the receiver and must never appear inside an upstream archive.
 PAYLOAD_NAME = "toolchain.tar.zst"
-INDEX_NAME = "cpx-toolchain.json"
-TREE_NAME = "cpx-toolchain-tree.json.zst"
+INDEX_NAME = "kaede-toolchain.json"
+TREE_NAME = "kaede-toolchain-tree.json.zst"
 SHIM_NAME = "kaede-shim.zst"
-READY_NAME = ".cpx-complete"
-LEASE_NAME = ".cpx-lease-v1"
+READY_NAME = ".kaede-complete"
+LEASE_NAME = ".kaede-lease-v1"
 CRITICAL_CHUNK_SIZE = 4 * 1024 * 1024
 COPY_SIZE = 1024 * 1024
-DERIVED_RUNTIME_PATH = "cpx-runtime/libcpx-cxx.so"
+DERIVED_RUNTIME_PATH = "kaede-runtime/libcpx-cxx.so"
 DERIVED_RUNTIME_SOURCE = "runtime/linux-amd64/libcpx-cxx.so"
-# 映射宿主平台、cpx 目标三元组和驱动使用的目标名称。交叉编译仍按宿主选取可运行的驱动。
+# 映射宿主平台、kaede 目标三元组和驱动使用的目标名称。交叉编译仍按宿主选取可运行的驱动。
+# Map host platform to (kaede target triple, driver target flag). Cross builds still pick a runnable host driver.
 PLATFORMS = {
     "windows-amd64": ("x86_64-w64-windows-gnu", ""),
     "linux-amd64": ("x86_64-unknown-linux-gnu", "x86_64-linux-gnu.2.17"),
@@ -54,6 +58,8 @@ CROSS_TARGETS = {
 
 # 统一描述 ZIP 和 tar 中的原始条目。保留源对象以便流式读取，
 # 权限、文件类型和链接目标则按同一规则处理。
+# Unified descriptor for ZIP and tar entries, keeping the source handle for streaming
+# while normalizing mode, file type, and link target.
 @dataclass(frozen=True)
 class Entry:
     source: tarfile.TarInfo | zipfile.ZipInfo
@@ -63,12 +69,14 @@ class Entry:
 
 
 # 读取文件的实际内容计算摘要，供原始归档、准备缓存和最终发行校验清单使用。
+# Compute SHA-256 of a file's contents for upstream archives, prepared caches, and release checksums.
 def sha256(path):
     with path.open("rb") as stream:
         return stream_sha256(stream)
 
 
 # 按块读取到流结束，避免将大型工具链载荷整体保存在内存中。
+# Stream SHA-256 in 1 MiB blocks so large toolchain payloads are never buffered whole in memory.
 def stream_sha256(stream):
     checksum = hashlib.sha256()
     for block in iter(lambda: stream.read(1024 * 1024), b""):
@@ -78,8 +86,11 @@ def stream_sha256(stream):
 
 # 为 tar 写入器提供读接口。一次传输同时计算完整文件摘要和关键文件分块摘要，
 # 避免再遍历一次上游归档。
+# Reader wrapper for tarfile.addfile that computes both the full-file SHA-256 and per-chunk
+# digests for critical files in a single streaming pass.
 class HashingReader:
     # 所有文件都需要整文件摘要，只有关键文件维护额外的分块状态，普通头文件不产生分块索引。
+    # Every file gets a full-file hash; only critical files track per-chunk state so headers omit chunk lists.
     def __init__(self, stream, critical):
         self.stream = stream
         self.checksum = hashlib.sha256()
@@ -88,6 +99,7 @@ class HashingReader:
         self.chunks = []
 
     # 每次读取可能跨越固定分块边界。按剩余容量切分输入，使摘要与外层复制缓冲区的大小无关。
+    # Reads may cross chunk boundaries; slice by remaining capacity so chunk hashes do not depend on buffer size.
     def read(self, size):
         data = self.stream.read(size)
         self.checksum.update(data)
@@ -105,6 +117,7 @@ class HashingReader:
         return data
 
     # 追加尚未凑满一块的尾部摘要。恰好落在边界时直接返回完整块列表，避免多出一个空块。
+    # Flush the partial trailing chunk if non-empty; return completed chunks directly on exact boundaries.
     def chunk_hashes(self):
         if self.chunk_bytes:
             return [*self.chunks, self.chunk.hexdigest()]
@@ -113,6 +126,7 @@ class HashingReader:
 
 # 把未压缩数据流送入本机编码器，正文和元数据分别选择压缩模式。先关闭标准输入，
 # 再检查编码器是否完整输出。
+# Stream uncompressed bytes into packzstd using the payload or tree profile; close stdin before checking exit status.
 @contextmanager
 def zstd_writer(path, encoder, *, metadata=False):
     command = [encoder, "tree" if metadata else "payload"]
@@ -127,6 +141,7 @@ def zstd_writer(path, encoder, *, metadata=False):
 
 # 只接受已经规范化的 POSIX 相对路径，
 # 排除越出根目录的引用、反斜杠、盘符及包含空字节的名字。
+# Accept only normalized POSIX relative paths, rejecting escapes, backslashes, drive colons, and NUL bytes.
 def safe_path(name):
     return (
         isinstance(name, str)
@@ -140,6 +155,8 @@ def safe_path(name):
 
 # 根据宿主与跨平台清单组合驱动、头文件和目标系统链接输入，
 # 要求原生与交叉配置使用同一 Zig 版本。
+# Combine host driver, headers, and target link inputs from native and cross manifests,
+# requiring matching Zig versions across both.
 def cross_provenance(platform):
     base = json.loads((ROOT / "release/linux-amd64.json").read_text(encoding="utf-8"))
     spec = json.loads((ROOT / "release/cross.json").read_text(encoding="utf-8"))
@@ -153,6 +170,7 @@ def cross_provenance(platform):
         host = json.loads((ROOT / "release/windows-amd64.json").read_text(encoding="utf-8"))
         # Windows 端使用能在本机执行的 LLVM 驱动，同时保留 Linux 归档用于提取头文件，
         # 并加入预生成的 glibc 链接输入。
+        # Windows uses a native LLVM driver while keeping the Linux archive for headers and adding derived glibc link inputs.
         base["header_archive"], base["sysroot"] = base["archive"], target["sysroot"]
         base["archive"], base["tools"] = host["archive"], host["tools"]
         base["driver_source"] = host["source"]
@@ -169,6 +187,7 @@ def cross_provenance(platform):
     else:
         # Linux 端保留本机 Zig，改选 Windows 目标需要的 MinGW 资源，
         # 排除只适用于 Linux 目标的派生运行库。
+        # Linux keeps native Zig, switches to MinGW sysroot paths for Windows targeting, and drops the Linux-only derived runtime.
         base.pop("derived_runtime")
         base["include"] = [s for s in base["include"] if not s.startswith(("lib/libc/glibc/", "lib/libc/include/"))]
         base["include"].extend(["lib/libc/glibc/LICENSES", *target["sysroot"]])
@@ -178,6 +197,8 @@ def cross_provenance(platform):
 
 # 校验平台与编译目标的一致性，把清单中的命令数组拆成可执行路径和默认参数，
 # 生成安装端使用的工具链索引。
+# Validate platform/target consistency and split manifest command arrays into executable paths
+# and default arguments for the installer's toolchain index.
 def compiler_index(platform, provenance):
     target, compiler_target = (CROSS_TARGETS if provenance.get("cross") else PLATFORMS)[platform]
     if provenance["platform"] != platform or provenance["target"] != target:
@@ -198,6 +219,7 @@ def compiler_index(platform, provenance):
             raise ValueError(f"release manifest tools.{role} must be a command array")
         name, *args = command
         # Windows 上的 Clang 和 Zig 驱动采用不同的目标参数形式，不能直接沿用宿主原生配置。
+        # Clang on Windows and Zig drivers use different target flag syntax, so append the appropriate form explicitly.
         if result["flavor"] == "clang-linux" and role in ("cc", "cxx"):
             args.extend(["--target=" + target, "-no-canonical-prefixes", "-fintegrated-cc1", "-gen-reproducer=off"])
         elif compiler_target and role in ("cc", "cxx"):
@@ -207,6 +229,7 @@ def compiler_index(platform, provenance):
 
 
 # 检查包含和排除规则。末尾斜杠表示目录前缀，其他规则必须精确对应一条归档路径。
+# Validate include/exclude patterns: trailing slashes denote directory prefixes; all others match exact paths.
 def path_patterns(rules, key):
     if not isinstance(rules, list) or any(
         not isinstance(rule, str) or not safe_path(rule.removesuffix("/")) for rule in rules
@@ -216,6 +239,7 @@ def path_patterns(rules, key):
 
 
 # 按完整路径或带分隔符的目录前缀匹配，避免短前缀误选名称相近的兄弟目录。
+# Match exact paths or slash-terminated directory prefixes so short prefixes cannot match sibling names.
 def matches(name, rules):
     return any(
         name == rule.removesuffix("/") or rule.endswith("/") and name.startswith(rule)
@@ -225,6 +249,8 @@ def matches(name, rules):
 
 # 去掉上游归档的唯一顶层目录，按平台配置筛选条目并转换为统一描述，
 # 后续只从通过检查的集合中解析链接。
+# Strip the single top-level directory from an upstream archive, filter by manifest rules,
+# and return normalized Entry descriptors for later link resolution.
 def source_entries(source, provenance, windows):
     is_zip = isinstance(source, zipfile.ZipFile)
     entries = {}
@@ -241,12 +267,14 @@ def source_entries(source, provenance, windows):
         if not name:
             continue
         # 在筛选规则生效前先拒绝不规范路径和安装端保留名称，避免上游内容与本地状态文件冲突。
+        # Reject unsafe paths and installer-reserved names before filtering so upstream files cannot collide with local state.
         if not safe_path(name) or name.lower() in {INDEX_NAME, TREE_NAME, READY_NAME, LEASE_NAME}:
             raise ValueError(f"invalid upstream archive path {original!r}")
         if included is not None and not matches(name, included) or matches(name, excluded):
             continue
         # 路径应按安装平台判重。即使在区分大小写的系统上打包，
         # Windows 目标也不能含有仅大小写不同的同名项。
+        # Deduplicate using target-platform case sensitivity so Windows payloads never contain case-only collisions.
         key = name.casefold() if windows else name
         if key in keys:
             raise ValueError(f"duplicate upstream archive path {original!r}")
@@ -254,6 +282,8 @@ def source_entries(source, provenance, windows):
         if is_zip:
             # 部分 ZIP 未记录 Unix 类型和权限，依据目录标记与程序后缀补全默认值。
             # 带链接属性的成员单独读取目标。
+            # Some ZIPs omit Unix mode/type; infer defaults from directory flags and .exe suffixes,
+            # and read symlink targets directly from member contents.
             mode = (item.external_attr >> 16) & 0o777 if item.create_system == 3 else 0
             kind = stat.S_IFMT(item.external_attr >> 16) if item.create_system == 3 else 0
             if not kind:
@@ -281,6 +311,8 @@ def source_entries(source, provenance, windows):
 
 # 把归档中的链接目标换算到去掉顶层目录后的路径空间。tar 硬链接相对归档根，
 # 符号链接相对所在目录。
+# Resolve archive link targets into the stripped root space: tar hardlinks are relative to
+# the archive root, while symlinks are relative to the link's parent directory.
 def link_target(name, entry, prefix):
     if entry.link.startswith("/") or any(ch in entry.link for ch in "\\:\x00") or not entry.link:
         raise ValueError(f"invalid upstream archive link {name!r} to {entry.link!r}")
@@ -296,6 +328,7 @@ def link_target(name, entry, prefix):
 
 
 # 沿链接链查找最终普通文件。目标缺失、指向目录以及循环引用都不能作为实际文件内容使用。
+# Follow link chains to the final regular file, rejecting missing targets, directories, and cycles.
 def regular_target(name, entries, prefix):
     seen = set()
     while name not in seen:
@@ -311,6 +344,8 @@ def regular_target(name, entries, prefix):
 
 # 为上游成员和附加资源补齐未显式列出的父目录，保留已有的目录权限，
 # 并拒绝把普通文件当成上级目录。
+# Materialize implicit parent directories for upstream and extra entries, preserving explicit
+# directory modes and rejecting non-directory ancestors.
 def payload_directories(entries, additional):
     directories = {name: entry.mode for name, entry in entries.items() if entry.kind == stat.S_IFDIR}
     for name in (*entries, *additional):
@@ -325,6 +360,8 @@ def payload_directories(entries, additional):
 
 # 同步写入归档成员和安装树清单。普通文件直接对流入 tar 的字节计算摘要，
 # 关键文件还返回供快速核验的分块信息。
+# Emit a tar member and matching tree-manifest entry together. Regular files are hashed on the
+# fly, and critical files also return per-chunk digests for fast verification.
 def emit_member(tar, tree, name, mode, kind, *, stream=None, size=0, target="", critical=False):
     header = tarfile.TarInfo(name)
     header.mode = mode
@@ -349,12 +386,14 @@ def emit_member(tar, tree, name, mode, kind, *, stream=None, size=0, target="", 
 
 # 合并两类固定输入，为 Windows 宿主准备 Linux 交叉编译环境。头文件来自本地 Zig 归档，
 # 链接输入来自仓库中的派生 sysroot。
+# Assemble the Linux cross-compilation sysroot for Windows hosts by combining headers from
+# the verified Zig archive with derived link inputs from the repository.
 def linux_sysroot(cache, provenance):
     inputs = {}
     for key in ("header_archive", "sysroot"):
         pin = provenance[key]
         if key == "sysroot":
-            if pin["source"] != "runtime/linux-amd64/cpx-linux-sysroot.tar":
+            if pin["source"] != "runtime/linux-amd64/kaede-linux-sysroot.tar":
                 raise ValueError("unexpected derived Linux runtime path")
             source = ROOT / "release" / pin["source"]
         else:
@@ -374,6 +413,8 @@ def linux_sysroot(cache, provenance):
                        *[name for name in provenance["licenses"] if not name.startswith("licenses/")]]
             # 在 Windows 目标目录规则下检查头文件，并把链接还原成普通文件内容。
             # 许可文件保留索引约定的独立位置。
+            # Validate headers under Windows path rules, dereference links into regular files,
+            # and keep license files at the standalone locations declared in the index.
             prefix, entries = source_entries(archive, {"include": include}, True)
             for name, entry in entries.items():
                 if entry.kind != stat.S_IFDIR:
@@ -385,6 +426,8 @@ def linux_sysroot(cache, provenance):
 
 # 把上游工具链、补充许可和派生资源规范化为压缩载荷、树清单与编译器索引。
 # 三者由同一次遍历建立文件内容和摘要的对应关系。
+# Normalize upstream archives, license supplements, and derived runtimes into the compressed
+# payload, tree manifest, and compiler index in a single consistent pass.
 def normalize_archive(upstream, workspace, platform, provenance, supplements, runtime, encoder):
     windows = platform.startswith("windows-")
     index = compiler_index(platform, provenance)
@@ -395,6 +438,7 @@ def normalize_archive(upstream, workspace, platform, provenance, supplements, ru
         if not isinstance(licenses, list) or not licenses or any(not safe_path(name) for name in licenses):
             raise ValueError("release manifest licenses must contain relative file paths")
         # Windows 驱动还可能依赖链接器、动态库和配置文件，将这些输入一起纳入关键文件校验。
+        # Windows drivers also rely on linkers, DLLs, and .cfg files; include them in critical-file verification.
         tools = {index[role]["path"] for role in ("cc", "cxx", "ar")}
         if windows:
             if "linker" in provenance["tools"]:
@@ -416,6 +460,7 @@ def normalize_archive(upstream, workspace, platform, provenance, supplements, ru
                 raise ValueError(f"required runtime directory {name!r} is missing")
 
         # Windows 会把上游链接展开为普通文件，其他平台可让多个入口共享最终文件的分块记录。
+        # Windows materializes links as regular files; other platforms share chunk records with the resolved target.
         resolved = {name: name if windows else regular_target(name, entries, prefix) for name in tools}
         additional = set(supplements)
         if runtime:
@@ -438,6 +483,8 @@ def normalize_archive(upstream, workspace, platform, provenance, supplements, ru
                         continue
                     # 每条链接先校验目标。保留符号链接的原始相对写法，
                     # 硬链接则延后到其实际内容已经入包时再写入。
+                    # Validate every link target first. Keep symlinks relative as shipped,
+                    # and defer hardlinks until their target files have been emitted.
                     if entry.kind == stat.S_IFLNK:
                         link_target(name, entry, prefix)
                         if windows:
@@ -458,6 +505,7 @@ def normalize_archive(upstream, workspace, platform, provenance, supplements, ru
                     if record is not None:
                         audited[name] = record
                 # 补充材料通常只需整文件摘要，sysroot/lib 中的链接输入还要加入关键文件分块索引。
+                # Supplements usually need only whole-file hashes; sysroot/lib link inputs also enter critical chunk auditing.
                 for name, data in sorted(supplements.items()):
                     critical = posixpath.dirname(name) == "sysroot/lib"
                     record = emit_member(tar, tree, name, 0o644, "file", stream=io.BytesIO(data),
@@ -478,6 +526,8 @@ def normalize_archive(upstream, workspace, platform, provenance, supplements, ru
 
     # 树清单覆盖全部条目，主索引通过压缩树摘要关联清单。
     # 关键文件另列解析后的实际路径和分块摘要。
+    # The tree manifest covers every entry and is linked by compressed SHA-256 from the index.
+    # Critical files additionally record resolved targets and chunk hashes.
     with zstd_writer(workspace / TREE_NAME, encoder, metadata=True) as compressed:
         compressed.write(json.dumps({"format": 1, "entries": tree}, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     index["tree_sha256"] = sha256(workspace / TREE_NAME)
@@ -491,12 +541,15 @@ def normalize_archive(upstream, workspace, platform, provenance, supplements, ru
 
 
 # 用程序名和宿主平台生成统一的发行文件名，仅 Windows 产物带可执行文件后缀。
+# Build the canonical release filename for a program/platform, adding .exe only on Windows.
 def artifact_name(platform, program="kaede"):
     return f"{program}-{platform}" + (".exe" if platform.startswith("windows-") else "")
 
 
 # 替换已准备好的单个发行文件。仅在 Windows 出现指定的访问或共享冲突时退避重试，
 # 其他异常立即上报。
+# Atomically replace a single release file, retrying with backoff only on transient
+# Windows access/sharing violations (winerror 5, 32, 33).
 def publish(source, destination):
     for attempt in range(7):
         try:
@@ -509,6 +562,7 @@ def publish(source, destination):
 
 
 # 核对补充许可的来源、目标相对路径和固定摘要，避免重复写入或打包空的许可文件。
+# Validate license supplement source/destination paths and pinned digests, rejecting duplicates or empty files.
 def license_supplements(provenance):
     supplements = {}
     for license_file in provenance.get("license_supplements", []):
@@ -524,6 +578,7 @@ def license_supplements(provenance):
 
 
 # 使用 HTTPS 下载到缓存所在文件系统的临时目录。长度和内容摘要都匹配时才移入正式位置。
+# Download over HTTPS into a temp directory on the cache volume; move into place only after size and SHA-256 match.
 def fetch_archive(archive, upstream):
     print(f"Downloading {upstream.name}...", flush=True)
     with tempfile.TemporaryDirectory(prefix=".download-", dir=upstream.parent) as directory:
@@ -540,12 +595,15 @@ def fetch_archive(archive, upstream):
 
 
 # 直接读取运行时共用的 WASI SDK 版本和宿主归档清单，避免打包端单独维护一套摘要。
+# Read the shared WASI SDK manifest used by the runtime so packaging never duplicates digests.
 def wasi_release():
     return json.loads((ROOT / "internal/toolchain/wasi.json").read_text(encoding="utf-8"))
 
 
 # 按宿主核对 WASI SDK 原始归档。准备模式只填充缓存，
 # 需要随发行文件交付时再次校验复制后的内容。
+# Verify the host's pinned WASI SDK archive. Prepare mode only populates the cache;
+# shipping alongside release binaries re-verifies after copying to dist.
 def prepare_wasi(platform, args):
     spec = wasi_release()
     pin = spec["hosts"][platform]
@@ -566,6 +624,7 @@ def prepare_wasi(platform, args):
 
 # 只有校验清单精确列出载荷、索引和压缩树且各文件均匹配时才返回命中，
 # 缺项或损坏都交由调用方重新准备。
+# Return cached digests only when SHA256SUMS lists exactly payload/index/tree and every file matches.
 def prepared_digests(directory):
     names = {PAYLOAD_NAME, INDEX_NAME, TREE_NAME}
     try:
@@ -581,6 +640,8 @@ def prepared_digests(directory):
 
 
 # 验证上游和派生资源，按发行配置、归档与打包工具的内容定位缓存。原生和交叉编译包分别保存。
+# Verify upstream and derived inputs and key the prepared cache on manifest, archive, and packer sources.
+# Native and cross bundles are cached separately.
 def prepare_bundle(platform, cache, download_windows, encoder, *, cross=False):
     config = (ROOT / "release" / f"{platform}.json").read_bytes()
     provenance = json.loads(config.decode("utf-8-sig"))
@@ -612,6 +673,8 @@ def prepare_bundle(platform, cache, download_windows, encoder, *, cross=False):
         raise ValueError(f"upstream archive SHA-256 mismatch for {upstream}")
     # 打包脚本和压缩器源码按原始字节参与缓存键。即使只改注释也会触发重新准备，
     # 最终产物仍按实际内容单独计算摘要。
+    # Hash raw bytes of packaging and encoder sources into the cache key; even comment edits
+    # trigger re-preparation, while final artifacts are still digested by their own content.
     key = hashlib.sha256(config + actual_digest.encode("ascii"))
     for material in (Path(__file__), ENCODER / "main.go", ROOT / "go.mod", ROOT / "go.sum"):
         key.update(material.read_bytes())
@@ -632,6 +695,7 @@ def prepare_bundle(platform, cache, download_windows, encoder, *, cross=False):
             "".join(f"{digest}  {name}\n" for name, digest in digests.items()), encoding="ascii", newline="\n",
         )
         # 先发布三个内容文件，再替换校验清单。中断留下的混合版本无法通过下次完整的缓存检查。
+        # Publish the three payload/metadata files before SHA256SUMS so interrupted runs fail cache verification.
         destination.mkdir(exist_ok=True)
         for name in (*digests, "SHA256SUMS"):
             publish(work / name, destination / name)
@@ -639,13 +703,16 @@ def prepare_bundle(platform, cache, download_windows, encoder, *, cross=False):
 
 
 # 在相同宿主下以独立后缀区分原生和交叉工具链载荷，运行时据此寻找随程序分发的文件。
+# Distinguish native and cross toolchain payloads on the same host with a -cross suffix for runtime lookup.
 def payload_name(platform, cross):
     suffix = "-cross" if cross else ""
-    return f"cpx-toolchain-{platform}{suffix}.tar.zst"
+    return f"kaede-toolchain-{platform}{suffix}.tar.zst"
 
 
 # 针对一个宿主构建环境入口、完整命令行程序和独立运行器，并按选项生成轻量版及外置工具链。
 # 所有正式文件先在临时目录中准备。
+# Build the shim, full CLI, and standalone VM runner for one host, plus optional light CLI and
+# external payloads. Stage all outputs in a temp dir before publishing.
 def package(platform, bundle, digests, encoder, args, cross=None):
     go_os, go_arch = platform.split("-")
     with tempfile.TemporaryDirectory(prefix=f"package-{platform}-", dir=args.cache) as directory:
@@ -665,6 +732,8 @@ def package(platform, bundle, digests, encoder, args, cross=None):
             subprocess.run([str(encoder), "tree"], stdin=source, stdout=output, check=True)
         # 利用 Go overlay 把归档、元数据和压缩后的环境入口映射到嵌入路径，
         # 避免将大型生成物写入源码目录。
+        # Use a Go overlay to map payloads, metadata, and the compressed shim onto embed paths
+        # without writing large generated artifacts into the source tree.
         replacements = {str(virtual / name): str(bundle / name) for name in digests}
         replacements[str(ROOT / "internal" / "env" / "bundles" / SHIM_NAME)] = str(packed_shim)
         tags = ["kaede_bundle"]
@@ -673,6 +742,7 @@ def package(platform, bundle, digests, encoder, args, cross=None):
             tags.append("kaede_registry")
         print(f"Linking {platform} with embedded SHA-256 {digests[PAYLOAD_NAME]}...", flush=True)
         # 通过链接参数注入各项资源的预期摘要，运行时可以对照同一组摘要校验内嵌或单独分发的内容。
+        # Inject expected resource digests via -ldflags -X so the runtime verifies embedded and external files alike.
         link_flags = [
             "-s", "-w",
             "-X", f"kaede/internal/toolchain.bundleSHA256={digests[PAYLOAD_NAME]}",
@@ -682,6 +752,7 @@ def package(platform, bundle, digests, encoder, args, cross=None):
         ]
         if cross:
             # 交叉编译只嵌入索引和压缩树，载荷作为独立文件复制。三项摘要都需要传给运行时。
+            # Cross builds embed only index and compressed tree while copying the payload alongside; inject all three digests.
             directory, hashes = cross
             tags.append("kaede_cross")
             for name in (INDEX_NAME, TREE_NAME):
@@ -695,6 +766,7 @@ def package(platform, bundle, digests, encoder, args, cross=None):
             ])
         with tempfile.TemporaryDirectory(prefix=f".package-{platform}-", dir=args.dist) as out:
             # 每次链接前按当前资源映射重写 overlay，保证完整程序与轻量版各自看到正确的嵌入内容。
+            # Rewrite overlay.json before each link so full and light binaries see their exact embedded inputs.
             def link(program):
                 artifact = Path(out) / artifact_name(platform, program)
                 overlay.write_text(json.dumps({"Replace": replacements}), encoding="utf-8")
@@ -708,12 +780,13 @@ def package(platform, bundle, digests, encoder, args, cross=None):
                 return artifact
 
             artifact = link("kaede")
+            extras = []
             if args.portable:
-                extras = [write_portable_cli(artifact, platform, Path(out))]
-            else:
-                extras = []
+                extras.append(write_portable_cli(artifact, platform, Path(out)))
             if args.with_light:
                 # 在完整程序链接完成后才用空文件替换内嵌载荷。轻量版仍保留实际工具链的校验信息。
+                # Replace the embedded payload with an empty file only after linking the full CLI;
+                # the light binary retains the real toolchain's verification digests.
                 empty = work / "empty.tar.zst"
                 empty.write_bytes(b"")
                 replacements[str(virtual / PAYLOAD_NAME)] = str(empty)
@@ -726,17 +799,19 @@ def package(platform, bundle, digests, encoder, args, cross=None):
                 if sha256(archive) != source[1][PAYLOAD_NAME]:
                     raise ValueError(f"toolchain payload changed during packaging: {archive.name}")
                 extras.append(archive)
-            runner = Path(out) / artifact_name(platform, "kaede-vm")
-            subprocess.run(
-                [args.go, "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
-                 "-ldflags=-s -w", "-o", str(runner), "./cmd/kaede-vm"],
-                cwd=ROOT, env=env, check=True,
-            )
-            runner.chmod(0o755)
-            # 先发布可选载荷和运行器，最后替换主程序，减少主程序已可见但所需配套文件尚未到位的时间。
+            # 运行器和独立检查器都不需要内嵌工具链。先发布配套文件，最后替换主程序。
+            # Build the VM and the checker without the toolchain overlay. Publish the main CLI last.
+            for program in ("kaede-vm", "kcc"):
+                companion = Path(out) / artifact_name(platform, program)
+                subprocess.run(
+                    [args.go, "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
+                     "-ldflags=-s -w", "-o", str(companion), f"./cmd/{program}"],
+                    cwd=ROOT, env=env, check=True,
+                )
+                companion.chmod(0o755)
+                extras.append(companion)
             for extra in extras:
                 publish(extra, args.dist / extra.name)
-            publish(runner, args.dist / runner.name)
             destination = args.dist / artifact.name
             publish(artifact, destination)
         print(f"Built {destination}", flush=True)
@@ -744,6 +819,8 @@ def package(platform, bundle, digests, encoder, args, cross=None):
 
 # 固定 Go 构建环境并清除调用方的目标平台设置。本机辅助工具使用宿主默认值，
 # 发行程序另行指定 GOOS 和 GOARCH。
+# Pin Go build env vars and strip caller GOOS/GOARCH so host tools use native defaults while
+# release binaries specify target OS/arch explicitly.
 def go_environment():
     env = dict(os.environ, CGO_ENABLED="0", GOAMD64="v1",
                GOENV="off", GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local", GOPROXY="off")
@@ -753,6 +830,7 @@ def go_environment():
 
 
 # 先为打包机本身编译压缩器，后续处理所有目标平台的资源时均复用该程序。
+# Build the zstd encoder once for the host machine and reuse it across every target platform.
 def build_encoder(go, work):
     encoder = work / ("packzstd.exe" if os.name == "nt" else "packzstd")
     subprocess.run(
@@ -764,14 +842,15 @@ def build_encoder(go, work):
 
 # 只对预期的发行文件名生成校验记录，按名称排序并跳过未构建的可选产物，
 # 最后一次替换 SHA256SUMS。
+# Write sorted SHA256SUMS covering only expected release filenames present in dist, replacing atomically.
 def write_checksums(dist):
     paths = [dist / artifact_name(platform, program)
-             for platform in PLATFORMS for program in ("kaede", "kaede-light", "kaede-vm")]
-    paths.extend(dist / portable_name(platform) for platform in PLATFORMS)
+             for platform in PLATFORMS for program in ("kaede", "kaede-light", "kaede-vm", "kcc")]
     paths.extend(dist / payload_name(platform, cross) for platform in PLATFORMS for cross in (False, True))
     paths.extend(dist / pin["filename"] for pin in wasi_release()["hosts"].values())
     paths.append(dist / "kaede-offline-registry.zip")
     paths.append(dist / "kaede-registry.zip")
+    paths.extend(dist / portable_name(platform) for platform in PLATFORMS)
     with tempfile.TemporaryDirectory(prefix=".checksums-", dir=dist) as directory:
         checksums = Path(directory) / "SHA256SUMS"
         with checksums.open("w", encoding="ascii", newline="\n") as stream:
@@ -783,6 +862,8 @@ def write_checksums(dist):
 
 # 校验发行参数和本机工具链，准备共用的压缩器与可选仓库快照，再逐个平台生成文件。
 # 任一平台失败都不能更新总校验清单。
+# Validate release flags and host Go toolchain, build shared encoder and optional registry seed,
+# then package each requested platform. Never update SHA256SUMS if any platform fails.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", action="append", choices=PLATFORMS,
@@ -792,9 +873,9 @@ def main():
     parser.add_argument("--fetch-windows", action="store_true", help="download the pinned Windows archive if missing")
     parser.add_argument("--fetch-registry", action="store_true", help="download missing pinned package archives")
     parser.add_argument("--fetch-wasi", action="store_true", help="cache and verify missing WASI SDK archives")
-    parser.add_argument("--with-wasi-sdk", action="store_true", help="copy verified WASI SDK archives next to cpx")
+    parser.add_argument("--with-wasi-sdk", action="store_true", help="copy verified WASI SDK archives next to kaede")
     parser.add_argument("--with-light", action="store_true", help="also build the small CLI and its verified native payload")
-    parser.add_argument("--portable", action="store_true", help="also archive the full CLI with the kae alias")
+    parser.add_argument("--portable", action="store_true", help="also package the CLI with the kae alias")
     parser.add_argument("--with-cross", action="store_true", help="pin and ship the cross driver and target sysroot per host")
     parser.add_argument("--no-bundled-registry", action="store_true", help="build a CLI with no embedded package snapshot")
     parser.add_argument("--cache", type=Path, default=ROOT / ".bootstrap", help="upstream archive directory")
@@ -805,6 +886,8 @@ def main():
     args = parser.parse_args()
     # 官方仓库地址和公钥必须成对提供。
     # 验证 HTTPS 基址、原始公钥长度和 Base64 规范编码后才允许写入链接参数。
+    # Official registry URL and public key must be provided together and pass HTTPS, 32-byte raw key,
+    # and canonical base64 checks before entering -ldflags.
     if args.official_registry_url is not None or args.official_registry_key is not None:
         endpoint, key = args.official_registry_url, args.official_registry_key
         if not endpoint or not key:
@@ -838,6 +921,7 @@ def main():
     if version.split()[2:3] != [RELEASE_GO_VERSION]:
         parser.error(f"expected {RELEASE_GO_VERSION} to match the release notices, found {version}")
     # 准备模式只操作缓存。实际发行前还要检查输出目录中是否已有签名，防止替换签名所对应的文件。
+    # Prepare mode touches only the cache; full builds refuse to overwrite a signed dist directory.
     if not args.prepare:
         args.dist.mkdir(parents=True, exist_ok=True)
         if (args.dist / "SHA256SUMS.sig").exists():
@@ -850,8 +934,10 @@ def main():
             encoder = build_encoder(args.go, Path(directory))
             # 配置官方 HTTPS 信任根后不能回退到未签名的内置快照。
             # 需要内置仓库时只生成一次，让两个平台使用相同字节。
+            # Never embed an unsigned seed snapshot when an official HTTPS trust root is configured;
+            # build the seed once so both platforms share identical bytes.
             if not (args.prepare or args.official_registry_url or args.no_bundled_registry):
-                host = Path(directory) / ("cpx-host.exe" if os.name == "nt" else "cpx-host")
+                host = Path(directory) / ("kaede-host.exe" if os.name == "nt" else "kaede-host")
                 subprocess.run([args.go, "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
                                 "-o", str(host), "./cmd/kaede"], cwd=ROOT, env=go_environment(), check=True)
                 args.seed = Path(directory) / "kaede-registry.zip"
@@ -864,6 +950,8 @@ def main():
             parser.error(f"cannot prepare release tools or registry: {error}")
         # 保留命令行首次指定平台的顺序并去重。单个平台失败时继续处理其他平台，
         # 最终统一返回失败状态。
+        # Preserve CLI platform order while deduplicating. Continue past single-platform errors
+        # and exit non-zero at the end if any failed.
         for platform in dict.fromkeys(args.platform or PLATFORMS):
             try:
                 if args.fetch_wasi or args.with_wasi_sdk:

@@ -1,3 +1,7 @@
+// 本文件实现构建图规划：目标展开、平台增量合并、依赖解析、特性与编译/链接接口传播、语言标准协商及许可证收集。
+// This file implements build-graph planning: target expansion, platform overlay merging,
+// dependency resolution, feature and compile/link interface propagation, C++ standard negotiation, and license collection.
+
 package build
 
 import (
@@ -15,6 +19,8 @@ import (
 
 // dependency 描述构建单元之间的边。public 控制编译接口传播，wholeArchive 要求整库链接，
 // componentSelected 标记组件筛选对消费方输入的影响。
+// dependency represents an edge between build units: public controls interface propagation,
+// wholeArchive requests whole-archive linkage, and componentSelected records component filtering.
 type dependency struct {
 	unit                 *unit
 	public, wholeArchive bool
@@ -27,8 +33,16 @@ type dependency struct {
 // standard 是编译本单元时选定的 C++ 标准，publicStandard 是使用方须满足的最低标准。
 // compileFeatures 汇总编译时可见的特性，linkFeatures 按实际链接输入汇总。
 // 两组特性分别参与相应动作的缓存键计算。
+//
+// unit represents a concrete package target with platform overlays and profile merged.
+// Private compile inputs and public interfaces are stored separately; generated files,
+// prebuilt components, and final paths are bound in later phases.
+// standard is the selected C++ standard for compiling this unit, publicStandard is the minimum
+// required of consumers, and compileFeatures/linkFeatures feed action cache keys separately.
 type unit struct {
-	export                              *model.TargetExport
+	export *model.TargetExport
+	// key 为单元唯一标识（nodeID/name 或 sdk/<sha>/<pkg>/<name>）。
+	// key uniquely identifies the unit (nodeID/name or sdk/<sha>/<pkg>/<name>).
 	key, pkg, name, kind, dir, standard string
 	nodeID                              string
 	packageVersion, packageABI          string
@@ -37,48 +51,70 @@ type unit struct {
 	cStandard, debugInfo                string
 	optimization, warnings              string
 	visibility, subsystem               string
-	platformLinkage                     string
-	exceptions, rtti, warningsAsErrors  *bool
-	sourceTreeSHA256                    string
-	sourcePatches                       *model.SourcePatches
-	wasi                                *model.WASIPermissions
-	linkKey                             string
-	publicStandard                      string
-	sources, includes, defines          []string
-	assets                              []model.Asset
-	publicIncludes, publicDefines       []string
-	systemLibraries                     []string
-	features, compileFeatures           []string
-	linkFeatures                        []string
-	dependencies                        []dependency
-	componentSelection                  []string
-	cABI                                *cABIPlan
-	configure                           []model.Configure
-	pch                                 string
-	generatedDir                        string
-	headerMap                           map[string]string
-	synthesis                           []model.Synthesis
-	generators                          []model.Generator
-	generatedGroups                     []generatedGroup
-	generatedSources                    map[string]generatedSource
-	mappedHeaders                       actioncache.ImmutableRoot
-	syntheticSources                    map[string]syntheticSource
-	cxx                                 bool
-	output, importLibrary               string
-	prebuilt                            *prebuiltUnit
-	runtimeFiles                        []string
-	defaultExport                       *bool
+	// platformLinkage 是由平台增量条件选中的 linkage 值，参与本轮去重键。
+	// platformLinkage holds the linkage value matched by platform overlays for deduplication keying.
+	platformLinkage                    string
+	exceptions, rtti, warningsAsErrors *bool
+	// sourceTreeSHA256 仅在源码树不可变时保留，用于构建不可变目录映射。
+	// sourceTreeSHA256 is retained only when the source tree is immutable to build immutable root mappings.
+	sourceTreeSHA256 string
+	sourcePatches    *model.SourcePatches
+	wasi             *model.WASIPermissions
+	// linkKey 是最终链接动作的摘要键，写入 WASI 清单供运行前校验。
+	// linkKey is the final link action digest written into WASI manifests for pre-run verification.
+	linkKey                       string
+	publicStandard                string
+	sources, includes, defines    []string
+	assets                        []model.Asset
+	publicIncludes, publicDefines []string
+	systemLibraries               []string
+	features, compileFeatures     []string
+	linkFeatures                  []string
+	dependencies                  []dependency
+	// componentSelection 记录经过显式组件筛选或关闭默认导出的依赖目标键。
+	// componentSelection records dependency target keys affected by component filtering or disabled default export.
+	componentSelection []string
+	cABI               *cABIPlan
+	configure          []model.Configure
+	pch                string
+	generatedDir       string
+	headerMap          map[string]string
+	synthesis          []model.Synthesis
+	generators         []model.Generator
+	generatedGroups    []generatedGroup
+	generatedSources   map[string]generatedSource
+	mappedHeaders      actioncache.ImmutableRoot
+	syntheticSources   map[string]syntheticSource
+	cxx                bool
+	// output 与 importLibrary 在链接期间指向共享动作真实输出，结束后还原为本计划安装路径。
+	// output and importLibrary temporarily point to shared-action outputs during linking, then restore to install paths.
+	output, importLibrary string
+	prebuilt              *prebuiltUnit
+	runtimeFiles          []string
+	defaultExport         *bool
 }
 
 // plan 聚合一个根目标的可达单元、公共运行库和模块图。units 按依赖先于使用方的次序保存。
+// plan aggregates reachable units, shared runtime selection, and the module graph for one root target;
+// units are ordered so dependencies precede consumers.
 type plan struct {
-	graph          model.Graph
-	root           *unit
-	units          []*unit
-	profile        model.Profile
-	runtime        string
+	graph model.Graph
+	root  *unit
+	// units 是拓扑排序后的构建单元列表，依赖始终排在使用方之前。
+	// units is the topologically ordered list of build units with dependencies before consumers.
+	units   []*unit
+	profile model.Profile
+	// runtime 是生效的运行库模式：static、shared 或 c-only。
+	// runtime is the effective C++ runtime mode: static, shared, or c-only.
+	runtime string
+	// runtimeLibrary 是 Linux 受管工具链共享 C++ 运行库的源文件路径。
+	// runtimeLibrary is the source path of the managed Linux toolchain's shared C++ runtime library.
 	runtimeLibrary string
-	runtimeFile    string
+	// runtimeFile 是 runtimeLibrary 在目标发布视图中的目的路径。
+	// runtimeFile is the destination path of runtimeLibrary inside the published target view.
+	runtimeFile string
+	// useCXX 表示计划包含 C++ 单元；shared 表示含无 C ABI 边界的动态库。
+	// useCXX reports whether the plan contains C++ units; shared reports non-C-ABI shared libraries.
 	useCXX, shared bool
 	licenseFiles   []string
 	modules        *moduleGraph
@@ -87,18 +123,30 @@ type plan struct {
 
 // planner 在一次递归展开中缓存已完成的目标，并单独标记当前路径上的目标，
 // 以区分共享依赖和依赖环。
+// planner caches completed targets during recursive expansion and tracks active recursion keys
+// separately to distinguish shared diamond dependencies from cycles.
 type planner struct {
-	graph            model.Graph
-	target           string
-	profile          model.Profile
+	graph   model.Graph
+	target  string
+	profile model.Profile
+	// dependenciesOnly 为 true 时仍解析根的依赖边，但跳过根自身的源码与生成步骤。
+	// dependenciesOnly resolves the root's dependency edges while skipping the root's own sources and generators.
 	dependenciesOnly bool
-	units            map[string]*unit
-	active           map[string]bool
-	order            []*unit
+	// units 缓存已展开完成的单元。
+	// units caches fully expanded build units.
+	units map[string]*unit
+	// active 记录当前递归调用栈中的单元键，用于检出依赖环。
+	// active tracks unit keys currently on the recursion stack to detect dependency cycles.
+	active map[string]bool
+	// order 按后序收集单元列表（依赖先于使用方）。
+	// order collects units in post-order (dependencies before consumers).
+	order []*unit
 }
 
 // planGraph 从指定根目标出发规划构建，收集运行库需求和许可证。
 // 共享库最终进入同一运行目录，因此必须提前检查不同包是否生成同名库。
+// planGraph builds the execution plan from the graph root, collecting runtime requirements and license files
+// and detecting shared-library filename collisions before execution.
 func planGraph(graph model.Graph, target string, profile model.Profile, dependenciesOnly bool) (*plan, error) {
 	root := graph.Nodes[graph.Root]
 	if root == nil || root.Manifest == nil {
@@ -122,10 +170,13 @@ func planGraph(graph model.Graph, target string, profile model.Profile, dependen
 	shared := false
 	sharedOutputs := map[string]string{}
 	licenseDirs := map[string]bool{}
+	// 汇总全计划是否使用 C++、是否含需共享 C++ 运行库的动态库、Windows 大小写不敏感的共享库重名冲突以及许可证文件。
+	// Aggregate C++ usage, shared-library runtime demand, case-insensitive Windows DLL collisions, and license files.
 	for _, built := range p.units {
 		p.useCXX = p.useCXX || built.cxx
 		if built.kind == "sharedlib" {
 			// 有明确 C 接口边界的库可以独立管理运行库，不因它是动态库就要求其他单元共用 C++ 运行库。
+			// Libraries with an explicit C ABI boundary manage their own runtime independently.
 			shared = shared || !built.cABIBoundary()
 			name := built.name
 			if model.OSForTarget(target) == "windows" {
@@ -155,6 +206,7 @@ func planGraph(graph model.Graph, target string, profile model.Profile, dependen
 }
 
 // packageName 统一读取工程包与注册表配方的名称，优先使用工程包字段。
+// packageName returns the package name uniformly for local projects and registry ports, preferring Package.Name.
 func packageName(node *model.Node) string {
 	if node.Manifest.Package.Name != "" {
 		return node.Manifest.Package.Name
@@ -163,6 +215,7 @@ func packageName(node *model.Node) string {
 }
 
 // findTarget 在指定节点内按名称和当前特性条件定位目标，不从未启用的分支借用同名目标。
+// findTarget locates a target by name whose When conditions match the active target and node features.
 func (b *planner) findTarget(node *model.Node, name string) *model.Target {
 	for i := range node.Manifest.Targets {
 		target := &node.Manifest.Targets[i]
@@ -174,25 +227,31 @@ func (b *planner) findTarget(node *model.Node, name string) *model.Target {
 }
 
 // matches 用求解时选定的主机、目标、矩阵条件和当前包特性判断分支。
+// matches evaluates feature and platform conditions against the graph host, target, conditions, and node features.
 func (b *planner) matches(node *model.Node, when map[string]string) bool {
 	return model.MatchesFeatureConditions(when, b.graph.Host, b.target, b.graph.Conditions, node.Features)
 }
 
 // library 复用清单层的库类型定义，保持组件选择和构建计划对目标种类的判断一致。
+// library delegates to model.LibraryTarget so component selection and planning agree on library kinds.
 func library(kind string) bool {
 	return model.LibraryTarget(kind)
 }
 
 // visit 从求解图取得节点，交给同一递归入口处理本地、注册表和 SDK 目标。
+// visit fetches a node from the resolved graph and forwards it to visitNode.
 func (b *planner) visit(id string, selected *model.Target) (*unit, error) {
 	return b.visitNode(id, b.graph.Nodes[id], selected)
 }
 
 // visitNode 展开目标及其依赖并计算实际编译接口。活动路径用于检测环，
 // 只有依赖处理成功后才把单元加入可复用的结果表和执行顺序。
+// visitNode expands a target and its dependencies, detects cycles via active,
+// and records the unit in units/order only after all dependencies succeed.
 func (b *planner) visitNode(id string, node *model.Node, selected *model.Target) (*unit, error) {
 	key := id + "/" + selected.Name
 	// 本地 SDK 的安装位置可以改变。用凭据摘要、包名和目标名识别同一份安装内容。
+	// Local SDK install paths can move, so identify them by content digest, package, and target name.
 	if node.Prebuilt != nil && node.Prebuilt.LocalPrefix {
 		key = "sdk/" + node.Prebuilt.SHA256 + "/" + packageName(node) + "/" + selected.Name
 	}
@@ -234,6 +293,7 @@ func (b *planner) visitNode(id string, node *model.Node, selected *model.Target)
 		export:           selected.Export,
 	}
 	// 只有在构建期间保持不可变的目录，才能用整棵源码树的摘要代替逐文件检查。
+	// Use the whole source-tree digest only when the directory is guaranteed immutable for the build.
 	if node.SourceTreeImmutable {
 		u.sourceTreeSHA256 = node.SourceTreeSHA256
 	}
@@ -247,6 +307,7 @@ func (b *planner) visitNode(id string, node *model.Node, selected *model.Target)
 		return nil, fmt.Errorf("TARGET_UNSUPPORTED: %s subsystem requires a Windows bin target", key)
 	}
 	// 多个根计划可能共用同一份清单。合并平台增量前先复制切片和映射，避免修改其他计划的输入。
+	// Clone manifest slices and maps before merging platform overlays so sibling plans never alias them.
 	selectedSources := slices.Clone(selected.Sources)
 	u.assets = slices.Clone(selected.Assets)
 	excludedSources := slices.Clone(selected.Exclude)
@@ -264,6 +325,7 @@ func (b *planner) visitNode(id string, node *model.Node, selected *model.Target)
 	buildOnlyDeps := make(map[string]string)
 	// 先用实际配置补足平台选择条件。构建期的链接方式或配置可以选择已有依赖，
 	// 不能凭空把求解图以外的包引入本次链接。
+	// Augment conditions with effective linkage/profile; overlays may select existing deps but cannot add unsolved ones.
 	conditions := model.TargetPlatformConditions(b.graph.Conditions, *selected, b.profile)
 	_, legacyLinkage := b.graph.Conditions["linkage"]
 	for _, platform := range selected.Platform {
@@ -280,6 +342,8 @@ func (b *planner) visitNode(id string, node *model.Node, selected *model.Target)
 			if linkage != "" {
 				u.platformLinkage = linkage
 			}
+			// 记录受 linkage/profile 条件引入的依赖，若它不在求解图中，resolveDependencies 会报具体引入条件。
+			// Record linkage/profile-gated deps so resolveDependencies reports the exact condition if missing from the graph.
 			if !legacyLinkage && linkage != "" {
 				for _, name := range platform.Dependencies {
 					buildOnlyDeps[name] = fmt.Sprintf("linkage %q", linkage)
@@ -315,11 +379,13 @@ func (b *planner) visitNode(id string, node *model.Node, selected *model.Target)
 	u.componentSelection = unique(u.componentSelection)
 	u.setFeatureInputs(id, node.Features)
 	// 只构建依赖时仍须沿根的出边解析组件，但不读取根的源码或为它加入生成与编译任务。
+	// In dependencies-only mode, resolve root edges for component selection while skipping root sources and generators.
 	if b.dependenciesOnly && id == b.graph.Root {
 		b.units[key] = u
 		return u, nil
 	}
 	// 已验证的组件直接提供头文件、库和链接接口。仍需核对本单元与依赖要求的 C++ 标准。
+	// Prebuilt components supply headers and libraries directly; still reconcile the required C++ standard with dependencies.
 	if node.Prebuilt != nil {
 		if err := u.bindPrebuilt(node.Prebuilt, selected, node.Features); err != nil {
 			return nil, err
@@ -366,6 +432,7 @@ func (b *planner) visitNode(id string, node *model.Node, selected *model.Target)
 	}
 	// 生成器尚未执行，只能按声明的输出扩展名预判语言和模块要求，
 	// 确保完全由生成源码组成的目标也能进入计划。
+	// Generators have not run yet; infer language and module needs from declared output extensions.
 	generatedSources, requiresModules := false, false
 	for _, generator := range u.generators {
 		for _, output := range generator.Outputs {
@@ -420,6 +487,8 @@ func (b *planner) visitNode(id string, node *model.Node, selected *model.Target)
 	}
 	// 编译本单元必须满足所有直接依赖的最低标准。
 	// 向消费方公开的最低要求只沿公开依赖传播，避免泄漏实现细节。
+	// Compiling this unit requires all direct dependencies' minimum standards,
+	// while publicStandard propagates only across public edges.
 	minimum := u.publicStandard
 	for _, dep := range u.dependencies {
 		minimum = newerStandard(minimum, dep.unit.publicStandard)
@@ -434,6 +503,7 @@ func (b *planner) visitNode(id string, node *model.Node, selected *model.Target)
 		}
 		if isPort && configured == "" {
 			// 默认用于编译配方的语言标准不会自动抬高它对外声明的最低版本。
+			// Compiling a port with default C++20 must not raise its declared public minimum standard.
 			minimum = newerStandard(minimum, "c++20")
 		}
 		u.standard, err = standardFor(minimum, configured)
@@ -448,9 +518,13 @@ func (b *planner) visitNode(id string, node *model.Node, selected *model.Target)
 
 // resolveDependencies 将依赖名字绑定到包内库或求解图中选中的库组件。
 // 排除独立的构建工具和不适用的开发依赖，只对静态库启用整库链接。
+// resolveDependencies binds dependency names to local libraries or resolved graph components,
+// excluding build-only tools and ineligible dev dependencies and restricting whole-archive to static libs.
 func (b *planner) resolveDependencies(id string, node *model.Node, names []string, localPublic, localWhole map[string]bool, buildOnlyDeps map[string]string, includeAll, allowDev bool) ([]dependency, error) {
 	var result []dependency
 	edges := make(map[string]model.Edge, len(node.Deps))
+	// 开发依赖仅允许根测试目标使用；host 作用域内的节点才保留 context=host 的依赖边。
+	// Dev deps apply only to the root test target; host-context edges apply only inside host: scopes.
 	hostScope := strings.HasPrefix(id, "host:")
 	for _, edge := range node.Deps {
 		if edge.BuildOnly || edge.Context == "host" && !hostScope || edge.Dev && !allowDev {
@@ -470,6 +544,7 @@ func (b *planner) resolveDependencies(id string, node *model.Node, names []strin
 		}
 	}
 	// 先查找本地库。调用清单校验时已排除同名内外部依赖，因而此处无需猜测来源。
+	// Prefer local libraries first; manifest validation already forbids local/external name collisions.
 	for _, name := range unique(names) {
 		if local := b.findTarget(node, name); local != nil && library(local.Kind) {
 			target, err := b.visit(id, local)
@@ -484,7 +559,8 @@ func (b *planner) resolveDependencies(id string, node *model.Node, names []strin
 		}
 		edge, ok := edges[name]
 		// 可选包或平台专用包可能未进入图。若构建配置新选中图外依赖，要指出引入它的条件。
-		if !ok { // 可选依赖或仅适用于其他平台的包可能不在当前依赖图中。
+		// Optional or platform-only deps may be absent from the graph; report build-only conditions explicitly.
+		if !ok {
 			if condition := buildOnlyDeps[name]; condition != "" {
 				return nil, fmt.Errorf("LINK_SEMANTICS_UNAVAILABLE: %s selects dependency %q outside the resolved graph; select it through ordinary dependencies", condition, name)
 			}
@@ -503,6 +579,7 @@ func (b *planner) resolveDependencies(id string, node *model.Node, names []strin
 				model.ComponentSelectionError(edge.Components, missing), b.target)
 		}
 		// 组件列表和关闭默认导出都会改变实际消费的库，必须把该选择纳入动作身份。
+		// Component filtering and disabled default exports alter consumed libraries, so track them in action identity.
 		componentSelected := len(edge.Components) != 0 || slices.ContainsFunc(other.Manifest.Targets, func(target model.Target) bool {
 			return library(target.Kind) && target.DefaultExport != nil && !*target.DefaultExport
 		})
@@ -528,7 +605,11 @@ func (b *planner) resolveDependencies(id string, node *model.Node, names []strin
 
 // setFeatureInputs 按可见的编译接口和实际的链接输入分别汇总特性。
 // 特性名带包标识，防止不同依赖的同名特性互相抵消。
+// setFeatureInputs aggregates package-qualified features separately for compile-visible
+// dependencies and effective link inputs to avoid collisions across packages.
 func (u *unit) setFeatureInputs(packageID string, features []string) {
+	// 没有自身特性且依赖也未传播任何特性时跳过分配。
+	// Skip allocations when neither this unit nor any dependency carries active features.
 	if len(features) == 0 && !slices.ContainsFunc(u.dependencies, func(dep dependency) bool {
 		return len(dep.unit.compileFeatures) != 0 || len(dep.unit.linkFeatures) != 0
 	}) {
@@ -553,11 +634,14 @@ func (u *unit) setFeatureInputs(packageID string, features []string) {
 
 // compilationInterface 区分本地头文件和依赖方提供的系统头文件，
 // 以保留搜索优先级和警告策略。
+// compilationInterface separates local include directories from dependency-provided system headers
+// to preserve search precedence and warning suppression.
 type compilationInterface struct {
 	local, system, defines []string
 }
 
 // compileInterface 为只需要目录列表的调用方展开编译接口，先返回本地目录，再返回依赖目录。
+// compileInterface flattens the compilation interface into local followed by system include dirs and defines.
 func (u *unit) compileInterface() (includes, defines []string) {
 	inputs := u.compilerInterface()
 	return append(inputs.local, inputs.system...), inputs.defines
@@ -565,6 +649,8 @@ func (u *unit) compileInterface() (includes, defines []string) {
 
 // compilerInterface 汇总本单元全部可见输入和依赖的公开接口。
 // 依赖的私有宏、配置头及生成目录不会自动向上传播。
+// compilerInterface collects all locally visible inputs plus public interfaces of visible dependencies,
+// without leaking private macros, configure headers, or generator directories.
 func (u *unit) compilerInterface() compilationInterface {
 	inputs := compilationInterface{
 		local:   append(append(append(u.generatedIncludeDirs(), u.declaredIncludeDirs(false)...), u.includes...), u.publicHeaderDirs()...),
@@ -582,6 +668,8 @@ func (u *unit) compilerInterface() compilationInterface {
 }
 
 // declaredIncludeDirs 收集声明式生成器实际产出头文件的目录，供本单元或外部使用方选择。
+// declaredIncludeDirs returns output directories of declarative generator groups that emit headers,
+// optionally restricted to public groups.
 func (u *unit) declaredIncludeDirs(publicOnly bool) []string {
 	var dirs []string
 	for _, group := range u.generatedGroups {
@@ -593,6 +681,7 @@ func (u *unit) declaredIncludeDirs(publicOnly bool) []string {
 }
 
 // publicHeaderDirs 映射头目录优先于包直接导出的目录，允许按公开别名找到对应头文件。
+// publicHeaderDirs prepends the mapped public header root ahead of raw public include directories.
 func (u *unit) publicHeaderDirs() []string {
 	if u.mappedHeaders.Path != "" {
 		return append([]string{u.mappedHeaders.Path}, u.publicIncludes...)
@@ -601,6 +690,7 @@ func (u *unit) publicHeaderDirs() []string {
 }
 
 // unique 保留各项首次出现的顺序。同一目录同时出现在两组时优先保留本地搜索语义。
+// unique deduplicates slices preserving first occurrence; directories present in both groups keep local semantics.
 func (inputs compilationInterface) unique() compilationInterface {
 	inputs.local = unique(inputs.local)
 	inputs.system = slices.DeleteFunc(unique(inputs.system), func(root string) bool { return slices.Contains(inputs.local, root) })
@@ -609,6 +699,7 @@ func (inputs compilationInterface) unique() compilationInterface {
 }
 
 // includeFlags 将目录类别转换为编译参数，本地目录用 -I，依赖目录用 -isystem。
+// includeFlags appends local include directories with -I and dependency directories with -isystem.
 func (inputs compilationInterface) includeFlags(args []string) []string {
 	for _, dir := range inputs.local {
 		args = append(args, "-I", dir)
@@ -620,6 +711,7 @@ func (inputs compilationInterface) includeFlags(args []string) []string {
 }
 
 // generatedHeader 按公开性把配置头放到不同子目录，避免消费方通过包含路径访问私有配置。
+// generatedHeader places configure headers under private/ or public/ subdirectories according to visibility.
 func (u *unit) generatedHeader(config model.Configure) string {
 	dir := "private"
 	if config.Public {
@@ -629,6 +721,8 @@ func (u *unit) generatedHeader(config model.Configure) string {
 }
 
 // generatedIncludeDirs 仅加入确实会生成配置头的目录，本单元的私有配置排在公开配置之前。
+// generatedIncludeDirs returns only generated configure directories that will actually be populated,
+// ordering private before public.
 func (u *unit) generatedIncludeDirs() []string {
 	if u.generatedDir == "" {
 		return nil
@@ -645,6 +739,7 @@ func (u *unit) generatedIncludeDirs() []string {
 
 // publicGeneratedDir 当存在公开配置头时才返回可传给消费方的目录，
 // 避免空搜索根改变查找结果。
+// publicGeneratedDir returns the public generated-header root only when at least one public configure header exists.
 func (u *unit) publicGeneratedDir() string {
 	if u.generatedDir == "" || !slices.ContainsFunc(u.configure, func(config model.Configure) bool { return config.Public }) {
 		return ""
@@ -653,6 +748,7 @@ func (u *unit) publicGeneratedDir() string {
 }
 
 // publicGeneratedHeaders 只列出向下游公开的配置头文件，供依赖方声明实际编译输入。
+// publicGeneratedHeaders lists only public generated configure headers for downstream compile inputs.
 func (u *unit) publicGeneratedHeaders() []string {
 	var paths []string
 	if u.generatedDir != "" {
@@ -667,6 +763,8 @@ func (u *unit) publicGeneratedHeaders() []string {
 
 // generatedHeaders 汇总编译前需要可用的所有生成头，包含本地配置与生成器输出，
 // 以及可见依赖的公开部分。
+// generatedHeaders collects all generated headers needed before compiling this unit,
+// combining local configure/generator headers with public ones from visible dependencies.
 func (u *unit) generatedHeaders() []string {
 	var paths []string
 	if u.generatedDir != "" {
@@ -683,6 +781,7 @@ func (u *unit) generatedHeaders() []string {
 }
 
 // declaredHeaders 把生成组内的头文件名还原为实际路径，按公开性控制是否传给其他单元。
+// declaredHeaders expands generated-group header names to disk paths, optionally filtering to public groups.
 func (u *unit) declaredHeaders(publicOnly bool) []string {
 	var files []string
 	for _, group := range u.generatedGroups {
@@ -697,6 +796,8 @@ func (u *unit) declaredHeaders(publicOnly bool) []string {
 
 // visitCompileDependencies 访问所有直接依赖，再沿它们的公开边递归。共享库目标只访问一次，
 // 私有的间接依赖不会泄漏到下游编译接口。
+// visitCompileDependencies visits all direct dependencies and recurses only along public edges,
+// visiting each unit once so private transitive dependencies never leak.
 func (u *unit) visitCompileDependencies(visit func(*unit)) {
 	seen := map[*unit]bool{}
 	var collect func(*unit)
@@ -719,6 +820,7 @@ func (u *unit) visitCompileDependencies(visit func(*unit)) {
 
 // linkInputs 按链接器需要的顺序返回库单元。每个提供符号的静态库都放在使用它的单元之后，
 // 即使多个分支共同引用它也能保持这个顺序。
+// linkInputs returns library units in linker order so every symbol-providing static archive follows its consumers.
 func (u *unit) linkInputs() []*unit {
 	dependencies := u.linkDependencies()
 	result := make([]*unit, len(dependencies))
@@ -730,6 +832,8 @@ func (u *unit) linkInputs() []*unit {
 
 // linkDependencies 逆序访问依赖再反转后序结果，保留独立库的相对顺序。
 // 共享库已经消化自身的私有依赖，只有它的公开边需要继续传给下游链接器。
+// linkDependencies performs a reverse post-order traversal so static libraries follow consumers
+// while preserving sibling order; shared libraries stop propagation of private dependencies.
 func (u *unit) linkDependencies() []dependency {
 	var result []dependency
 	seen := map[*unit]bool{}
@@ -738,6 +842,7 @@ func (u *unit) linkDependencies() []dependency {
 	visit = func(incoming dependency) {
 		current := incoming.unit
 		// 必须先合并整库链接要求再检查是否访问过。同一静态库的另一路引用可能提出更强的要求。
+		// Merge whole-archive before checking seen because another edge to the same archive may be stronger.
 		if incoming.wholeArchive {
 			whole[current] = true
 		}
@@ -745,8 +850,12 @@ func (u *unit) linkDependencies() []dependency {
 			return
 		}
 		seen[current] = true
+		// 逆序递归再整体反转：这样静态库依赖总是排在使用方之后，同时保持同级声明顺序。
+		// Recurse in reverse and reverse the result so static dependencies follow consumers in declaration order.
 		for i := len(current.dependencies) - 1; i >= 0; i-- {
 			dep := current.dependencies[i]
+			// 共享库已封装自身的私有依赖，只向上传播公开依赖边。
+			// Shared libraries encapsulate their private dependencies; propagate only public edges.
 			if current.kind != "sharedlib" || dep.public {
 				visit(dep)
 			}
@@ -765,6 +874,8 @@ func (u *unit) linkDependencies() []dependency {
 
 // standardFor 验证显式 C++ 标准不低于所需版本。未配置时使用声明的最低标准，
 // 二者都缺省时使用 C++20。
+// standardFor ensures an explicit C++ standard meets the required edition,
+// falling back to edition or C++20 when unconfigured.
 func standardFor(edition, configured string) (string, error) {
 	if configured == "" {
 		if edition == "" {
@@ -779,6 +890,7 @@ func standardFor(edition, configured string) (string, error) {
 }
 
 // newerStandard 按标准对应的年份取较新版本，供多层公开接口合并最低语言要求。
+// newerStandard returns whichever C++ standard corresponds to the newer year.
 func newerStandard(current, required string) string {
 	if model.CXXLevel(required) > model.CXXLevel(current) {
 		return required
@@ -787,13 +899,17 @@ func newerStandard(current, required string) string {
 }
 
 // licenseSource 将包根目录与显式许可证路径关联，供构建和导出统一收集许可文件。
+// licenseSource pairs a package root directory with its optional declared license-file path.
 type licenseSource struct{ dir, declared string }
 
 // licenseSource 从当前单元取得许可证声明和用于解释相对路径的包根。
+// licenseSource builds a licenseSource descriptor from this unit's root directory and license declaration.
 func (u *unit) licenseSource() licenseSource { return licenseSource{u.dir, u.licenseFile} }
 
 // files 先查找包根目录中常见的许可证文件，再补充显式声明的文件。
 // 声明路径逐层检查，拒绝链接、非普通文件和空文件，避免误收包外内容。
+// files discovers conventional license files in the package root and appends any declared license-file,
+// validating every path component against symlinks, non-regular files, and empty files.
 func (source licenseSource) files() ([]string, error) {
 	dir := source.dir
 	entries, err := os.ReadDir(dir)
@@ -804,6 +920,8 @@ func (source licenseSource) files() ([]string, error) {
 		return nil, nil
 	}
 	var paths []string
+	// 按去除扩展名后的大写文件名识别常见许可证文件（如 LICENSE.txt、COPYING.md）。
+	// Match conventional license basenames case-insensitively after stripping the extension.
 	for _, entry := range entries {
 		name := strings.ToUpper(entry.Name())
 		base, _, _ := strings.Cut(name, ".")
@@ -816,6 +934,8 @@ func (source licenseSource) files() ([]string, error) {
 		if !filepath.IsLocal(filepath.FromSlash(source.declared)) {
 			return nil, fmt.Errorf("MANIFEST_INVALID: invalid license-file %q", source.declared)
 		}
+		// 逐段 Lstat 禁止中间或末端出现符号链接，且要求末端为非空普通文件。
+		// Lstat every segment to forbid symlinks and require a non-empty regular file at the end.
 		parts := strings.Split(source.declared, "/")
 		for i, name := range parts {
 			file = filepath.Join(file, name)
@@ -835,6 +955,7 @@ func (source licenseSource) files() ([]string, error) {
 }
 
 // unique 去重时保留首次出现的顺序，避免排序改变头文件查找或链接器解析顺序。
+// unique deduplicates values while preserving first-seen order for header and linker determinism.
 func unique[T comparable](values []T) []T {
 	result := make([]T, 0, len(values))
 	seen := make(map[T]bool, len(values))

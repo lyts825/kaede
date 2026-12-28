@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "90badd0532c56405d933a5f68ec7aa2ae04b1ac292e196c0f27d52a16d012d1a"
-tree-sha256 = "8ec07fed176058e9eb82631aecaede09bfe014e0d6afe721f9160f493eb07918"
+sha256 = "8d88e9c3623a888db386437bb22afe87f34a944386c60e11a2f4d43efd96b604"
+tree-sha256 = "12a3dc9037fa44c856ff4ba37537ab8c004da08d539c4a8c54a1f4734f2afcbf"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "codec"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_codec"
-cmake-targets = ["cpx_codec::codec"]
-pkg-config = ["cpx-codec"]
+cmake-package = "kaede_codec"
+cmake-targets = ["kaede_codec::codec"]
+pkg-config = ["kaede-codec"]

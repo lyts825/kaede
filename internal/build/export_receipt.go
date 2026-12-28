@@ -1,3 +1,9 @@
+// export_receipt.go 收集导出组件的构建动作、生成头与预编译来源，生成脱敏且可重放的
+// build-receipt.json 回执以及本地组件构建证据。
+// export_receipt.go collects build actions, generated headers, and prebuilt origins for
+// exported components to produce a redacted, deterministic build-receipt.json and local
+// component build evidence.
+
 package build
 
 import (
@@ -13,20 +19,26 @@ import (
 )
 
 // exportReceiptPath 指定 SDK 中构建记录的安装位置，供消费方与安装清单交叉核对。
-const exportReceiptPath = "share/cpx/build-receipt.json"
+// exportReceiptPath specifies where the build receipt is installed within the SDK so consumers
+// can cross-check it against the install manifest.
+const exportReceiptPath = "share/kaede/build-receipt.json"
 
 // exportTrace 收集选中组件的动作、生成头和预编译来源。并发任务追加记录时由互斥锁保护。
+// exportTrace collects actions, generated headers, and prebuilt origins for selected exported
+// components. A mutex guards concurrent appends from worker tasks.
 type exportTrace struct {
-	evidence      map[string]model.ComponentEvidence
-	components    map[string]bool
-	externalRoots []actioncache.ImmutableRoot
-	mu            sync.Mutex
-	actions       []exportAction
-	generated     []exportGeneratedHeader
-	prebuilt      []exportPrebuiltComponent
+	evidence      map[string]model.ComponentEvidence // 组件 ID 到本地构建证据（含动作键）的映射 / Map from component ID to local build evidence including action keys
+	components    map[string]bool                    // 选中导出组件的 ID 集合 / Set of selected exported component IDs
+	externalRoots []actioncache.ImmutableRoot        // 工作区外依赖根目录的逻辑映射，仅用于导出回执脱敏 / Logical root mappings for external dependencies, used only to redact export receipts
+	mu            sync.Mutex                         // 保护并发任务对 actions/generated/prebuilt 及 evidence.Actions 的追加 / Guards concurrent appends to actions, generated, prebuilt, and evidence.Actions
+	actions       []exportAction                     // 已收集的规范化导出动作 / Collected canonicalized export actions
+	generated     []exportGeneratedHeader            // 已收集的生成头文件记录 / Collected generated header records
+	prebuilt      []exportPrebuiltComponent          // 已收集的预编译组件来源记录 / Collected prebuilt component provenance records
 }
 
 // exportBuildReceipt 将可迁移的构建信息与安装清单的摘要关联，保留工具链及目标身份。
+// exportBuildReceipt links relocatable build provenance to the install manifest digest while
+// retaining toolchain and target identity.
 type exportBuildReceipt struct {
 	Format             int                       `json:"format"`
 	InstallationSHA256 string                    `json:"install_sha256"`
@@ -40,12 +52,15 @@ type exportBuildReceipt struct {
 }
 
 // exportPrebuiltComponent 通过组件名和 SDK 摘要记录直接复用的二进制来源。
+// exportPrebuiltComponent records a directly reused binary origin by component name and SDK SHA-256.
 type exportPrebuiltComponent struct {
 	Component string `json:"component"`
 	SHA256    string `json:"sha256"`
 }
 
 // exportAction 保存一个构建动作的规范化参数和路径，供检查工具与输入关系，不含本机动作键。
+// exportAction stores canonicalized arguments and paths for one build action so tools and input
+// relationships can be inspected without leaking machine-local action keys.
 type exportAction struct {
 	Component   string              `json:"component"`
 	Kind        string              `json:"kind"`
@@ -61,12 +76,16 @@ type exportAction struct {
 }
 
 // exportActionInput 保留输入种类和逻辑位置，区分源文件、生成头、对象及其他工具输入。
+// exportActionInput preserves input kind and logical path to distinguish sources, generated
+// headers, object files, and other tool inputs.
 type exportActionInput struct {
 	Kind string `json:"kind"`
 	Path string `json:"path"`
 }
 
 // exportSetting 将动作设置表示为可排序的键值项，允许同名设置有多条记录。
+// exportSetting represents an action setting as a sortable key-value entry, allowing multiple
+// records with the same name.
 type exportSetting struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
@@ -74,6 +93,8 @@ type exportSetting struct {
 
 // exportGeneratedHeader 记录头文件来源、内容摘要和公开性。配置头可包含探测与模板信息，
 // 公开头另有安装路径。
+// exportGeneratedHeader records a generated header's origin, content digest, and visibility.
+// Configure headers may include probe and template details, and public headers carry an install path.
 type exportGeneratedHeader struct {
 	Component   string                 `json:"component"`
 	Path        string                 `json:"path"`
@@ -86,6 +107,8 @@ type exportGeneratedHeader struct {
 }
 
 // exportGeneratedProbe 保存宏的实际探测值及写出方式，区分值为零和保持未定义的宏。
+// exportGeneratedProbe stores a macro's probed value and emission style, distinguishing zero
+// values from macros left undefined.
 type exportGeneratedProbe struct {
 	Macro string `json:"macro"`
 	Value string `json:"value"`
@@ -94,6 +117,8 @@ type exportGeneratedProbe struct {
 
 // addDependencyRoot 在调度前登记组件来源与工作区外的逻辑目录，
 // 预编译依赖另行保留 SDK 摘要。
+// addDependencyRoot registers component provenance and logical roots for out-of-workspace
+// dependencies before scheduling, recording SDK digests separately for prebuilt components.
 func (t *exportTrace) addDependencyRoot(workspace string, u *unit) {
 	if t.evidence == nil {
 		t.evidence = map[string]model.ComponentEvidence{}
@@ -112,6 +137,9 @@ func (t *exportTrace) addDependencyRoot(workspace string, u *unit) {
 	if exportWithin(workspace, u.dir) {
 		return
 	}
+	// 工作区外依赖按来源可信度分配稳定逻辑根：预编译 SDK、带树摘要的源码树、本地路径依赖。
+	// Assign a stable logical root to out-of-workspace dependencies by provenance trust level:
+	// prebuilt SDK, digested source tree, or local path dependency.
 	name := actioncache.DependencyPath + "local/" + u.pkg
 	if u.sourceTreeSHA256 != "" {
 		name = actioncache.DependencyPath + u.sourceTreeSHA256
@@ -127,6 +155,8 @@ func (t *exportTrace) addDependencyRoot(workspace string, u *unit) {
 
 // recordAction 仅记录选中组件的动作。对可发布记录规范化参数与路径，
 // 本地证据另外保存动作键。
+// recordAction records actions only for selected exported components, canonicalizing arguments
+// and paths for the publishable receipt while keeping local action keys in evidence.
 func (t *exportTrace) recordAction(action actioncache.Action, stage string, keys ...string) {
 	component := action.Package + "/" + action.TargetName
 	if !t.components[component] {
@@ -134,6 +164,8 @@ func (t *exportTrace) recordAction(action actioncache.Action, stage string, keys
 	}
 	// 附加映射只用于构建记录。实际动作仍按原有参数和可变依赖计算缓存键，
 	// 包括搜索目录中可能出现的先前 SDK 安装代。
+	// These extra mappings apply only to the receipt. The real action still hashes its original
+	// arguments and mutable dependencies, including any prior SDK generation on search paths.
 	action.ImmutableRoots = append(slices.Clone(action.ImmutableRoots), t.externalRoots...)
 	action.StagingRoot = stage
 	record := exportAction{
@@ -151,7 +183,9 @@ func (t *exportTrace) recordAction(action actioncache.Action, stage string, keys
 		}
 		return cmp.Compare(a.Value, b.Value)
 	})
-	// 复用参数的路径规范化规则，一次处理工作目录、搜索根、输出和输入，再按原始边界拆分。
+	// 复用参数的路径规范化规则，一次处理 [0]=工作目录、[1:endRoots]=搜索根、[endRoots:endOutputs]=输出、[endOutputs:]=输入。
+	// Reuse argument path canonicalization in one batch: [0]=directory, [1:endRoots]=search roots,
+	// [endRoots:endOutputs]=outputs, and [endOutputs:]=inputs.
 	paths := []string{action.Directory}
 	paths = append(paths, action.SearchRoots...)
 	paths = append(paths, action.Outputs...)
@@ -177,6 +211,8 @@ func (t *exportTrace) recordAction(action actioncache.Action, stage string, keys
 
 // recordHeader 记录配置头及其探测值和模板摘要。私有头只保留构建位置，
 // 公开头同时记录安装位置。
+// recordHeader records a configure header with its probe values and template digest. Private
+// headers keep only their build path, while public headers also include the install path.
 func (t *exportTrace) recordHeader(u *unit, config model.Configure, probes []exportGeneratedProbe, contents, templateSHA string) {
 	component := u.pkg + "/" + u.name
 	if !t.components[component] {
@@ -196,6 +232,8 @@ func (t *exportTrace) recordHeader(u *unit, config model.Configure, probes []exp
 }
 
 // recordDeclaredHeader 记录声明式生成器产出的头文件，公开输出按生成器分目录安装。
+// recordDeclaredHeader records a header emitted by a declarative generator; public headers are
+// installed under a per-generator subdirectory.
 func (t *exportTrace) recordDeclaredHeader(u *unit, group generatedGroup, name, checksum string) {
 	component := u.pkg + "/" + u.name
 	if !t.components[component] {
@@ -212,8 +250,11 @@ func (t *exportTrace) recordDeclaredHeader(u *unit, group generatedGroup, name, 
 }
 
 // receipt 汇总安装清单摘要与组件构建信息。调用前所有原生任务都应结束。
+// receipt combines the install manifest digest with collected build trace records. All native
+// tasks should finish before calling receipt.
 func (t *exportTrace) receipt(opt Options, installSHA256 string) exportBuildReceipt {
 	// 按稳定字段排序，使并发任务的完成顺序不影响导出记录。
+	// Sort by stable fields so concurrent task completion order never affects the receipt.
 	slices.SortFunc(t.actions, func(a, b exportAction) int {
 		if order := cmp.Compare(a.Component, b.Component); order != 0 {
 			return order
@@ -239,6 +280,8 @@ func (t *exportTrace) receipt(opt Options, installSHA256 string) exportBuildRece
 }
 
 // exportReceiptValues 就地处理待导出的字符串序列，需要保留原值的调用方应先复制切片。
+// exportReceiptValues sanitizes exported strings in place; callers that need to preserve the
+// originals should clone the slice first.
 func exportReceiptValues(values []string) []string {
 	for i, value := range values {
 		values[i] = exportReceiptValue(value)
@@ -249,11 +292,19 @@ func exportReceiptValues(values []string) []string {
 // exportReceiptValue 识别规范化参数中的空字节路径标记，
 // 并检查宏和环境变量中夹带的绝对路径。
 // 无法安全公开的值改记摘要，以保留区分不同输入的能力。
+// exportReceiptValue detects NUL-prefixed native path markers in canonicalized arguments as
+// well as absolute paths embedded in macros or environment variables, redacting unsafe values
+// to digests so distinct inputs remain distinguishable.
 func exportReceiptValue(value string) string {
+	// "\x00native:" 是路径规范化阶段标记的未脱敏本机路径，必须整体替换为摘要。
+	// "\x00native:" marks an unredacted host path emitted during canonicalization; replace it
+	// completely with a digest.
 	if strings.Contains(value, "\x00native:") {
 		return redactedReceiptValue(value)
 	}
 	for i := range len(value) {
+		// 检测 Windows 盘符路径（如 C:/、C:\ 或单独的 C:）。
+		// Detect Windows drive-letter paths such as C:/, C:\, or a bare C:.
 		letter := value[i] >= 'A' && value[i] <= 'Z' || value[i] >= 'a' && value[i] <= 'z'
 		if letter && i+1 < len(value) && value[i+1] == ':' &&
 			(i+2 == len(value) || value[i+2] == '/' || value[i+2] == '\\') {
@@ -262,6 +313,9 @@ func exportReceiptValue(value string) string {
 		if value[i] != '/' && value[i] != '\\' {
 			continue
 		}
+		// 跳过连续斜杠（如 //）和紧跟字母/路径字符的相对路径分隔符，只检查处于值起点或分隔符之后的根路径。
+		// Skip repeated slashes (e.g. //) and relative path separators following word/path
+		// characters; only inspect root slashes at the start of the value or after a delimiter.
 		if i > 0 {
 			previous := value[i-1]
 			if previous == value[i] || previous == 0 || !strings.ContainsRune("=;,:\t\r\n \"'([{", rune(previous)) {
@@ -269,8 +323,10 @@ func exportReceiptValue(value string) string {
 			}
 		}
 		// 调试选项已使用约定的逻辑目标。其他路径须由动作映射器显式标记后才可保留。
+		// Debug flags already use agreed logical destinations; other paths may only be kept when
+		// explicitly rewritten by the action path mapper.
 		debugPath := strings.HasPrefix(value, "-ffile-prefix-map=") || strings.HasPrefix(value, "-fdebug-compilation-dir=")
-		if !debugPath || !strings.HasPrefix(value[i:], "/cpx-") {
+		if !debugPath || !strings.HasPrefix(value[i:], "/kaede-") {
 			return redactedReceiptValue(value)
 		}
 	}
@@ -279,6 +335,8 @@ func exportReceiptValue(value string) string {
 
 // redactedReceiptValue 对原始值整体计算摘要，
 // 只有赋值名称本身不含路径或内部标记时才保留名称。
+// redactedReceiptValue hashes the raw value, preserving only the assignment key when the key
+// itself contains no path separators or internal markers.
 func redactedReceiptValue(value string) string {
 	checksum := "sha256:" + digest(value)
 	if key, _, assigned := strings.Cut(value, "="); assigned && !strings.ContainsAny(key, "/\\\x00") {

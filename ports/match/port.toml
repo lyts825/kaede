@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "706e1ce01f16967a0ae271bcee8404cda200683861d72389d7312eede4492bf9"
-tree-sha256 = "e398092d0c01abf935fe92f3f4fdaeed582634c24c2219fdfa32de270fbd5990"
+sha256 = "ae8a9a469628aa8fc2e61d7f4b6c1487af3eb089bbbb0b4dab9c37881d732f2e"
+tree-sha256 = "4e599eef91f18c8dd4be42fc71cf9f05c62a7595d7c0a0ac1f5340648f8a1764"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "match"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_match"
-cmake-targets = ["cpx_match::match"]
-pkg-config = ["cpx-match"]
+cmake-package = "kaede_match"
+cmake-targets = ["kaede_match::match"]
+pkg-config = ["kaede-match"]

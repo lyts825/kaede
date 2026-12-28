@@ -1,4 +1,4 @@
 kind = "local"
 notice = "NOTICE.library"
-include = ["include/cpx/totals.hpp"]
+include = ["include/kaede/totals.hpp"]
 licenses = ["NOTICE"]

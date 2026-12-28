@@ -1,3 +1,7 @@
+// 文件 generated.go 将内存生成的文件集合构造为按摘要封存的只读目录树，并在 Windows 上可选保持句柄以防篡改。
+// File generated.go materializes in-memory generated file sets into digest-sealed read-only trees,
+// optionally pinning handles on Windows to guard against tampering during builds.
+
 package registry
 
 import (
@@ -15,6 +19,8 @@ import (
 
 // MaterializeGeneratedTree 从内存文件集合构造确定的逻辑树并按摘要封存到 base 下。
 // 返回目录、摘要和释放函数，须等所有工具完成读取后再释放。
+// MaterializeGeneratedTree builds a deterministic logical tree from files and seals it under base
+// by digest. It returns the tree directory, digest, and a release callback to invoke only after all tools finish reading.
 func MaterializeGeneratedTree(ctx context.Context, base string, files map[string][]byte) (directory, digest string, release func() error, resultErr error) {
 	logical := make(tree, len(files))
 	names := make(map[string]string)
@@ -28,6 +34,8 @@ func MaterializeGeneratedTree(ctx context.Context, base string, files map[string
 		logical[name] = treeEntry{Kind: fileEntry, SHA256: digestBytes(contents)}
 		// 补齐隐含的父目录并核对大小写冲突。无论映射先遍历到文件还是子目录，
 		// 都要拒绝同一路径兼作两种类型。
+		// Populate implicit parent directories and check case collisions, rejecting any path used
+		// as both a file and a directory regardless of map iteration order.
 		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
 			if err := checkPath(names, parent); err != nil {
 				return "", "", nil, err
@@ -43,6 +51,10 @@ func MaterializeGeneratedTree(ctx context.Context, base string, files map[string
 	}
 	digest = treeDigest(logical)
 	destination := filepath.Join(base, digest)
+	// Windows 构建期间通过 sourcePins 保持句柄以防生成树被篡改；
+	// 其他平台无需此额外句柄（close 对 nil 安全）。
+	// Keep sourcePins handles open on Windows while builds run so the generated tree cannot be modified;
+	// other platforms do not need extra pins (close is nil-safe).
 	var pins *sourcePins
 	if runtime.GOOS == "windows" {
 		pins = new(sourcePins)
@@ -57,6 +69,8 @@ func MaterializeGeneratedTree(ctx context.Context, base string, files map[string
 			return err
 		}
 		// 只有最终路径才保留 Windows 句柄。暂存区必须允许后续重命名，因此这里只核实封存内容。
+		// Retain Windows handles only for the final destination; staging dirs must stay renameable,
+		// so verify staged contents without pinning them.
 		if dir == destination {
 			return verifyPinnedSource(dir, digest, pins)
 		}
@@ -88,6 +102,9 @@ func MaterializeGeneratedTree(ctx context.Context, base string, files map[string
 	if err := publishWithCleanupContext(ctx, destination, verify, create, removeSourceObject); err != nil {
 		return "", "", nil, err
 	}
+	// 新发布路径在 publishWithCleanupContext 中仅验证了暂存区，此处须对最终 destination 补做验证并固定句柄。
+	// For newly published trees, publishWithCleanupContext only verified the staging dir, so re-verify
+	// and pin the final destination here.
 	if pins != nil && len(pins.files) == 0 {
 		if err := verify(destination); err != nil {
 			return "", "", nil, fmt.Errorf("ARTIFACT_UNTRUSTED: generated object %s: %w", digest, err)
@@ -98,6 +115,8 @@ func MaterializeGeneratedTree(ctx context.Context, base string, files map[string
 
 // VerifyGeneratedTree 在发布构建产物前重新核实生成树，
 // 确保工具看到的生成输入仍符合预期摘要和保护状态。
+// VerifyGeneratedTree re-verifies a materialized generated tree before publishing build artifacts,
+// ensuring the inputs seen by build tools still match the expected digest and sealing state.
 func VerifyGeneratedTree(ctx context.Context, directory, digest string) error {
 	if err := ctx.Err(); err != nil {
 		return err

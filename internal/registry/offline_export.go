@@ -1,3 +1,7 @@
+// 文件 offline_export.go 实现锁定依赖闭包与预编译产物的离线镜像导出（目录或确定性 ZIP），含路径保护与发布前复核。
+// File offline_export.go exports locked dependency closures and prebuilt artifacts as offline mirrors
+// (directory or deterministic ZIP) with protected-path checks and pre-publish verification.
+
 package registry
 
 import (
@@ -20,20 +24,32 @@ import (
 
 // offlineIndex 汇总一个已锁定仓库的快照身份和实际需要导出的版本，
 // 用来生成只包含锁定依赖的索引。
+// offlineIndex aggregates a locked registry's snapshot identity and versions needed for export,
+// producing an index scoped strictly to the locked dependency closure.
 type offlineIndex struct {
+	// 锁文件固定的仓库快照或稀疏配置引用。
+	// Locked registry snapshot or sparse config reference from the lockfile.
 	reference LockRegistryReference
-	versions  []Version
+	// 本次导出闭包中归属该仓库的所有包版本。
+	// All package versions belonging to this registry within the export closure.
+	versions []Version
 }
 
 // ExportOffline 从已核验的锁定配方和直接依赖导出离线镜像。调用方应持有缓存共享租约，
 // 直到发布结束。
+// ExportOffline exports an offline mirror from verified locked recipes and direct dependencies.
+// Callers should hold a shared cache lease until publication completes.
 func (s *Store) ExportOffline(ctx context.Context, destination string, references []LockRegistryReference, recipes []*Recipe, directs []*DirectPackage, confirm func() error, protected ...string) (_ string, resultErr error) {
 	return s.ExportOfflineWithArtifacts(ctx, destination, references, recipes, directs, nil, confirm, protected...)
 }
 
 // ExportOfflineWithArtifacts 在导出源码的同时纳入锁定矩阵选中的预编译变体。
 // 先在目标同级目录暂存并复核，再以不覆盖已有内容的方式发布目录或 ZIP。
+// ExportOfflineWithArtifacts exports sources along with prebuilt variants selected by the locked matrix.
+// It stages and verifies in a sibling directory, then publishes a directory or ZIP without overwriting.
 func (s *Store) ExportOfflineWithArtifacts(ctx context.Context, destination string, references []LockRegistryReference, recipes []*Recipe, directs []*DirectPackage, artifacts []OfflineArtifact, confirm func() error, protected ...string) (_ string, resultErr error) {
+	// 先确保目标路径规范化后不与镜像源、缓存或受保护工作区互相包含。
+	// Ensure the canonical destination neither contains nor lies inside mirrors, cache, or protected workspaces.
 	destination, err := offlineDestination(destination, append(protected, s.local, filepath.Dir(s.cache)))
 	if err != nil {
 		return "", err
@@ -46,6 +62,7 @@ func (s *Store) ExportOfflineWithArtifacts(ctx context.Context, destination stri
 		return "", fmt.Errorf("offline export parent changed while opening %q", parent)
 	}
 	// 发布者共享同一父目录时互斥。后续保留目录句柄与身份，用于判断暂存期间路径是否被替换。
+	// Serialize publishers sharing the same parent directory and retain its handle/identity to detect swaps.
 	unlock, acquired, err := platform.TryDirectoryLease(parent)
 	if err != nil {
 		return "", err
@@ -73,7 +90,7 @@ func (s *Store) ExportOfflineWithArtifacts(ctx context.Context, destination stri
 	if existing != nil && (zipped && !existing.Mode().IsRegular() || !zipped && !existing.IsDir()) {
 		return "", offlineDestinationExists(destination)
 	}
-	stage, err := os.MkdirTemp(parent, ".cpx-mirror-")
+	stage, err := os.MkdirTemp(parent, ".kaede-mirror-")
 	if err != nil {
 		return "", err
 	}
@@ -89,6 +106,7 @@ func (s *Store) ExportOfflineWithArtifacts(ctx context.Context, destination stri
 		return "", err
 	}
 	// 所有来源都已复制到暂存区。对实际文件树生成统一清单，目录版和 ZIP 版使用同一份文件摘要。
+	// All sources are staged; generate one unified manifest so directory and ZIP outputs share exact digests.
 	layout, err := scanTree(content, false, false)
 	if err != nil {
 		return "", err
@@ -111,6 +129,7 @@ func (s *Store) ExportOfflineWithArtifacts(ctx context.Context, destination stri
 	}
 	// 由调用方在发布前再次确认输入仍然有效，然后复查父目录和原目标身份，
 	// 防止把输出写到准备期间更换的路径。
+	// Let the caller reconfirm inputs, then re-verify parent and target identities to avoid publishing to a swapped path.
 	if err := confirm(); err != nil {
 		return "", err
 	}
@@ -124,6 +143,7 @@ func (s *Store) ExportOfflineWithArtifacts(ctx context.Context, destination stri
 			return "", offlineDestinationExists(destination)
 		}
 		// 对内容完全相同的既有目标允许重复导出，其余情况一律保留原件并返回冲突。
+		// Allow idempotent re-export when existing contents match identically; otherwise keep the original and fail.
 		if err := compareOfflineMirror(destination, pending, layout, manifest, zipped); err != nil {
 			return "", err
 		}
@@ -145,8 +165,11 @@ func (s *Store) ExportOfflineWithArtifacts(ctx context.Context, destination stri
 
 // removeOfflineStage 清理本次导出创建的暂存区。
 // 父目录路径失效时仍可通过已打开的目录句柄定位原暂存区。
+// removeOfflineStage removes the staging directory, falling back to the open parent os.Root handle
+// if the parent path was replaced or unlinked.
 func removeOfflineStage(root *os.Root, stage string, parentInfo os.FileInfo) error {
 	// 路径可能已经指向另一个目录，清理前先核对其身份。
+	// Confirm the parent path still refers to the same directory before removing by path.
 	parent, err := os.Lstat(filepath.Dir(stage))
 	if err != nil || !os.SameFile(parentInfo, parent) {
 		return root.RemoveAll(filepath.Base(stage))
@@ -156,6 +179,8 @@ func removeOfflineStage(root *os.Root, stage string, parentInfo os.FileInfo) err
 
 // offlineDestination 规范化输出的父目录并排除根路径、保留的暂存名称，
 // 以及与工作区、缓存或仓库相互包含的路径。
+// offlineDestination canonicalizes the output parent directory and rejects root paths, reserved
+// staging names, and paths overlapping workspaces, caches, or registries.
 func offlineDestination(destination string, protected []string) (string, error) {
 	if destination == "" {
 		return "", fmt.Errorf("USAGE: offline export output is empty")
@@ -165,7 +190,9 @@ func offlineDestination(destination string, protected []string) (string, error) 
 		return "", err
 	}
 	base := filepath.Base(destination)
-	if filepath.Dir(destination) == destination || !safeComponent(base) || strings.HasPrefix(strings.ToLower(base), ".cpx-mirror-") {
+	// 拒绝根目录、非安全文件名以及会与暂存目录冲突的 .kaede-mirror- 前缀。
+	// Reject root directories, unsafe filenames, and names colliding with the .kaede-mirror- staging prefix.
+	if filepath.Dir(destination) == destination || !safeComponent(base) || strings.HasPrefix(strings.ToLower(base), ".kaede-mirror-") {
 		return "", fmt.Errorf("invalid offline export output %q", destination)
 	}
 	parent, err := canonicalOfflinePath(filepath.Dir(destination))
@@ -185,6 +212,8 @@ func offlineDestination(destination string, protected []string) (string, error) 
 		if err != nil {
 			return "", err
 		}
+		// 双向检查相互包含，既防止写入受保护目录内部，也防止导出覆盖受保护目录的上级路径。
+		// Check containment in both directions to prevent writing inside or above a protected path.
 		if offlinePathWithin(name, destination) || offlinePathWithin(destination, name) {
 			return "", fmt.Errorf("offline export output %q overlaps protected path %s", destination, name)
 		}
@@ -194,6 +223,8 @@ func offlineDestination(destination string, protected []string) (string, error) 
 
 // canonicalOfflinePath 从目标逐级上溯到最近的已存在路径，解析链接后再拼回尚未创建的后缀，
 // 支持导出到新目录。
+// canonicalOfflinePath walks up to the nearest existing ancestor, resolves symlinks, and reattaches
+// the missing suffix so exports can target not-yet-created paths.
 func canonicalOfflinePath(name string) (string, error) {
 	var suffix []string
 	for {
@@ -216,12 +247,15 @@ func canonicalOfflinePath(name string) (string, error) {
 }
 
 // sameOfflinePath 以相互包含判断规范化后的路径是否相同，沿用目标平台的路径比较规则。
+// sameOfflinePath checks path equality via mutual containment, inheriting platform path comparison rules.
 func sameOfflinePath(a, b string) bool {
 	return offlinePathWithin(a, b) && offlinePathWithin(b, a)
 }
 
 // offlinePathWithin 通过相对路径判断 name 是否等于或位于 root 之下。
 // 分隔符边界可避免把同名前缀的兄弟目录算入。
+// offlinePathWithin reports whether name equals or sits beneath root using filepath.Rel so sibling
+// directories sharing a string prefix are not falsely matched.
 func offlinePathWithin(root, name string) bool {
 	relative, err := filepath.Rel(root, name)
 	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
@@ -229,12 +263,16 @@ func offlinePathWithin(root, name string) bool {
 
 // offlineDestinationExists 为目标类型、身份或内容冲突给出统一错误，
 // 防止导出意外覆盖其他文件。
+// offlineDestinationExists returns a uniform conflict error for type, identity, or content mismatches
+// to prevent accidental overwrites.
 func offlineDestinationExists(destination string) error {
 	return fmt.Errorf("offline export output %q already exists with different contents", destination)
 }
 
 // ownsOfflineRecipe 校验配方是否出自当前仓库实例或它按需打开的内置稀疏仓库。
 // 独立实例即便共享缓存，也不能互相代用已经认证的配方。
+// ownsOfflineRecipe checks whether recipe originates from s or its lazily opened official sparse seed;
+// separate Store instances cannot substitute authenticated recipes even when sharing a cache.
 func (s *Store) ownsOfflineRecipe(recipe *Recipe) bool {
 	if recipe == nil || recipe.snapshot == nil || recipe.snapshot.store == nil {
 		return false
@@ -252,6 +290,8 @@ func (s *Store) ownsOfflineRecipe(recipe *Recipe) bool {
 
 // stageOfflineMirror 复核每个配方与锁定快照的关系，按对象去重复制源码和直接依赖，
 // 再按仓库名和版本稳定排序生成离线索引。
+// stageOfflineMirror verifies each recipe against its locked snapshot, deduplicates and copies
+// sources and direct dependencies, and emits deterministically sorted offline indexes.
 func (s *Store) stageOfflineMirror(ctx context.Context, stage string, references []LockRegistryReference, recipes []*Recipe, directs []*DirectPackage) error {
 	indexes := make(map[string]*offlineIndex, len(references))
 	for _, reference := range references {
@@ -322,6 +362,8 @@ func (s *Store) stageOfflineMirror(ctx context.Context, stage string, references
 		}
 		// 旧锁核验的是完整快照的原始字节。当前索引只列随镜像交付的配方，
 		// 两者不同时还需保留可按摘要访问的原快照。
+		// Legacy locks verify the original full snapshot bytes; keep a digest-addressed copy whenever
+		// the trimmed mirror index differs.
 		if index.reference.Kind == "" && digestBytes(current) != index.reference.SHA256 {
 			digest := index.reference.SHA256
 			original, err := readRegular(s.snapshotPath(name, digest), "index.json")
@@ -341,6 +383,8 @@ func (s *Store) stageOfflineMirror(ctx context.Context, stage string, references
 
 // stageSignedOfflineIndex 暂存配置、包索引和配方的签名证据，
 // 拒绝同一包的不同版本引用互相冲突的索引证据。
+// stageSignedOfflineIndex stages signature proofs for config, package indexes, and ports,
+// rejecting conflicting index proofs across versions of the same package.
 func (s *Store) stageSignedOfflineIndex(ctx context.Context, stage, where string, index *offlineIndex, staged map[string]bool) error {
 	signed := signedMirrorIndex{Format: 1, Config: index.reference.SHA256, Packages: make(map[string]string)}
 	if err := s.stageSignatureProof(ctx, stage, signed.Config, staged); err != nil {
@@ -366,6 +410,8 @@ func (s *Store) stageSignedOfflineIndex(ctx context.Context, stage, where string
 
 // stageOfflineRecipe 复制配方树和归档或逐文件源码。复制后再次核验配方树，
 // 只有通过校验的对象才登记为已复制。
+// stageOfflineRecipe copies the port tree and archive or per-file sources, re-verifying the port
+// tree after copying before marking it staged.
 func (s *Store) stageOfflineRecipe(ctx context.Context, stage string, recipe *Recipe, copied map[string]bool) error {
 	version := recipe.Version
 	port := filepath.Join("ports", version.PortTreeSHA256)
@@ -417,6 +463,8 @@ func (s *Store) stageOfflineRecipe(ctx context.Context, stage string, recipe *Re
 
 // copyOfflineSource 流式复制并核对源码的长度与 SHA-256。
 // raw 区分可为空的单文件输入与必须有内容的归档。
+// copyOfflineSource streams and verifies a source object's length and SHA-256; raw distinguishes
+// single files (allowed empty) from archives (must be non-empty).
 func copyOfflineSource(ctx context.Context, source, destination, digest string, raw bool) error {
 	in, err := openRegular(filepath.Dir(source), filepath.Base(source))
 	if err != nil {
@@ -440,6 +488,8 @@ func copyOfflineSource(ctx context.Context, source, destination, digest string, 
 
 // offlineManifest 按稳定路径顺序检查镜像布局并编码普通文件清单，
 // 使同一目录树得到相同的清单字节。
+// offlineManifest validates layout paths in sorted order and encodes the regular-file manifest
+// deterministically so identical trees yield identical manifest bytes.
 func offlineManifest(layout tree) ([]byte, error) {
 	files := make([]mirrorManifestFile, 0, len(layout))
 	for _, name := range layout.names() {
@@ -460,6 +510,8 @@ func offlineManifest(layout tree) ([]byte, error) {
 
 // writeOfflineZIP 先写清单，再按固定顺序写目录和文件。关闭写入器后重读 ZIP，
 // 用导入端的限制检查索引、布局与清单。
+// writeOfflineZIP writes the manifest followed by entries in sorted order, then re-opens the ZIP
+// to verify it satisfies importer metadata, layout, and manifest limits.
 func writeOfflineZIP(ctx context.Context, destination, content string, layout tree, manifest []byte) (err error) {
 	if len(layout)+1 > mirrorZIPMaxEntries || len(manifest) > mirrorZIPMaxManifest {
 		return fmt.Errorf("offline mirror exceeds ZIP metadata limits")
@@ -518,6 +570,8 @@ func writeOfflineZIP(ctx context.Context, destination, content string, layout tr
 	}
 	// 最终文件还包含局部头和中央目录。按实际文件大小重开索引，
 	// 确认交付的归档能通过读取端的元数据检查。
+	// Final archive includes local headers and central directory; reopen at actual size to confirm
+	// it passes the importer's metadata checks.
 	input := &mirrorZIPReader{source: out, budget: mirrorZIPMaxIndex, bounded: true}
 	reader, err := openMirrorIndex(input, info.Size())
 	if err != nil {
@@ -533,8 +587,12 @@ func writeOfflineZIP(ctx context.Context, destination, content string, layout tr
 }
 
 // offlineZIPHeader 为镜像成员固定时间和文件模式，消除本机修改时间对 ZIP 字节的影响。
+// offlineZIPHeader fixes timestamp and file mode for deterministic ZIP output across machines.
 func offlineZIPHeader(name string, mode fs.FileMode) *zip.FileHeader {
 	// 已压缩的源码直接存储，重复度高的配方也不会因二次压缩触发导入端的压缩比限制。
+	// ModifiedDate = 33 对应 DOS 固定日期 1980-01-01（year=0, month=1, day=1），使输出与本机时间无关。
+	// Use zip.Store so pre-compressed archives and repetitive recipes never trip compression-ratio limits;
+	// ModifiedDate = 33 is the fixed DOS epoch 1980-01-01 (year=0, month=1, day=1) for reproducible bytes.
 	header := &zip.FileHeader{Name: name, Method: zip.Store, ModifiedDate: 33}
 	header.SetMode(mode)
 	return header
@@ -542,6 +600,8 @@ func offlineZIPHeader(name string, mode fs.FileMode) *zip.FileHeader {
 
 // zipOfflineFile 受单文件和剩余总量双重限制，将暂存文件写入 ZIP 并复核长度与摘要，
 // 检测扫描后发生的改动。
+// zipOfflineFile streams a staged file into the ZIP under per-member and remaining-archive limits,
+// re-verifying size and SHA-256 to catch post-scan modifications.
 func zipOfflineFile(ctx context.Context, root, name, expected string, dest io.Writer, remaining int64) (int64, error) {
 	in, err := openRegular(root, filepath.FromSlash(name))
 	if err != nil {
@@ -569,6 +629,8 @@ func zipOfflineFile(ctx context.Context, root, name, expected string, dest io.Wr
 
 // compareOfflineMirror 判断能否复用已有输出。目录须具有相同的清单和完整树摘要，
 // ZIP 须具有相同的长度与整包摘要。
+// compareOfflineMirror checks whether an existing export can be reused: directories must match both
+// manifest and full tree digest, while ZIPs must match exact size and whole-file SHA-256.
 func compareOfflineMirror(existing, pending string, layout tree, manifest []byte, zipped bool) error {
 	if !zipped {
 		record, err := openRegular(existing, mirrorManifestPath)
@@ -581,6 +643,8 @@ func compareOfflineMirror(existing, pending string, layout tree, manifest []byte
 			return offlineDestinationExists(existing)
 		}
 		before, err := scanTree(existing, false, false)
+		// 暂存清单文件未计入初始 layout，比对整棵目录树摘要前须将其补回。
+		// The staged manifest was absent from initial layout; add it back before comparing tree digests.
 		layout[mirrorManifestPath] = treeEntry{Kind: fileEntry, SHA256: digestBytes(manifest)}
 		if err != nil || treeDigest(before) != treeDigest(layout) {
 			return offlineDestinationExists(existing)

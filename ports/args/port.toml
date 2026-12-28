@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "3a3b61730753bbdf522e212bc77960369a81a9fa7e9982eff6eb082191ab3e3f"
-tree-sha256 = "ac16487511a9420589c838ad8f4ba7d5999f87ea476b0ecfe2240e9059283fae"
+sha256 = "43a240520db7e0bd8c970665a77f3f90f53dba9913a6f55b6f7de5c1d1b0e53a"
+tree-sha256 = "70e9b65c9180e33a5133205582cfb4fab87ea74e9875fcc5a7be0020da9d0473"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "args"
@@ -38,6 +38,6 @@ when = { os = "windows" }
 system-libraries = ["shell32"]
 
 [targets.export]
-cmake-package = "cpx_args"
-cmake-targets = ["cpx_args::args"]
-pkg-config = ["cpx-args"]
+cmake-package = "kaede_args"
+cmake-targets = ["kaede_args::args"]
+pkg-config = ["kaede-args"]

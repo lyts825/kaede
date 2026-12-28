@@ -1,5 +1,9 @@
+# kaede 持续集成与发布打包流水线。覆盖双平台基础检查、受保护的钉扎回归测试，以及离线发行物打包与冒烟验证。
+# kaede CI and release packaging workflow covering cross-platform checks, protected pinned regression, and offline release artifact packaging/verification.
 name: CI
 
+# 触发条件：任意分支和 v* 标签推送、拉取请求，以及可选触发完整打包的手动运行。
+# Triggers: pushes to any branch or v* tag, pull requests, and manual dispatches with optional release packaging.
 on:
   push:
     branches: ['**']
@@ -12,10 +16,14 @@ on:
         type: boolean
         default: false
 
+# 默认仅授予仓库内容只读权限，遵循最小权限原则。
+# Grant read-only repository contents access by default under least privilege.
 permissions:
   contents: read
 
 jobs:
+  # 任务 1：在 Linux 和 Windows 上执行公开的基础检查（模块校验、静态检查、CLI 构建与离线锁文件重放）。
+  # Job 1: Public baseline checks on Linux and Windows (module verification, go vet, CLI build, and offline lock replay).
   go-checks:
     name: Go checks (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -23,22 +31,36 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, windows-2025]
+    # 禁用 CGO 并锁定 Go 工具链版本，防止自动下载或宿主 C 工具链干扰结果。
+    # Disable CGO and pin the local Go toolchain to avoid auto-downloads or host C toolchain variance.
     env:
       CGO_ENABLED: '0'
       GOTOOLCHAIN: local
     steps:
+      # 检出源码但不持久化 Git 凭据。
+      # Check out repository source without persisting Git credentials.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # 安装与发行说明一致的固定 Go 版本。
+      # Install the pinned Go version matching the release notices.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.4'
+      # 下载 go.mod 声明的全部依赖模块。
+      # Download all module dependencies declared in go.mod.
       - name: Download modules
         run: go mod download
+      # 校验本地缓存模块与 go.sum 摘要一致。
+      # Verify downloaded modules match the checksums recorded in go.sum.
       - name: Verify modules
         run: go mod verify
+      # 对全部包运行 go vet 静态分析。
+      # Run go vet static analysis across all packages.
       - name: Vet packages
         run: go vet ./...
+      # 构建 kaede 与 kaede-vm，并通过初始化工程、生成锁、离线校验与依赖树冻结检查完成冒烟验证。
+      # Build kaede and kaede-vm, then smoke-test init, lock generation, offline lock verification, and frozen tree output.
       - name: Build the CLI and replay an offline lock
         shell: pwsh
         run: |
@@ -53,13 +75,16 @@ jobs:
           & $kaede lock --check --offline --project $project --cache-dir $cache
           & $kaede tree --frozen --project $project --cache-dir $cache
 
+  # 任务 2：使用受保护环境中的钉扎回归测试包验证核心包，并在 Windows 上可选测试打包产物与 SDK 导出。
+  # Job 2: Run pinned regression suites from the protected environment and optionally verify the packaged Windows CLI and SDK export.
   regression:
     name: Pinned regression (${{ matrix.os }})
     needs: go-checks
+    # PR 和开发分支只运行公开检查，不接触私有验证输入。
     # PRs and development branches run the public checks without private inputs.
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.package)
     environment:
-      name: cpx-verification-main
+      name: kaede-verification-main
       deployment: false
     runs-on: ${{ matrix.os }}
     strategy:
@@ -70,13 +95,19 @@ jobs:
       CGO_ENABLED: '0'
       GOTOOLCHAIN: local
     steps:
+      # 检出源码但不持久化凭据。
+      # Check out source without persisting credentials.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # 安装固定 Go 版本并禁用 Actions 缓存，确保验证依赖干净可复现。
+      # Install the pinned Go version with cache disabled for clean, reproducible verification.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.4'
           cache: false
+      # 校验 Go 依赖并从 release/verification.json 读取钉扎摘要，构造后续读取 Secrets 的前缀。
+      # Verify Go dependencies, read the pinned digest from release/verification.json, and emit the secret-key prefix.
       - name: Verify dependencies and select the pinned archive
         id: pin
         shell: pwsh
@@ -87,6 +118,8 @@ jobs:
           $digest = (Get-Content -Raw release/verification.json | ConvertFrom-Json).sha256
           if ($digest -cnotmatch '^[0-9a-f]{64}$') { throw 'Invalid verification digest' }
           "prefix=KAEDE_VERIFY_$($digest.ToUpperInvariant())" >> $env:GITHUB_OUTPUT
+      # 将最多 18 段加密分片注入环境变量，调用 release_gate.py 恢复归档并强制核对测试包执行数量；Linux 额外启用 -race。
+      # Inject up to 18 encrypted secret chunks, restore via release_gate.py, and enforce suite counts; Linux also enables -race.
       - name: Verify the archive and enforce actual regression counts
         shell: pwsh
         env:
@@ -106,9 +139,12 @@ jobs:
           KAEDE_VERIFY_14: ${{ secrets[format('{0}_14', steps.pin.outputs.prefix)] }}
           KAEDE_VERIFY_15: ${{ secrets[format('{0}_15', steps.pin.outputs.prefix)] }}
           KAEDE_VERIFY_16: ${{ secrets[format('{0}_16', steps.pin.outputs.prefix)] }}
+          KAEDE_VERIFY_17: ${{ secrets[format('{0}_17', steps.pin.outputs.prefix)] }}
+          KAEDE_VERIFY_18: ${{ secrets[format('{0}_18', steps.pin.outputs.prefix)] }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           if ($IsWindows) {
+            # 为临时工程和规范化缓存根目录统一使用同一路径拼写。
             # Use one path spelling for temporary projects and canonical cache roots.
             $env:TMP = $env:RUNNER_TEMP
             $env:TEMP = $env:RUNNER_TEMP
@@ -117,6 +153,8 @@ jobs:
             $env:CGO_ENABLED = '1'
             python3 -I -B scripts/release_gate.py verify --from-secrets --race
           }
+      # 仅在标签推送或手动触发打包时于 Windows 上构建发布版 CLI，端到端验证原生 C、单线程/多线程 WASI 及 SDK 导出。
+      # On tag pushes or manual packaging runs on Windows, build the release CLI and verify native C, single/multi-threaded WASI, and SDK export end to end.
       - name: Test the packaged Windows CLI and SDK export
         if: runner.os == 'Windows' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.package))
         shell: pwsh
@@ -128,6 +166,8 @@ jobs:
           python scripts/package.py --fetch-windows --fetch-registry --fetch-wasi --with-wasi-sdk --with-light --with-cross --platform windows-amd64 --dist $output
           $kaede = Join-Path $output 'kaede-windows-amd64.exe'
           $env:KAEDE_CACHE_DIR = Join-Path $env:RUNNER_TEMP 'release-cache'
+          # 原生 C17 应用：初始化、锁定、生成 IDE 配置、带 SBOM 构建并运行测试。
+          # Native C17 app: init, lock, IDE sync, release bundle with SBOM, test, and run.
           $project = Join-Path $env:RUNNER_TEMP 'native-app'
           & $kaede init $project --c --edition c17
           & $kaede lock --project $project
@@ -136,6 +176,8 @@ jobs:
           & ($bundle.products[0].path)
           & $kaede test --project $project --frozen --timeout 30s --json
           & $kaede run --project $project --frozen
+          # 可移植单线程 WASI 应用：离线添加依赖、确认锁文件不变并通过 kaede-vm 运行验证。
+          # Portable single-threaded WASI app: offline add, verify lock immutability, and execute via kaede-vm.
           $portable = Join-Path $env:RUNNER_TEMP 'portable-app'
           & $kaede init $portable --portable
           & $kaede add fmt cjson doctest eigen gtest libpng spdlog sqlite3 utf8cpp zlib zstd --project $portable --offline
@@ -150,6 +192,8 @@ jobs:
           if ((& $vm $app.products[0].path) -ne 'Hello from portable-app!' -or (Get-FileHash $lock).Hash -ne $digest) {
             throw 'Portable replay failed or changed the lock'
           }
+          # 多线程 WASI 应用：验证目标三元组、线程入口导出、3 线程运行输出及锁文件不变。
+          # Threaded WASI app: verify target triple, thread entry export, 3-thread output, and unchanged lockfile.
           $threaded = Join-Path $env:RUNNER_TEMP 'threaded-app'
           & $kaede init $threaded --threads
           & $kaede add cjson doctest eigen gtest libpng spdlog sqlite3 utf8cpp zlib zstd --project $threaded --offline
@@ -166,15 +210,19 @@ jobs:
               (Get-FileHash $lock).Hash -ne $digest) {
             throw 'Threaded replay failed or changed the lock'
           }
+          # 原生 C 库 SDK 导出：确认生成 install.json 安装清单。
+          # Native C library SDK export: ensure share/kaede/install.json manifest is written.
           $library = Join-Path $env:RUNNER_TEMP 'native-library'
           $sdk = Join-Path $env:RUNNER_TEMP 'native-sdk'
           & $kaede init $library --c --lib --edition c17
           & $kaede lock --project $library
           $prefix = & $kaede export --project $library --frozen -o $sdk
-          if (-not (Test-Path -LiteralPath (Join-Path $prefix 'share/cpx/install.json') -PathType Leaf)) {
-            throw 'The packaged cpx SDK export did not create an installation manifest'
+          if (-not (Test-Path -LiteralPath (Join-Path $prefix 'share/kaede/install.json') -PathType Leaf)) {
+            throw 'The packaged kaede SDK export did not create an installation manifest'
           }
 
+  # 任务 3：回归通过后，在 Ubuntu 上构建双平台发行包与离线仓库，在断网空 PATH 隔离环境下验证后归档上传。
+  # Job 3: After regression passes, build both platform release artifacts and offline registries on Ubuntu, verify offline in an isolated network namespace, and upload the tarball.
   package:
     name: Package release artifacts
     needs: regression
@@ -186,69 +234,87 @@ jobs:
     env:
       GOTOOLCHAIN: local
     steps:
+      # 检出源码但不持久化凭据。
+      # Check out source without persisting credentials.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # 安装固定 Go 版本。
+      # Install the pinned Go version.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.4'
+      # 提前下载并校验 Go 依赖，保证后续离线打包过程不再联网。
+      # Pre-download and verify Go modules so subsequent packaging steps stay offline.
       - name: Prepare verified Go modules for offline packaging
         run: |
           go mod download
           go mod verify
+      # 拉取 Linux/Windows 工具链与 WASI SDK，构建离线仓库 ZIP 和双平台发行产物，并复核 SHA256SUMS。
+      # Fetch Linux/Windows toolchains and WASI SDKs, build the offline registry ZIP and both platform bundles, and verify SHA256SUMS.
       - name: Build the registry and both packaged binaries
         run: |
-          output="$RUNNER_TEMP/cpx-release"
+          output="$RUNNER_TEMP/kaede-release"
           mkdir -p "$output"
           python3 scripts/fetch_posix.py linux-amd64
           python3 -B scripts/fetch_release_runtime.py
-          python3 scripts/make_registry.py --fetch --output-dir "$RUNNER_TEMP/cpx-registry" --bundle "$output/kaede-offline-registry.zip"
-          python3 scripts/package.py --fetch-windows --fetch-registry --fetch-wasi --with-wasi-sdk --with-light --with-cross --portable --dist "$output"
+          python3 scripts/make_registry.py --fetch --output-dir "$RUNNER_TEMP/kaede-registry" --bundle "$output/kaede-offline-registry.zip"
+          python3 scripts/package.py --fetch-windows --fetch-registry --fetch-wasi --with-wasi-sdk --with-light --with-cross --dist "$output"
           cd "$output"
           sha256sum -c SHA256SUMS
+      # 在断网命名空间（unshare --net）和空 PATH 环境中以当前普通用户身份运行 Linux 发行版，验证可移植/多线程/curated 离线消费与 SDK 导出。
+      # Run the packaged Linux binary as the unprivileged user inside a network-isolated namespace (unshare --net) with an empty PATH to verify portable, threaded, and curated offline flows plus SDK export.
       - name: Run the packaged Linux binary with the offline registry
         run: |
-          output="$RUNNER_TEMP/cpx-release"
+          output="$RUNNER_TEMP/kaede-release"
           project="$(mktemp -d)"
           mkdir "$project/empty-bin"
           qa_uid="$(id -u)"
           qa_gid="$(id -g)"
-          cpx_offline() {
+          # 隔离网络并清空环境，防止测试意外依赖外部网络或宿主工具。
+          # Isolate networking and clear the environment so tests cannot accidentally rely on internet access or host tools.
+          kaede_offline() {
             sudo unshare --net -- setpriv --reuid "$qa_uid" --regid "$qa_gid" \
               --clear-groups --no-new-privs /usr/bin/env -i PATH="$project/empty-bin" LANG=C.UTF-8 \
               "$output/kaede-linux-amd64" "$@"
           }
-          cpx_offline init "$project/portable-app" --portable
+          # 验证单线程可移植 WASI 工程的离线构建、运行及锁文件不可变性。
+          # Verify offline build, execution, and lock immutability for the single-threaded portable WASI project.
+          kaede_offline init "$project/portable-app" --portable
           cd "$project/portable-app"
           portable=(--cache-dir "$project/cache" --env-name portable --frozen)
-          cpx_offline add fmt cjson doctest eigen gtest libpng spdlog sqlite3 utf8cpp zlib zstd --cache-dir "$project/cache" --offline
+          kaede_offline add fmt cjson doctest eigen gtest libpng spdlog sqlite3 utf8cpp zlib zstd --cache-dir "$project/cache" --offline
           cp kaede.lock "$project/portable.lock"
-          cpx_offline fetch --cache-dir "$project/cache" --all-targets --frozen
-          cpx_offline env check --offline --cache-dir "$project/cache" --env-name portable
-          cpx_offline test "${portable[@]}"
-          cpx_offline build --bundle --sbom "${portable[@]}"
+          kaede_offline fetch --cache-dir "$project/cache" --all-targets --frozen
+          kaede_offline env check --offline --cache-dir "$project/cache" --env-name portable
+          kaede_offline test "${portable[@]}"
+          kaede_offline build --bundle --sbom "${portable[@]}"
           vm="$output/kaede-vm-linux-amd64"
           module=".kaede/dist/wasm32-wasip1/release/portable-app/portable-app.wasm"
           "$vm" --inspect "$module"
           "$vm" "$module" | grep -Fx 'Hello from portable-app!'
           cmp kaede.lock "$project/portable.lock"
-          cpx_offline init "$project/threaded-app" --threads
+          # 验证多线程 WASI 工程的目标三元组、线程入口、3 线程运行及锁文件不可变性。
+          # Verify target triple, thread entry export, 3-thread execution, and lock immutability for the threaded WASI project.
+          kaede_offline init "$project/threaded-app" --threads
           cd "$project/threaded-app"
-          cpx_offline add cjson doctest eigen gtest libpng spdlog sqlite3 utf8cpp zlib zstd --cache-dir "$project/cache" --offline
+          kaede_offline add cjson doctest eigen gtest libpng spdlog sqlite3 utf8cpp zlib zstd --cache-dir "$project/cache" --offline
           cp kaede.lock "$project/threaded.lock"
-          cpx_offline run "${portable[@]}" --max-threads 3
-          cpx_offline test "${portable[@]}" --max-threads 3
-          cpx_offline build --bundle "${portable[@]}"
+          kaede_offline run "${portable[@]}" --max-threads 3
+          kaede_offline test "${portable[@]}" --max-threads 3
+          kaede_offline build --bundle "${portable[@]}"
           module=".kaede/dist/wasm32-wasip1-threads/release/threaded-app/threaded-app.wasm"
           "$vm" --inspect "$module" | python3 -c 'import json, sys
           info = json.load(sys.stdin)
           assert info["target"] == "wasm32-wasip1-threads" and info["threads"]["entry"] == "wasi_thread_start"'
           "$vm" --max-threads 3 "$module" | grep -Fx 'Hello from threaded-app! answer=42'
           cmp kaede.lock "$project/threaded.lock"
-          cpx_offline init "$project/smoke"
+          # 验证基于 curated 离线镜像的原生 C++ 工程编译、运行与 SDK 导出清单完整性（不生成第三方构建系统适配文件）。
+          # Verify native C++ build/run against the curated offline mirror and check SDK export manifest integrity (no third-party adapter files).
+          kaede_offline init "$project/smoke"
           cd "$project/smoke"
           registry=(--cache-dir "$project/cache" --registry-dir "$output/kaede-offline-registry.zip")
-          cpx_offline add 'curated/fmt@=12.2.0' 'curated/zstd@=1.5.7' 'curated/nlohmann-json@=3.12.0' \
+          kaede_offline add 'curated/fmt@=12.2.0' 'curated/zstd@=1.5.7' 'curated/nlohmann-json@=3.12.0' \
             'curated/zlib@=1.4.0' 'curated/cjson@=1.7.19' "${registry[@]}"
           cat > src/main.cpp <<'CPP'
           #include <cjson/cJSON.h>
@@ -272,15 +338,15 @@ jobs:
               fmt::print("{} {}\n", package.get<std::string>(), ZSTD_versionString());
           }
           CPP
-          cpx_offline run smoke --frozen "${registry[@]}" | grep -Fx 'curated 1.5.7'
-          prefix="$(cpx_offline export smoke --frozen -o "$project/sdk" "${registry[@]}")"
+          kaede_offline run smoke --frozen "${registry[@]}" | grep -Fx 'curated 1.5.7'
+          prefix="$(kaede_offline export smoke --frozen -o "$project/sdk" "${registry[@]}")"
           python3 - "$prefix" <<'PY'
           import json
           import sys
           from pathlib import Path
 
           prefix = Path(sys.argv[1])
-          manifest = json.loads((prefix / "share/cpx/install.json").read_text(encoding="utf-8"))
+          manifest = json.loads((prefix / "share/kaede/install.json").read_text(encoding="utf-8"))
           assert manifest["format"] == 1 and manifest["target"] == "x86_64-unknown-linux-gnu", manifest
           expected = {
               "cjson": ("1.7.19", "cjson/cJSON.h"),
@@ -305,18 +371,23 @@ jobs:
           adapters = [file for file in prefix.rglob("*") if file.suffix.lower() in {".cmake", ".cps", ".pc"}]
           assert not adapters, adapters
           PY
+      # 再次校验 SHA256SUMS 并将全部发行文件打成保留可执行权限的未压缩 tar 包。
+      # Re-verify SHA256SUMS and bundle all release files into an uncompressed tar archive preserving executable permissions.
       - name: Archive binaries with executable permissions
         run: |
-          cd "$RUNNER_TEMP/cpx-release"
+          cd "$RUNNER_TEMP/kaede-release"
           sha256sum -c SHA256SUMS
-          tar -cf "$RUNNER_TEMP/cpx-release.tar" \
+          tar -cf "$RUNNER_TEMP/kaede-release.tar" \
             kaede-linux-amd64 kaede-windows-amd64.exe kaede-vm-linux-amd64 kaede-vm-windows-amd64.exe \
-            kaede-light-linux-amd64 kaede-light-windows-amd64.exe cpx-toolchain-*.tar.zst \
+            kcc-linux-amd64 kcc-windows-amd64.exe \
+            kaede-light-linux-amd64 kaede-light-windows-amd64.exe kaede-toolchain-*.tar.zst \
             kaede-offline-registry.zip kaede-registry.zip wasi-sdk-*-linux.tar.gz \
-            wasi-sdk-*-windows.tar.gz kaede-windows-amd64.zip kaede-linux-amd64.tar.gz SHA256SUMS
+            wasi-sdk-*-windows.tar.gz SHA256SUMS
+      # 上传未压缩的发行归档作为 CI 构建产物，无文件匹配时立即失败。
+      # Upload the uncompressed release tarball as a CI artifact, failing if no files match.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: cpx-release
-          path: ${{ runner.temp }}/cpx-release.tar
+          name: kaede-release
+          path: ${{ runner.temp }}/kaede-release.tar
           if-no-files-found: error
           compression-level: 0

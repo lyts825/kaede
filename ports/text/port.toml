@@ -18,15 +18,15 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "b64a8522de34b8729143d9ed10e3b5f444538ece5dc5f713ad2e20e9ce8e7c05"
-tree-sha256 = "0caf798ffb9b5675cb9554e33e26cebf3632d2c92a10635b117aa4f8c886e35c"
+sha256 = "8f5e3aadb788b19138280d55f48dbb7cda74c09aee26c8654e5b914f5844e735"
+tree-sha256 = "65c61a281f65351447e1f549b04a7c66967dadca2601477b647e1df1c02b181a"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-utf8proc = { registry = "cpx", version = "=2.12.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+utf8proc = { registry = "kaede", version = "=2.12.0", public = true }
 
 [[targets]]
 name = "text"
@@ -35,6 +35,6 @@ public-headers = ["include"]
 dependencies = ["core", "utf8proc"]
 
 [targets.export]
-cmake-package = "cpx_text"
-cmake-targets = ["cpx_text::text"]
-pkg-config = ["cpx-text"]
+cmake-package = "kaede_text"
+cmake-targets = ["kaede_text::text"]
+pkg-config = ["kaede-text"]

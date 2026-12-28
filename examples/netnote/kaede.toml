@@ -21,13 +21,13 @@ version = "0.1.0"
 edition = "c++17"
 
 [dependencies]
-args = { registry = "cpx", version = "^0.1.0" }
-net = { registry = "cpx", version = "^0.1.0" }
-http = { registry = "cpx", version = "^0.1.0" }
-websocket = { registry = "cpx", version = "^0.1.0" }
-url = { registry = "cpx", version = "^0.1.0" }
-cpp-httplib = { registry = "cpx", version = "^0.70.0" }
-utf8cpp = { registry = "cpx", version = "^5.0.1" }
+args = { registry = "kaede", version = "^0.1.0" }
+net = { registry = "kaede", version = "^0.1.0" }
+http = { registry = "kaede", version = "^0.1.0" }
+websocket = { registry = "kaede", version = "^0.1.0" }
+url = { registry = "kaede", version = "^0.1.0" }
+cpp-httplib = { registry = "kaede", version = "^0.70.0" }
+utf8cpp = { registry = "kaede", version = "^5.0.1" }
 
 [[targets]]
 name = "netnote"

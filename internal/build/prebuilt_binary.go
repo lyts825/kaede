@@ -1,3 +1,7 @@
+// 本文件实现预编译组件的二进制 ABI 计算与校验、运行时导入闭包检查、归档成员格式验证及 COFF 导入记录解析。
+// This file implements binary ABI computation and validation, runtime import closure checking,
+// native archive member verification, and COFF import-record inspection for prebuilt components.
+
 package build
 
 import (
@@ -22,12 +26,15 @@ import (
 )
 
 // prebuiltImage 将运行时文件的装载名、已验证的磁盘路径与解析出的二进制信息关联起来。
+// prebuiltImage pairs a runtime file's loader name with its verified disk path and parsed binary metadata.
 type prebuiltImage struct {
 	name, file string
 	image      bininspect.Image
 }
 
 // validatePrebuiltPlan 在构建前逐个检查预编译单元的平台、ABI、配置、头文件、库格式及运行时依赖。
+// validatePrebuiltPlan checks every prebuilt unit's platform, ABI, configuration, include files,
+// archive/image formats, and runtime import closure before building.
 func validatePrebuiltPlan(ctx context.Context, tools *toolchain.Tools, plan *plan) error {
 	for _, unit := range plan.units {
 		if sdk := unit.prebuilt; sdk != nil {
@@ -57,10 +64,15 @@ func validatePrebuiltPlan(ctx context.Context, tools *toolchain.Tools, plan *pla
 
 // verifyPrebuiltRuntimeClosure 汇总组件、链接依赖和计划运行库可提供的文件名，
 // 逐一检查二进制基线及非系统导入的来源。
+// verifyPrebuiltRuntimeClosure collects all runtime filenames supplied by the component,
+// link dependencies, and plan runtime library, then validates binary baselines and non-system imports.
 func verifyPrebuiltRuntimeClosure(tools *toolchain.Tools, plan *plan, dependencies []*unit, images []prebuiltImage) error {
 	if len(images) == 0 {
 		return nil
 	}
+	// 收集全部合法非系统运行库来源：依赖的共享库、依赖声明的运行时文件、自身镜像和计划共享 C++ 运行库。
+	// Gather all valid non-system runtime providers: dependency shared libs, declared runtime files,
+	// this component's images, and the plan's shared C++ runtime library.
 	providers := make(map[string]bool)
 	for _, unit := range dependencies {
 		if unit.kind == "sharedlib" {
@@ -88,6 +100,7 @@ func verifyPrebuiltRuntimeClosure(tools *toolchain.Tools, plan *plan, dependenci
 				continue
 			}
 			// 非系统导入必须是已声明的文件名，禁止借绝对路径或目录分量绕过运行库集合检查。
+			// Non-system imports must be bare declared filenames; reject absolute or nested paths.
 			if name != path.Base(name) || strings.ContainsAny(name, `\:`) ||
 				!providers[prebuiltRuntimeKey(tools.Target, name)] {
 				return fmt.Errorf("ARTIFACT_UNTRUSTED: SDK image %s imports undeclared runtime %q", runtime.name, name)
@@ -99,6 +112,8 @@ func verifyPrebuiltRuntimeClosure(tools *toolchain.Tools, plan *plan, dependenci
 
 // componentABI 从消费方的实际编译接口计算所需二进制 ABI。
 // 纯头文件组件没有独立的二进制接口。
+// componentABI derives the required BinaryABI from the consumer's effective compile interface;
+// header-only components have no binary ABI.
 func componentABI(u *unit, p *plan, tools *toolchain.Tools) *model.BinaryABI {
 	if u.kind == "header-only" {
 		return nil
@@ -119,6 +134,7 @@ func componentABI(u *unit, p *plan, tools *toolchain.Tools) *model.BinaryABI {
 		abi.Exceptions, abi.RTTI = prebuiltBool(u.exceptions, true), prebuiltBool(u.rtti, true)
 		abi.CXXStandard = cmp.Or(u.standard, p.profile.CXXStandard)
 		// 只采集会影响标准库 ABI 或调试布局的宏，未显式赋值的命令行宏按一处理。
+		// Collect only macros that affect standard-library ABI or debug layout; valueless -D flags default to "1".
 		_, defines := u.compileInterface()
 		for _, define := range defines {
 			name, value, ok := strings.Cut(define, "=")
@@ -140,6 +156,8 @@ func componentABI(u *unit, p *plan, tools *toolchain.Tools) *model.BinaryABI {
 }
 
 // checkComponentABI 逐字段比较组件声明的二进制 ABI，返回首个不兼容项及其两侧的值。
+// checkComponentABI compares a component's declared BinaryABI field by field
+// and reports the first mismatch with both expected and actual values.
 func checkComponentABI(u *unit, p *plan, tools *toolchain.Tools) error {
 	got := u.prebuilt.component.BinaryABI
 	if got == nil {
@@ -177,6 +195,7 @@ func checkComponentABI(u *unit, p *plan, tools *toolchain.Tools) error {
 		return prebuiltIncompatible(u.key, "sanitizers", wanted.Sanitize, got.Sanitize)
 	}
 	// 双向遍历才能同时发现多出与缺失的宏，按名称排序以稳定首个错误的报告顺序。
+	// Check both maps in sorted key order to catch extra and missing macros deterministically.
 	for _, macros := range []map[string]string{wanted.STLMacros, got.STLMacros} {
 		for _, name := range slices.Sorted(maps.Keys(macros)) {
 			a, aOK := wanted.STLMacros[name]
@@ -197,7 +216,11 @@ func checkComponentABI(u *unit, p *plan, tools *toolchain.Tools) error {
 
 // checkPrebuiltConfiguration 检查仍需一致的 CPU、LTO、语言和断言等配置。
 // 对旧格式组件补充配置摘要与运行时检查选项比对。
+// checkPrebuiltConfiguration verifies CPU, LTO, language, and assertion settings that must match;
+// for legacy components without BinaryABI it also compares the profile digest and sanitizer list.
 func checkPrebuiltConfiguration(u *unit, p *plan) error {
+	// 仅在缺少细粒度 BinaryABI 时，按旧格式回退比对整份配置摘要和 sanitizer 列表。
+	// Only fall back to comparing the whole profile digest and sanitizer list when BinaryABI is absent.
 	component := u.prebuilt.component
 	if settings := component.ProfileSettingsSHA256; settings != "" && component.BinaryABI == nil {
 		if expected := prebuiltProfileDigest(p.profile); expected != settings {
@@ -208,6 +231,8 @@ func checkPrebuiltConfiguration(u *unit, p *plan) error {
 		return nil
 	}
 	options := component.Options
+	// stringSetting 记录单个待比较的字符串配置项名称及期望/实际值。
+	// stringSetting holds a named string configuration option with its expected and actual values.
 	type stringSetting struct{ name, want, have string }
 	settings := []stringSetting{
 		{"CPU", p.profile.CPU, options.CPU},
@@ -247,6 +272,7 @@ func checkPrebuiltConfiguration(u *unit, p *plan) error {
 }
 
 // prebuiltBool 为可选布尔字段应用约定默认值，区分未声明与显式关闭。
+// prebuiltBool applies a default value to an optional boolean pointer, distinguishing unset from explicit false.
 func prebuiltBool(value *bool, fallback bool) bool {
 	if value == nil {
 		return fallback
@@ -256,6 +282,8 @@ func prebuiltBool(value *bool, fallback bool) bool {
 
 // inspectPrebuiltComponent 按库类型验证 SDK 文件布局和实际内容。静态库检查归档成员，
 // 共享库还需核对导入库和运行时文件。
+// inspectPrebuiltComponent validates an SDK component's file layout and binary contents by kind:
+// archive members for static libraries, plus import libraries and runtime images for shared libraries.
 func inspectPrebuiltComponent(ctx context.Context, target string, sdk *prebuiltUnit) ([]prebuiltImage, error) {
 	c := sdk.component
 	key := c.Package + "/" + c.Name
@@ -277,6 +305,8 @@ func inspectPrebuiltComponent(ctx context.Context, target string, sdk *prebuiltU
 		return nil, err
 	}
 	if c.Kind == "staticlib" {
+		// 静态库不携带运行时文件，仅校验归档成员格式（允许与 LTO 配置匹配的位码）和 C ABI 导出。
+		// Static libraries carry no runtime files; check archive member formats (allowing LTO bitcode) and C ABI exports.
 		if len(c.RuntimeFiles) != 0 {
 			return nil, fmt.Errorf("ARTIFACT_UNTRUSTED: static SDK component %s declares runtime files", key)
 		}
@@ -291,6 +321,8 @@ func inspectPrebuiltComponent(ctx context.Context, target string, sdk *prebuiltU
 	if c.Kind != "sharedlib" {
 		return nil, fmt.Errorf("ARTIFACT_UNTRUSTED: invalid SDK component kind %q", c.Kind)
 	}
+	// 共享库依次校验 C ABI 导出、配套导入库指向的 DLL 名称，以及主库和运行时文件的装载属性。
+	// For shared libraries, check C ABI exports, import-library target DLL name, and loader metadata of all runtime files.
 	if err := sdk.verifyCABIExports(target, source, false); err != nil {
 		return nil, err
 	}
@@ -332,6 +364,8 @@ func inspectPrebuiltComponent(ctx context.Context, target string, sdk *prebuiltU
 
 // verifyCABIExports 有 C ABI 合约时，从归档定义或动态导出中比对函数集合，
 // 要求数量和逐项类型标记都符合声明。
+// verifyCABIExports compares exported functions from an archive or shared image against
+// the recipe's C ABI contract when present, requiring exact count and membership.
 func (sdk *prebuiltUnit) verifyCABIExports(target, file string, archive bool) error {
 	if sdk.contract == nil {
 		return nil
@@ -361,6 +395,8 @@ func (sdk *prebuiltUnit) verifyCABIExports(target, file string, archive bool) er
 
 // checkPrebuiltLoader 对 Linux 共享库要求装载名与文件名一致，
 // 并将显式搜索项限定在库自身所在目录。
+// checkPrebuiltLoader requires Linux shared libraries to have SONAME matching their filename
+// and restricts explicit runpath entries to $ORIGIN or ${ORIGIN}.
 func checkPrebuiltLoader(target, name string, image bininspect.Image) error {
 	base := path.Base(name)
 	switch target {
@@ -379,6 +415,8 @@ func checkPrebuiltLoader(target, name string, image bininspect.Image) error {
 
 // verifiedFile 按 SDK 清单验证文件归属、相对路径、摘要与可执行位，
 // 只返回通过检查的磁盘路径。
+// verifiedFile checks ownership, relative path safety, SHA-256 digest, and executable bits
+// against the SDK inventory, returning the disk path only on success.
 func (sdk *prebuiltUnit) verifiedFile(name string) (string, error) {
 	file, ok := sdk.sdk.Files[name]
 	if !ok || !exportRelative(name) || !exportDigestName(file.SHA256) {
@@ -393,6 +431,7 @@ func (sdk *prebuiltUnit) verifiedFile(name string) (string, error) {
 }
 
 // prebuiltRuntimeKey 按目标系统的文件名大小写规则统一运行库查找键。
+// prebuiltRuntimeKey normalizes runtime library lookup keys according to target filename case sensitivity.
 func prebuiltRuntimeKey(target, name string) string {
 	if target == platform.WindowsTarget || target == platform.MSVCTarget {
 		return strings.ToLower(name)
@@ -402,6 +441,8 @@ func prebuiltRuntimeKey(target, name string) string {
 
 // validateNativeArchive 检查归档内的每个成员是否符合目标格式与架构。
 // 只有声明 LTO 的非导入库才接受位码。
+// validateNativeArchive checks that every member of an archive matches the target format and architecture;
+// LLVM bitcode members are permitted only in non-import libraries built with thin or full LTO.
 func validateNativeArchive(target, file, lto, dll string) error {
 	var members, imports int
 	err := walkNativeArchive(file, func(_ string, member io.ReaderAt) error {
@@ -410,6 +451,8 @@ func validateNativeArchive(target, file, lto, dll string) error {
 		if _, err := member.ReadAt(magic[:], 0); err != nil {
 			return err
 		}
+		// 依次识别原始 LLVM 位码（BC\xc0\xde）和位码包装头（0xdec0170b）。
+		// Recognize raw LLVM bitcode (BC\xc0\xde) and bitcode wrapper headers (0xdec0170b).
 		if magic == [4]byte{'B', 'C', 0xc0, 0xde} || magic == [4]byte{0xde, 0xc0, 0x17, 0x0b} {
 			if dll == "" && (lto == "thin" || lto == "full") {
 				return nil
@@ -437,6 +480,7 @@ func validateNativeArchive(target, file, lto, dll string) error {
 		return err
 	}
 	// 空归档不能充当库，导入库还要有实际指向对应 DLL 的成员。
+	// Empty archives are invalid, and import libraries must contain at least one member referring to dll.
 	if members == 0 || dll != "" && imports == 0 {
 		return fmt.Errorf("archive has no native members or matching DLL imports")
 	}
@@ -445,7 +489,13 @@ func validateNativeArchive(target, file, lto, dll string) error {
 
 // inspectCOFFMember 识别短导入记录与普通 COFF 对象，核对导入指向的 DLL，
 // 阻止把含导入节的库当作静态实现。
+// inspectCOFFMember distinguishes short import records from ordinary COFF objects,
+// verifies the referenced DLL name, and rejects import sections inside static archives.
 func inspectCOFFMember(member io.ReaderAt, magic [4]byte, dll string) (int, error) {
+	// 魔数 00 00 FF FF 表示 COFF 短导入对象头（IMPORT_OBJECT_HEADER，20 字节）：
+	// 偏移 6 为机器架构，偏移 12 为随后数据区长度，数据区格式为 "<symbol>\0<dll>\0"。
+	// Magic 00 00 FF FF denotes a 20-byte COFF IMPORT_OBJECT_HEADER:
+	// offset 6 holds machine type, offset 12 holds payload size containing "<symbol>\0<dll>\0".
 	if magic == [4]byte{0, 0, 0xff, 0xff} {
 		var header [20]byte
 		if _, err := member.ReadAt(header[:], 0); err != nil {
@@ -469,6 +519,9 @@ func inspectCOFFMember(member io.ReaderAt, magic [4]byte, dll string) (int, erro
 		}
 		return 1, nil
 	}
+	// 普通 COFF 对象不应携带 PE OptionalHeader；静态库禁止含 .idata$ 节，导入库则需在 .idata$7 中匹配目标 DLL。
+	// Ordinary COFF objects must lack a PE OptionalHeader; static libs forbid .idata$ sections,
+	// whereas import libs must match the target DLL in .idata$7.
 	f, err := pe.NewFile(member)
 	if err != nil || f.OptionalHeader != nil || f.Machine != pe.IMAGE_FILE_MACHINE_AMD64 {
 		return 0, fmt.Errorf("expected a COFF x64 object")

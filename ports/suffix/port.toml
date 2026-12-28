@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "9d00e5fa6204970e88d830000874756926d89337cd4c568f09a651284a20010c"
-tree-sha256 = "cd8a9e5ba516b64bde302f59050284b528deb91e824cdfe9943b566ebacbc3af"
+sha256 = "16d785fc9ce59fbfab0655bbceaf1b61f4545832f55287e6760653daf8ebfe09"
+tree-sha256 = "9ddc7de0506b6c54a9f120dc235c5853e62e56caaf98d0ad2cce14ffe0d6ba44"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "suffix"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_suffix"
-cmake-targets = ["cpx_suffix::suffix"]
-pkg-config = ["cpx-suffix"]
+cmake-package = "kaede_suffix"
+cmake-targets = ["kaede_suffix::suffix"]
+pkg-config = ["kaede-suffix"]

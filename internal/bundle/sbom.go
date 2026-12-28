@@ -1,3 +1,6 @@
+// sbom.go 负责在应用文件落盘后生成 SPDX 物料清单，并将其摘要登记进分发清单。
+// sbom.go writes the SPDX SBOM after bundle files are copied and records its digest in bundle.json.
+
 package bundle
 
 import (
@@ -11,6 +14,9 @@ import (
 
 // addSBOM 从已经写出的文件生成应用物料清单，再把清单摘要并入 bundle.json，
 // 避免两份文档相互引用摘要。
+//
+// addSBOM generates the application SBOM from the already-written bundle files and appends its
+// digest to bundle.json, avoiding circular digest references between the two documents.
 func (c *closure) addSBOM(ctx context.Context, dir string, inventory *sbom.Inventory) error {
 	if inventory == nil {
 		return nil

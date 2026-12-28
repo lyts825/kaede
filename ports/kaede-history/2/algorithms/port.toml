@@ -1,0 +1,58 @@
+format = 1
+supports = [
+  { target = "x86_64-w64-windows-gnu" },
+  { target = "x86_64-unknown-linux-gnu" },
+  { target = "x86_64-pc-windows-msvc" },
+  { target = "wasm32-wasip1" },
+  { target = "wasm32-wasip1-threads" },
+]
+
+[port]
+name = "algorithms"
+version = "0.2.0"
+revision = 1
+description = "All portable kaede algorithms and data structures in one header"
+license-file = "NOTICE"
+abi = "cxx"
+edition = "c++17"
+
+[source]
+kind = "archive"
+sha256 = "ea8072fd0da78aadb2da94ad68068631a3e65db30940a69b8a2840401d412fbf"
+tree-sha256 = "2b78b92c49d4f36ff0362901c899a1b0b1b37c41a2650303bca29a989de3e9b4"
+
+[build]
+driver = "header-only"
+
+[dependencies]
+algo = { registry = "kaede", version = "=0.1.0", public = true }
+assignment = { registry = "kaede", version = "=0.1.0", public = true }
+bits = { registry = "kaede", version = "=0.1.0", public = true }
+collections = { registry = "kaede", version = "=0.1.0", public = true }
+combinatorics = { registry = "kaede", version = "=0.1.0", public = true }
+connectivity = { registry = "kaede", version = "=0.1.0", public = true }
+dp = { registry = "kaede", version = "=0.1.0", public = true }
+ds = { registry = "kaede", version = "=0.1.0", public = true }
+geometry = { registry = "kaede", version = "=0.1.0", public = true }
+graph = { registry = "kaede", version = "=0.1.0", public = true }
+grid = { registry = "kaede", version = "=0.1.0", public = true }
+interval = { registry = "kaede", version = "=0.1.0", public = true }
+match = { registry = "kaede", version = "=0.1.0", public = true }
+number = { registry = "kaede", version = "=0.1.0", public = true }
+range = { registry = "kaede", version = "=0.1.0", public = true }
+spatial = { registry = "kaede", version = "=0.1.0", public = true }
+stats = { registry = "kaede", version = "=0.1.0", public = true }
+stream = { registry = "kaede", version = "=0.1.0", public = true }
+suffix = { registry = "kaede", version = "=0.1.0", public = true }
+tree = { registry = "kaede", version = "=0.1.0", public = true }
+
+[[targets]]
+name = "algorithms"
+kind = "header-only"
+public-headers = ["include"]
+dependencies = ["algo", "assignment", "bits", "collections", "combinatorics", "connectivity", "dp", "ds", "geometry", "graph", "grid", "interval", "match", "number", "range", "spatial", "stats", "stream", "suffix", "tree"]
+
+[targets.export]
+cmake-package = "kaede_algorithms"
+cmake-targets = ["kaede_algorithms::algorithms"]
+pkg-config = ["kaede-algorithms"]

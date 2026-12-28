@@ -1,7 +1,7 @@
-// algokit 示例汇总演示 cpx::algorithms 套件中各子库的典型命令行用法。
-// algokit example showcases typical CLI usage across sub-libraries in the cpx::algorithms suite.
-#include <cpx/algorithms.hpp>
-#include <cpx/process_args.hpp>
+// algokit 示例汇总演示 kaede::algorithms 套件中各子库的典型命令行用法。
+// algokit example showcases typical CLI usage across sub-libraries in the kaede::algorithms suite.
+#include <kaede/algorithms.hpp>
+#include <kaede/process_args.hpp>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -17,8 +17,8 @@
 namespace {
 
 using arguments = std::vector<std::string>;
-using cpx::errc;
-using cpx::result;
+using kaede::errc;
+using kaede::result;
 
 // 命令行帮助与用法说明。
 // Command-line usage text printed for invalid invocations.
@@ -49,8 +49,8 @@ bool integer(std::string_view token, T& value) {
 result<void> series(const arguments& args) {
     if (args.size() < 2) return errc::invalid_argument;
     std::vector<std::int64_t> values;
-    cpx::tree::ordered_set<std::int64_t> unique;
-    cpx::stats::moments stats;
+    kaede::tree::ordered_set<std::int64_t> unique;
+    kaede::stats::moments stats;
     for (std::size_t i = 1; i < args.size(); ++i) {
         std::int64_t x;
         if (!integer(args[i], x)) return errc::invalid_argument;
@@ -61,20 +61,20 @@ result<void> series(const arguments& args) {
     }
     // 构建前缀和并计算总和、均值与最大子数组和。
     // Build prefix sums and compute total, mean, and maximum subarray sum.
-    auto sums = cpx::range::prefix_sums::build(values);
+    auto sums = kaede::range::prefix_sums::build(values);
     if (!sums) return sums.error();
     auto total = sums->sum(0, values.size());
     auto mean = stats.mean();
-    auto best = cpx::dp::max_subarray(values);
+    auto best = kaede::dp::max_subarray(values);
     if (!total || !mean || !best) return errc::too_large;
 
     std::cout << "count=" << values.size() << " distinct=" << unique.size()
               << " sum=" << *total << " mean=" << *mean
               << "\nbest=[" << best->start << ',' << best->end << ") sum=" << best->sum;
     std::cout << "\ntop";
-    for (auto i : cpx::algo::top_k_indices(values, 3)) std::cout << ' ' << values[i];
+    for (auto i : kaede::algo::top_k_indices(values, 3)) std::cout << ' ' << values[i];
     std::cout << "\nincreasing";
-    for (auto i : cpx::dp::longest_increasing_subsequence(values)) std::cout << ' ' << values[i];
+    for (auto i : kaede::dp::longest_increasing_subsequence(values)) std::cout << ' ' << values[i];
     std::cout << '\n';
     return {};
 }
@@ -95,7 +95,7 @@ result<void> route(const arguments& args) {
 
     // 解析每条 FROM:TO:COST 边，要求端点非空且权值为非负整数。
     // Parse each FROM:TO:COST edge, requiring non-empty endpoints and a non-negative integer weight.
-    std::vector<cpx::graph::edge> edges;
+    std::vector<kaede::graph::edge> edges;
     for (std::size_t i = 3; i < args.size(); ++i) {
         const auto& s = args[i];
         auto p = s.find(':');
@@ -109,12 +109,12 @@ result<void> route(const arguments& args) {
     }
     auto start = ids.find(args[1]), end = ids.find(args[2]);
     if (start == ids.end() || end == ids.end()) return errc::not_found;
-    cpx::graph::adjacency_list g(labels.size());
+    kaede::graph::adjacency_list g(labels.size());
     for (auto e : edges) {
         auto id = g.add_edge(e.from, e.to, e.weight);
         if (!id) return id.error();
     }
-    auto paths = cpx::graph::dijkstra(g, start->second);
+    auto paths = kaede::graph::dijkstra(g, start->second);
     if (!paths) return paths.error();
     auto path = paths->path_to(end->second);
     if (!path) return path.error();
@@ -128,7 +128,7 @@ result<void> route(const arguments& args) {
 // Uses a multi-pattern automaton to locate byte offsets of all patterns in a single pass over the text.
 result<void> find_matches(const arguments& args) {
     if (args.size() < 3) return errc::invalid_argument;
-    auto matcher = cpx::match::multi_pattern::build(arguments(args.begin() + 2, args.end()));
+    auto matcher = kaede::match::multi_pattern::build(arguments(args.begin() + 2, args.end()));
     if (!matcher) return matcher.error();
     auto hits = matcher->search(args[1]);
     if (!hits) return hits.error();
@@ -140,7 +140,7 @@ result<void> find_matches(const arguments& args) {
 
 // parse_point 解析形如 "X:Y" 的二维整数坐标。
 // Parses a 2D integer coordinate formatted as "X:Y".
-bool parse_point(std::string_view token, cpx::geometry::point& point) {
+bool parse_point(std::string_view token, kaede::geometry::point& point) {
     const auto split = token.find(':');
     return split != token.npos && integer(token.substr(0, split), point.x) &&
            integer(token.substr(split + 1), point.y);
@@ -150,14 +150,14 @@ bool parse_point(std::string_view token, cpx::geometry::point& point) {
 // Computes the convex hull of the input points and prints its area and ordered vertices.
 result<void> hull(const arguments& args) {
     if (args.size() < 2) return errc::invalid_argument;
-    std::vector<cpx::geometry::point> points;
+    std::vector<kaede::geometry::point> points;
     for (std::size_t i = 1; i < args.size(); ++i) {
-        cpx::geometry::point v;
+        kaede::geometry::point v;
         if (!parse_point(args[i], v)) return errc::invalid_argument;
         points.push_back(v);
     }
-    const auto polygon = cpx::geometry::convex_hull(std::move(points));
-    std::cout << "area=" << static_cast<double>(cpx::geometry::polygon_area(polygon)) << " hull";
+    const auto polygon = kaede::geometry::convex_hull(std::move(points));
+    std::cout << "area=" << static_cast<double>(kaede::geometry::polygon_area(polygon)) << " hull";
     for (auto v : polygon) std::cout << ' ' << v.x << ':' << v.y;
     std::cout << '\n';
     return {};
@@ -168,7 +168,7 @@ result<void> hull(const arguments& args) {
 result<void> factor(const arguments& args) {
     std::uint64_t n;
     if (args.size() != 2 || !integer(args[1], n) || !n) return errc::invalid_argument;
-    auto factors = cpx::number::factorize(n);
+    auto factors = kaede::number::factorize(n);
     if (!factors) return factors.error();
     std::cout << n << " = ";
     if (n == 1) std::cout << '1';
@@ -193,7 +193,7 @@ result<void> median(const arguments& args) {
     for (std::size_t i = 0; i < data.size(); ++i)
         if (!integer(args[i + 2], data[i])) return errc::invalid_argument;
 
-    cpx::collections::median_set<std::int64_t> window;
+    kaede::collections::median_set<std::int64_t> window;
     std::cout << "median";
     for (std::size_t i = 0; i < data.size(); ++i) {
         if (i >= width) window.erase_one(data[i - width]);
@@ -223,7 +223,7 @@ result<void> assign(const arguments& args) {
             row.remove_prefix(split + 1);
         }
     }
-    auto plan = cpx::assignment::minimum_cost(costs);
+    auto plan = kaede::assignment::minimum_cost(costs);
     if (!plan) return plan.error();
     std::cout << "cost=" << plan->cost << " columns";
     for (auto col : plan->column) std::cout << ' ' << col;
@@ -234,14 +234,14 @@ result<void> assign(const arguments& args) {
 // nearest 基于 KD 树查询距离指定坐标最近的 K 个点索引。
 // Queries the K nearest point indices to a target coordinate using a KD-tree.
 result<void> nearest(const arguments& args) {
-    cpx::geometry::point query;
+    kaede::geometry::point query;
     std::size_t count;
     if (args.size() < 4 || !parse_point(args[1], query) || !integer(args[2], count) || !count)
         return errc::invalid_argument;
-    std::vector<cpx::geometry::point> points(args.size() - 3);
+    std::vector<kaede::geometry::point> points(args.size() - 3);
     for (std::size_t i = 0; i < points.size(); ++i)
         if (!parse_point(args[i + 3], points[i])) return errc::invalid_argument;
-    cpx::spatial::kd_tree tree(points);
+    kaede::spatial::kd_tree tree(points);
     std::cout << "indices";
     for (auto i : tree.k_nearest(query, count)) std::cout << ' ' << i;
     std::cout << '\n';
@@ -256,7 +256,7 @@ result<void> subset(const arguments& args) {
     std::vector<std::size_t> weights(args.size() - 2);
     for (std::size_t i = 0; i < weights.size(); ++i)
         if (!integer(args[i + 2], weights[i])) return errc::invalid_argument;
-    auto possible = cpx::bits::subset_sum(weights, target);
+    auto possible = kaede::bits::subset_sum(weights, target);
     if (!possible) return possible.error();
     std::cout << (*possible ? "yes\n" : "no\n");
     return {};
@@ -265,7 +265,7 @@ result<void> subset(const arguments& args) {
 // grid 解析字符网格（S 起点、G 终点、. 代价 1、# 障碍 -1、0-9 对应数字代价）并求解最短路径。
 // Parses a character grid (S start, G goal, '.' cost 1, '#' wall -1, '0'-'9' digit cost) and finds the shortest path.
 result<void> grid(const arguments& args) {
-    std::optional<cpx::grid::cell> start, goal;
+    std::optional<kaede::grid::cell> start, goal;
     std::vector<std::vector<std::int64_t>> costs;
     for (std::size_t i = 1; i < args.size(); ++i) {
         auto& row = costs.emplace_back();
@@ -275,7 +275,7 @@ result<void> grid(const arguments& args) {
                 // 起点和终点各只允许出现一次。
                 // Allow exactly one start cell and one goal cell.
                 if (endpoint) return errc::invalid_argument;
-                endpoint = cpx::grid::cell{i - 1, row.size()};
+                endpoint = kaede::grid::cell{i - 1, row.size()};
                 row.push_back(1);
             } else if (c == '.') row.push_back(1);
             else if (c == '#') row.push_back(-1);
@@ -284,7 +284,7 @@ result<void> grid(const arguments& args) {
         }
     }
     if (!start || !goal) return errc::invalid_argument;
-    auto map = cpx::grid::cost_map::build(costs);
+    auto map = kaede::grid::cost_map::build(costs);
     if (!map) return map.error();
     auto path = map->shortest_path(*start, *goal);
     if (!path) return path.error();
@@ -316,7 +316,7 @@ result<void> run(const arguments& args) {
 // main 统一将业务无解/超限映射到退出码 1，将参数格式错误映射到退出码 2 并打印用法。
 // Entry point mapping infeasible or limit errors to exit code 1 and malformed arguments to exit code 2 with usage text.
 int main(int argc, char** argv) {
-    auto args = cpx::args::parse_main(argc, argv, {});
+    auto args = kaede::args::parse_main(argc, argv, {});
     if (args) {
         auto status = run(args->positionals());
         if (status) return 0;

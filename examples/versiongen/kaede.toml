@@ -12,8 +12,8 @@ version = "0.1.0"
 edition = "c++17"
 
 [dependencies]
-gen = { registry = "cpx", version = "^0.1.0" }
-diag = { registry = "cpx", version = "^0.1.0" }
+gen = { registry = "kaede", version = "^0.1.0" }
+diag = { registry = "kaede", version = "^0.1.0" }
 
 [[targets]]
 name = "version"

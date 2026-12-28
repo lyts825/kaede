@@ -1,3 +1,7 @@
+// 本文件实现基于本机原生编译器（MSVC cl 或宿主 GNU）的配置探测源码生成、对象节常量读取与执行流程。
+// This file implements source generation, object-section constant reading, and execution
+// for configuration probes run with local native compilers (MSVC cl or host GNU).
+
 package build
 
 import (
@@ -15,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"kaede/internal/actioncache"
 	"kaede/internal/model"
@@ -23,22 +28,33 @@ import (
 
 // gccMissingInclude 匹配 GCC 带源码位置的头文件缺失诊断，
 // 避免把编译器自身缺少辅助程序误判为可选头缺失。
-var gccMissingInclude = regexp.MustCompile(`(?m)^.+:[0-9]+:[0-9]+: fatal error: .+: No such file or directory\r?$`)
+// gccMissingInclude matches GCC missing-header diagnostics that include a source location,
+// preventing missing compiler helper binaries from being misclassified as absent optional headers.
+var gccMissingInclude = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?m)^.+:[0-9]+:[0-9]+: fatal error: .+: No such file or directory\r?$`)
+})
 
 // clSourceError 依靠源位置和数字错误码识别 MSVC 诊断，不依赖本地化后的报错文本。
-var clSourceError = regexp.MustCompile(`(?m)^.+\([0-9]+(?:,[0-9]+)?\)\s*:\s*.*\bC(?:1083|1189|[23][0-9]{3})\s*:`)
+// clSourceError identifies MSVC compile diagnostics by source location and numeric error code
+// rather than localized message text.
+var clSourceError = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?m)^.+\([0-9]+(?:,[0-9]+)?\)\s*:\s*.*\bC(?:1083|1189|[23][0-9]{3})\s*:`)
+})
 
 // localProbeRejected 按实际驱动识别可作为阴性结果的编译错误及缺失头文件诊断。
+// localProbeRejected reports whether an error from the active native driver represents a valid negative probe result.
 func localProbeRejected(ctx context.Context, err error, cl bool) bool {
 	if cl {
-		return clSourceError.MatchString(err.Error())
+		return clSourceError().MatchString(err.Error())
 	}
 	return probeCompileRejected(ctx, err) || probeMissingInclude(ctx, err) ||
-		normalProbeExit(ctx, err) && gccMissingInclude.MatchString(err.Error())
+		normalProbeExit(ctx, err) && gccMissingInclude().MatchString(err.Error())
 }
 
 // localProbeSource 原生编译器不一定生成 LLVM 中间表示，将固定宽度常量放在独立对象节中，
 // 配置时无需执行项目代码。
+// localProbeSource generates probe source for native compilers that may not emit LLVM IR,
+// storing fixed-width constants in a dedicated .kaedechk section so no target code executes during configure.
 func localProbeSource(probe model.Probe, marker string) string {
 	if probe.Kind == "compile" {
 		return probe.Code + "\n"
@@ -71,13 +87,17 @@ func localProbeSource(probe model.Probe, marker string) string {
 	case "endian":
 		value = "1"
 	}
-	text.WriteString("#ifdef _MSC_VER\n#pragma section(\".cpxchk\",read,write)\n__declspec(allocate(\".cpxchk\"))\n#else\n__attribute__((section(\".cpxchk\"),used))\n#endif\n")
+	// 将常量放入专用 .kaedechk 节并阻止裁剪，供后续直接从对象文件读取而无需运行目标代码。
+	// Place the constant in a dedicated .kaedechk section and prevent discarding so it can be read directly from the object.
+	text.WriteString("#ifdef _MSC_VER\n#pragma section(\".kaedechk\",read,write)\n__declspec(allocate(\".kaedechk\"))\n#else\n__attribute__((section(\".kaedechk\"),used))\n#endif\n")
 	fmt.Fprintf(&text, "unsigned long long %s = %s;\n", staticProbeSymbol(marker), value)
 	return text.String()
 }
 
-// readLocalConstant 从 PE 或 ELF 对象的 .cpxchk 节读取八字节常量，
+// readLocalConstant 从 PE 或 ELF 对象的 .kaedechk 节读取八字节常量，
 // 字节序探测直接检查常量一的首字节。
+// readLocalConstant reads the 8-byte constant from the .kaedechk section of a PE or ELF object;
+// endian probes inspect the first byte of the constant value 1 directly.
 func readLocalConstant(path string, probe model.Probe, windows bool) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
@@ -90,7 +110,7 @@ func readLocalConstant(path string, probe model.Probe, windows bool) (string, er
 		if err != nil {
 			return "", err
 		}
-		if s := obj.Section(".cpxchk"); s != nil {
+		if s := obj.Section(".kaedechk"); s != nil {
 			section = s.Open()
 		}
 	} else {
@@ -98,12 +118,12 @@ func readLocalConstant(path string, probe model.Probe, windows bool) (string, er
 		if err != nil {
 			return "", err
 		}
-		if s := obj.Section(".cpxchk"); s != nil {
+		if s := obj.Section(".kaedechk"); s != nil {
 			section = s.Open()
 		}
 	}
 	if section == nil {
-		return "", errors.New("native probe object has no .cpxchk section")
+		return "", errors.New("native probe object has no .kaedechk section")
 	}
 	var buf [8]byte
 	if _, err := io.ReadFull(section, buf[:]); err != nil {
@@ -116,11 +136,14 @@ func readLocalConstant(path string, probe model.Probe, windows bool) (string, er
 		return "0", nil
 	}
 	// 这里支持的两种原生目标均为 x86-64，其他常量按小端解码。
+	// Both supported native targets are x86-64, so decode non-endian constants as little-endian.
 	return strconv.FormatUint(binary.LittleEndian.Uint64(buf[:]), 10), nil
 }
 
 // runLocalProbe 使用本机驱动做语法、常量或链接探测。宿主头文件和库可随环境变化，
 // 这类动作每次重新运行。
+// runLocalProbe executes a syntax, constant, or link probe with a local native driver.
+// Because host headers and libraries can change outside kaede, these actions are never cached.
 func (b executor) runLocalProbe(ctx context.Context, p *plan, u *unit, config model.Configure, probe model.Probe, root, source, marker string) (string, bool, error) {
 	if err := platform.WriteFile(source, []byte(localProbeSource(probe, marker)), 0644); err != nil {
 		return "", false, err
@@ -141,9 +164,13 @@ func (b executor) runLocalProbe(ctx context.Context, p *plan, u *unit, config mo
 	a.Inputs = []actioncache.Input{{Path: source, Kind: "source"}}
 	a.Outputs = []string{filepath.Join(root, "result", "value")}
 	var value string
+	// 仅在进程正常以正退出码结束且未取消时尝试把失败解释为探测阴性结果；其余情况视为工具故障。
+	// Only interpret failures as negative probe results when uncancelled with a positive exit code; otherwise fail as a tool error.
 	a.Execute = func(ctx context.Context, outputs []string, _ string) error {
 		out := filepath.Dir(outputs[0])
 		object := filepath.Join(out, "probe.o")
+		// compile 仅做语法检查；link 在生成对象后再链接可执行文件；其余常量探测只编译到对象文件。
+		// compile runs syntax-only checks; link compiles and links an executable; constant probes stop at the object file.
 		check := func(args []string) error {
 			if probe.Kind == "compile" {
 				return b.command(ctx, u.dir, tool, append(slices.Clone(args), syntaxOnlyFlag(b.opt.Tools), source))
@@ -169,6 +196,7 @@ func (b executor) runLocalProbe(ctx context.Context, p *plan, u *unit, config mo
 				}
 			case "link":
 				// 诊断必须涉及待测符号，并且同一组库能链接不引用该符号的对照程序，才能返回零。
+				// Require the diagnostic to mention the target symbol and a control program to link cleanly before returning "0".
 				if !strings.Contains(err.Error(), probe.Symbol) {
 					return err
 				}

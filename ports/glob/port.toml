@@ -18,15 +18,15 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "5b5d7f547d01cd7c6f4d9da835a0321ce36546329735ed75e4a2bdc34db44071"
-tree-sha256 = "75038bb39d0eaf769be3f462a51827ed9341284c23c3394fa971298b65e0a211"
+sha256 = "ebe407525082414ddc22783dcd4ed4ad503ec7af539f276e90df76e2b8b5a016"
+tree-sha256 = "e72216597b9a394d567492cb88cc2f6a758cbfee9968405066a9023915e75cec"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-text = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+text = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "glob"
@@ -35,6 +35,6 @@ public-headers = ["include"]
 dependencies = ["core", "text"]
 
 [targets.export]
-cmake-package = "cpx_glob"
-cmake-targets = ["cpx_glob::glob"]
-pkg-config = ["cpx-glob"]
+cmake-package = "kaede_glob"
+cmake-targets = ["kaede_glob::glob"]
+pkg-config = ["kaede-glob"]

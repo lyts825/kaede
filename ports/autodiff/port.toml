@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "7a0c82c24bad2c74ac1dcce59b92ac6a7bfaa2f4371b7030634e411e19ba341b"
-tree-sha256 = "5130b2918e821ac0da9a15b571d31b9841117447fa0b492ae7215fe4f8570fb8"
+sha256 = "8e1aa28b3de8fcd51086d370e45cb8b2ba2f3e68a282638cd6ce3fc141edde36"
+tree-sha256 = "976c7b4543eafc3bf5a33c697974d54302a4e64133846630b340755910cbe83f"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "autodiff"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_autodiff"
-cmake-targets = ["cpx_autodiff::autodiff"]
-pkg-config = ["cpx-autodiff"]
+cmake-package = "kaede_autodiff"
+cmake-targets = ["kaede_autodiff::autodiff"]
+pkg-config = ["kaede-autodiff"]

@@ -1,15 +1,17 @@
 {
   "format": 1,
-  "version": "3.0.0-dev.20",
-  "sha256": "f121dade539a0de8b9b87bc9b8c5b72526c732e32664a0c9549ef7f60141796b",
-  "files": 216,
+  "version": "3.0.0-dev.50",
+  "sha256": "7b69f7dc9ed66c3bd16b68285be0b32967c821c42ab142328289ad5e09019c50",
+  "files": 377,
   "packages": [
     "kaede/internal/actioncache",
     "kaede/internal/build",
+    "kaede/internal/builtinjit",
     "kaede/internal/bundle",
     "kaede/internal/cli",
     "kaede/internal/env",
     "kaede/internal/envshim",
+    "kaede/internal/kcc",
     "kaede/internal/model",
     "kaede/internal/notices",
     "kaede/internal/platform",
@@ -20,6 +22,7 @@
     "kaede/internal/sdkglue",
     "kaede/internal/toolchain",
     "kaede/internal/wasigen",
-    "kaede/internal/wasirun"
+    "kaede/internal/wasirun",
+    "kaede/internal/x86div"
   ]
 }

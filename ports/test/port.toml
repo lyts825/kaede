@@ -16,15 +16,15 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "96a4311172ab4c787f2d40c77d30c222c9e25f2f3bdebcaf7190f4c580b79eb6"
-tree-sha256 = "6e39c4f362c1b5e124445ed1b740012017db849d239b0c5a1f37bd3a17c450bb"
+sha256 = "f8ed6ca14e80ecfe6d4fa25a4a7034c542d5f4fd8282d4e3aaf91c510c6e1e85"
+tree-sha256 = "c8617f3448d78553043912677c8212395af446820e84b5e0c8ac236674cea4af"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-project = { registry = "cpx", version = "=0.1.0", public = true }
-xxhash = { registry = "cpx", version = "=0.8.4", public = true }
+project = { registry = "kaede", version = "=0.1.0", public = true }
+xxhash = { registry = "kaede", version = "=0.8.4", public = true }
 
 [[targets]]
 name = "test"
@@ -33,6 +33,6 @@ public-headers = ["include"]
 dependencies = ["project", "xxhash"]
 
 [targets.export]
-cmake-package = "cpx_test"
-cmake-targets = ["cpx_test::test"]
-pkg-config = ["cpx-test"]
+cmake-package = "kaede_test"
+cmake-targets = ["kaede_test::test"]
+pkg-config = ["kaede-test"]

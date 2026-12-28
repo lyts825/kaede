@@ -1,193 +1,193 @@
 format = 2
-manifest-sha256 = 'cac032c5332b807aed8b923150da170530571ed23ee0071023ebd61026ed6382'
+manifest-sha256 = 'cedbb30a1e70f05b92a65100c8d0cfe5932e1f920ba067f9db29285f5cf08824'
 
 [[registry]]
-name = 'cpx'
-snapshot-sha256 = '85c2afae1e2688b6b794c64854fc88e0a6561e58a83a08ba00c933175f9d0093'
+name = 'kaede'
+snapshot-sha256 = '1ad001fd4745a8a6c5bbe68374d302b7b322fba110cbb3727587c568370289e6'
 kind = 'sparse'
 
 [[package]]
-id = 'cpx/algo@0.1.0#1'
-archive-sha256 = '48b09e6708fd9f3362d10c172d8757ee31090f53f0e95f587de75612447b0d7b'
-source-tree-sha256 = '57cbc2306b55d716d06cbdf3cd66e677f56c9c18d64f9e87a33e33064493ca16'
-port-tree-sha256 = '950c633f940243da6ec0b0c6dea4fa0af3daa4c36d286698223fe41c488418d9'
-port-archive-sha256 = 'f0930f93c2386f11bc1670bc0ab4445a74ec47b684902e21ca5e5ab35f3dd552'
+id = 'kaede/algo@0.1.0#1'
+archive-sha256 = '28aeebec7d57db64ad228011bc53707ebaae6edfe3b1e4cb6459460ccbcd1a01'
+source-tree-sha256 = 'd5e6b92877348aea020b155124db9d30a3c8ab60a0c6fc647eba094c2a6ed490'
+port-tree-sha256 = '739fa91855f6215f77e89501daac90613b945dc9ea7eef707956f316ea1191f9'
+port-archive-sha256 = '5344b660cf4e1003488527341ba94e2124392d4cadcfe9e716c4b2834765ec15'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/algorithms@0.2.0#1'
-archive-sha256 = '417fe782e2ea9c40e1c4af7e5394da31be2c435527f0433b1274de0445009f8f'
-source-tree-sha256 = 'bc705c084991e01850773793135db494b07ef7f37722e44b49bc51b53365bbd7'
-port-tree-sha256 = 'fd4cb1d03673f402150da63996a8768ff71971706c550511c1a27cb8f91f04e8'
-port-archive-sha256 = '646ec854debafed4c23cbe0c4bdb68709630bd7f82796ed60b7e857d2c137326'
+id = 'kaede/algorithms@0.2.0#1'
+archive-sha256 = 'ea8072fd0da78aadb2da94ad68068631a3e65db30940a69b8a2840401d412fbf'
+source-tree-sha256 = '2b78b92c49d4f36ff0362901c899a1b0b1b37c41a2650303bca29a989de3e9b4'
+port-tree-sha256 = 'c7ebac12d494e8bd9bbd4584717bc6cd254710c8e52285eb3e5eb013260ac86e'
+port-archive-sha256 = 'dd039aa256c77b6c63952e54f33d2a9b9e9b7f5ab51542528514dfff4e5ba831'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/args@0.1.0#2'
-archive-sha256 = '3a3b61730753bbdf522e212bc77960369a81a9fa7e9982eff6eb082191ab3e3f'
-source-tree-sha256 = 'ac16487511a9420589c838ad8f4ba7d5999f87ea476b0ecfe2240e9059283fae'
-port-tree-sha256 = 'b72f37dfee79efa2b831a9614f131863d58a4bd0371e4d670c915d650e092469'
-port-archive-sha256 = '9ce490e1547691418d4944265bfb93df19fcb87ac9194ff472dffc3e013b9475'
+id = 'kaede/args@0.1.0#2'
+archive-sha256 = '43a240520db7e0bd8c970665a77f3f90f53dba9913a6f55b6f7de5c1d1b0e53a'
+source-tree-sha256 = '70e9b65c9180e33a5133205582cfb4fab87ea74e9875fcc5a7be0020da9d0473'
+port-tree-sha256 = '8aa3a7e0c9a4b4c0df39d9f8e851dca52848e67bf123df249f15f18d150d2f51'
+port-archive-sha256 = 'aea543f00ef249730589fbd7efc8d83e61e26b765b4fcbbc89ad087d03c411ae'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/assignment@0.1.0#1'
-archive-sha256 = '9a3b5043d5d4cc5b329121eec5265876494f2d417f1ac341f0e94483dcd8c41c'
-source-tree-sha256 = '7ad97396bce31d63a822524a268d88ce3a2d02810aa0d1827c3daaff283a77d6'
-port-tree-sha256 = '4db77460531efa9d91ac49f8409fcdbb0159635dce9fb452d3dcbe4e714acf50'
-port-archive-sha256 = 'e230f84b804332a8f9f0f8fd3e38064bad1882924ea59c6dd1eaa5cd5140fe6f'
+id = 'kaede/assignment@0.1.0#1'
+archive-sha256 = '3ee36ab2910a630702bd8b8bf7a6eff9ef1d90f0873c04ccae6ae7e33bbbc644'
+source-tree-sha256 = 'a321d1156f5959b874f6dc21638a66e21f7d274cba1d087d64185de1558dbbd8'
+port-tree-sha256 = 'd6f9866eba98a8269bb1c95a1d330f63d8469e67a411cb09be32f0656eeddd1d'
+port-archive-sha256 = '52827954614a4f785759935b5f90a06df1353989b1585e80961975371a4c30ec'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/bits@0.1.0#1'
-archive-sha256 = '2db04bb82f7ab348109954518732d92ea7c5311f6ec4f651d15c827d7774ec19'
-source-tree-sha256 = 'eb22aa0fdd5cf4ded2c067acd3f9af70c6bf3bf61a40dff8b505761a376ccf2e'
-port-tree-sha256 = '1bbeb3230c2bcf0dc65e3122e8c8681ebe9a889b4a0a61a31e6cb7158f6e65ba'
-port-archive-sha256 = '2582102655a99d8863d5aa9286fca28341fc1df09af74e63b10081df2e1e151a'
+id = 'kaede/bits@0.1.0#1'
+archive-sha256 = 'a5b0a5ac957403c36b578cc9f16b6de72ce4c1e8359f2f4c9d3955a4baebe953'
+source-tree-sha256 = 'fadf2fa19ae4604268479462d4c2d61a0bbdade2d9db811bf531fff83e18a9c5'
+port-tree-sha256 = 'a2d68ee91f54260851b3ca76f92f66b2e7b1a3f25dc2e8c60669c747d5fe80a7'
+port-archive-sha256 = '0a12c5fe0f850db97eb1b0bf06e6bdba237d41cf79aac0ba56fd2ac556d553fb'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/collections@0.1.0#1'
-archive-sha256 = '1fdd70fc5fc67e204034ad000ef8381d8ad5c3f66bffe4b47abe3e52668eb06b'
-source-tree-sha256 = '26aeb9ad2871b4a4a2b284ec164213bfae0301a640c1061f37f5c03e1ca9253c'
-port-tree-sha256 = '1c396a52c7899b4327ce41244deac67a93babe3fe85ffa8f2c2d8accaac2fbc0'
-port-archive-sha256 = '7365c6e2e7117954c4227053f11cfa345c20e70290fd76703cffde740a7dbe48'
+id = 'kaede/collections@0.1.0#1'
+archive-sha256 = 'b484345ac29146725bee478f51d397c80e6aabe819a2ea5f56ca338bbdf5dd2e'
+source-tree-sha256 = '3fe23e0edeed9b565fddfff45e2081bfe3c31966eb22f1580609502aeed733db'
+port-tree-sha256 = '096aab4e500ce61149dfe23bb9d8ed0a38fb51fe45ee6fac5f2fc86fd62ac3d2'
+port-archive-sha256 = '28074d344fe26cc0528af788827ea6feb72177f835f5dfddd62b7bff08cfafaf'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/combinatorics@0.1.0#1'
-archive-sha256 = '239b8ff9316c12e65f0ab73220177ea535261dd206c318fc433b1666b2096c22'
-source-tree-sha256 = 'd4a3f36b8c1120d9f63a787191a84940b31ec31ad08593a94acd356aae988e41'
-port-tree-sha256 = 'a0d9bbfe07488a69450dfae7b87c8e99469e0c23f8744d6ec1cba9a6649d251e'
-port-archive-sha256 = '3539a21e231f964c15c5e00856cac417c645f1a4c68876078ca9ce3f65f426b7'
+id = 'kaede/combinatorics@0.1.0#1'
+archive-sha256 = '4cccca57ba680021891a5c1c5bf816cd59cb942a7dcbbc64bd9b549a9c2fb489'
+source-tree-sha256 = 'd7bff0d71d6d3b5a19be77fec8313fbabe617cca8e29f4ad6af1b040b044b20a'
+port-tree-sha256 = '009d8f38268f47b39a55dcfb6359200fea04032390d660684b37eb2335258daf'
+port-archive-sha256 = 'bb730baee156e66f46a9146951d6faaae4feb82cf1a2aefc899d56572b3f737a'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/connectivity@0.1.0#1'
-archive-sha256 = 'd81154f395c51a2c3a15cc16aef41df6aa42833cb6fa285618a9a7a09b510484'
-source-tree-sha256 = '50d0b1562b2552fcefff031f09c1bca935cc6267c6cd4de9ae5b53f634bb017f'
-port-tree-sha256 = '51c82842d7787814b85466030c6e827107f74d5c231267330f22205d8971b26e'
-port-archive-sha256 = '816ed4acb6592c6280e607f43754a9e8678b88d860ce98c8d4b24f1616ef01f0'
+id = 'kaede/connectivity@0.1.0#1'
+archive-sha256 = '1664afe3140c1d6f916117460a7c04c895c12397246a9c9da0efca749ca3b61b'
+source-tree-sha256 = 'b6032993193c0c2a7d6ea4b66db098faf645140e3df46cb1fbadc87e60ec6713'
+port-tree-sha256 = '42932129658096674fcb6062986700742db6449281d8b56dfb32161d400c5660'
+port-archive-sha256 = 'c9f46992f04d20058604a2bc577818a084518e7f98b4bd05eaaecc451bcc154a'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/core@0.1.0#1'
-archive-sha256 = 'deb3522a67ca00a52d510682a748b22410e669ec6c7b7745189ae0700ffee024'
-source-tree-sha256 = 'cb5f5dc173fec7f7b6b652979468a78bd7216e7e134f25e3e442f8df38c822d7'
-port-tree-sha256 = '5386cc1895d8304d3683bfa492773b97325db9423c94a58f98cbf766ab935c94'
-port-archive-sha256 = 'c0d7a4ea526e465510e7e0ccef25ef0072d21f788ea7614e4b1ca357fbb4dd09'
+id = 'kaede/core@0.1.0#1'
+archive-sha256 = '86ed6bb81a2578b81877a0232f0d92c087bcbf548fe1e0e7b9046e365b46a05e'
+source-tree-sha256 = '28b1bffb887770d3884a77bafb714b7699736ced3c106168f88fd48320a451a1'
+port-tree-sha256 = '293d7d32ce5defcb03910ff34ff62eb625492625fa4f6681f3baf92765549def'
+port-archive-sha256 = '0e87986437b005162d6e9dc1a527fa93ba2d87d674679c711de7188977b2717c'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/dp@0.1.0#1'
-archive-sha256 = 'b1459996502d050573665cfaa26438bd5f1fbea928b1a08f5f2a2a75fc04bdce'
-source-tree-sha256 = 'ba79b1506122e5a50ac05eef5457ab85419d0dad7cc737e89cc5c48ed0776acd'
-port-tree-sha256 = '961eba342eb12c40ce403978c052e2d024379b744c6f0f7ced65a39334763029'
-port-archive-sha256 = 'b1b1805127f7e2461d96a376d072933b6647f62b8206ca7a79d6e2afa908e6cf'
+id = 'kaede/dp@0.1.0#1'
+archive-sha256 = '61d77fc5beca5ee07ef32e6dfe1026ca923de29b29a9196ddc942d4948e31ada'
+source-tree-sha256 = '5eefd7aea00b3f3d75147b0860589cde4c5f4e096ff11a1b72b814eaf64d513e'
+port-tree-sha256 = 'de1da67ecb2f2aebd33b4ad1542578c13db2f4861442851dc6ef8cf5bd5563e6'
+port-archive-sha256 = 'bd9cd01f8cb2db286aecc45569ac429c8279b1bfa096869ed9ca57ed40274eb2'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/ds@0.1.0#1'
-archive-sha256 = '4bcca6ef2484a7cf1dd0bd26aef8864daa7ea60d30145e84e23ce5506d50bb64'
-source-tree-sha256 = '4fed6662443a84d4cd388853ec24e7d5b8c8bc4b254f2e1604a37837c1644b49'
-port-tree-sha256 = '40063aaae86acd972c59c2c371eb2636305c23e24f5f11e8dc718e7548272202'
-port-archive-sha256 = '92e4229282f3371d4569a63a2ecce167390c3daf0fc0824f94a6bcbb456abd86'
+id = 'kaede/ds@0.1.0#1'
+archive-sha256 = '44e33860d0dd5d5e8e595e9f8c3fa59768c6cb9cd58808c317d17b210b25f842'
+source-tree-sha256 = '2c36a9462bd874dc20877a4eba00bc73fbada7b5bf723e8eec4724c6db38c1a3'
+port-tree-sha256 = '50ec062dd53886704a29da1e22ecd19f63b28f486b8c647d53cf6f675431bf88'
+port-archive-sha256 = '4465ed9773e34cc990230c226e7c90850250723dfa9d58683792193a8250d76a'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/geometry@0.1.0#1'
-archive-sha256 = '9ac142d12f4bedd7b698e9706e5968401730b395cf4fa2c0f11cbe9e2112e7b0'
-source-tree-sha256 = '9f77e8870ddb96399d824b988d1cd5682c5ad65b511294937c4047a5c52f7bfc'
-port-tree-sha256 = 'bb2e4734a83d1204553c5b4f6c8b50755ae29688b5a0da4e0df108a20ef34a96'
-port-archive-sha256 = 'c5f9123d0ace2abb64fe9c36a822697b642c380258c71a2ec47912dce955e59d'
+id = 'kaede/geometry@0.1.0#1'
+archive-sha256 = '4e4d2b6da6c9dfb06831158d39626424660b75ccd8853a696f1ec659eee094a4'
+source-tree-sha256 = '1f67ae175792b1dfc56878aea4eeb80c36527741e4a90ba8736a9b9dc91909b6'
+port-tree-sha256 = '2aa0187421b7881bf9e49fe1a2cb71fc941f1c9adee5faf6c227d518018c78e1'
+port-archive-sha256 = '9ef8cb8c3df45fc388b4a61eea53be80bc6f25c820f7cc4b5cc915d82c0cd51f'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/graph@0.1.0#1'
-archive-sha256 = '744b3687a7f59a99ca00e9fdf42f3c462b5f25c7b6c4335c740da73bfc6e5101'
-source-tree-sha256 = '63853405e8c452f235909e6d4f8f5def98d5ac679bb2590aef29fd297e4f388d'
-port-tree-sha256 = '4b51c77aec685512953f328270567b0f1bc32122f9b438c5e1c459fdb67eb531'
-port-archive-sha256 = 'e54202e4a1b82c06c85b4f8f9ebce95eef4094de21b58234cee62502ec8fdda3'
+id = 'kaede/graph@0.1.0#1'
+archive-sha256 = 'fb7af6c74454a1e5860fad12fc276bc7c0f206a7390973cd6692e1c381822dbb'
+source-tree-sha256 = 'e89be367096941d3e82f571822f84a4eb39080f2796f5e24842bfc397f2364fc'
+port-tree-sha256 = '434c2cc38025cac2133673c6bbd48c76e12ede078efa8d2154b35b38706de28d'
+port-archive-sha256 = 'f21c8bb31003e0914ab7367555c649a0b7027ea0a701c71047d768602e80c79a'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/grid@0.1.0#1'
-archive-sha256 = '489c378126c1484a8b7583fe3ff15097276c4c583ef0fcc8168932b6763d3d35'
-source-tree-sha256 = 'c0e04263aee050a390c402732be5308ad9da1dc9649c60482e0bab11e5f623d4'
-port-tree-sha256 = 'e1f9b7c84b43f3cf2d64c40772850dcc6046be2b76074740b9af16028ece17a5'
-port-archive-sha256 = 'f49bcf6fc3f1a7ccc1a5179a94894ec6a885248a7f25d40c534e4be07355209d'
+id = 'kaede/grid@0.1.0#1'
+archive-sha256 = '7b97a6174e3d40ce766516f15e905dc1945034e565ca3f68954e2775effd42f1'
+source-tree-sha256 = '80b48986d726a30945b791ab0cbb7dafcd59074acf5462a90d3a606ceccc188c'
+port-tree-sha256 = '23533abcdbfdda9f38514b5d433383b13b46ba893564e07b29a05eae3146c28d'
+port-archive-sha256 = 'bc581df6f9133fffe9c1ef5c244a4408ae51e02f53419d763b70cc2c708aacaf'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/interval@0.1.0#1'
-archive-sha256 = 'b5c3a367c5fca5a1752063f6a0c10d77136071e18e15a42503f6014525bf2ddf'
-source-tree-sha256 = '3a4d9af805f3bea3dab156e6f278da67c00e97ed2fafb994abb8ea9aa27aa8e0'
-port-tree-sha256 = '474627cc1cb53946f5f17fb501ec0e86de60a3a685d10da3bbc83b012637a82f'
-port-archive-sha256 = '388f599db56b5e1fef9d28cfb28fdb857efe3dc7863cbeb7e0b9c97e742e051f'
+id = 'kaede/interval@0.1.0#1'
+archive-sha256 = 'c281a0a82f505ec41b94a5b3ffc353d592f120041b0ef38e04018c9097aac5a6'
+source-tree-sha256 = 'fd15a398b8b3f834baf940f13d49ddf94a472945e3b71696d9007bde90e0bbfc'
+port-tree-sha256 = 'd78a84bed1d719bdabe3165aed39f80821e3f7ec36bec403c1211cadea9d7313'
+port-archive-sha256 = '958f97e771ee7d18ea514401f4bd9d3d822db3e5156edfda4810d46ea7651fa9'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/match@0.1.0#1'
-archive-sha256 = '706e1ce01f16967a0ae271bcee8404cda200683861d72389d7312eede4492bf9'
-source-tree-sha256 = 'e398092d0c01abf935fe92f3f4fdaeed582634c24c2219fdfa32de270fbd5990'
-port-tree-sha256 = '019868053411b90651c798557ac2b6dfab2239f5b201eb16172b2c327928af89'
-port-archive-sha256 = '950134ba46887c3225bad81a22ae107ff3af31d2b88e9a28a937ea3b45581d8f'
+id = 'kaede/match@0.1.0#1'
+archive-sha256 = 'ae8a9a469628aa8fc2e61d7f4b6c1487af3eb089bbbb0b4dab9c37881d732f2e'
+source-tree-sha256 = '4e599eef91f18c8dd4be42fc71cf9f05c62a7595d7c0a0ac1f5340648f8a1764'
+port-tree-sha256 = 'b9ad3293b5962ed7fb6efe2bee926b6feea5fa0f9a255ce7a5044c798c1c610d'
+port-archive-sha256 = '7417195970a02e58cb3f9db0caee12921f2b946c94bf5b4ee7bed3d0665a6bc1'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/number@0.1.0#1'
-archive-sha256 = '912b451a15aec706c0a574d9ae3fc14e28f9c8da5f4400a56792a4fe92894038'
-source-tree-sha256 = 'ed8067c85cc280c68f223c62d0a810650e1fe0bfeee68d752f9e30fe4e4275d0'
-port-tree-sha256 = '7ab9bd43c447c478c1a6569e72f480795d510b319811c0f580c15a93f5db6ac8'
-port-archive-sha256 = 'd940548ea8ee415e7301cb8c24776b4d408a164257c547ce12f4043cdcfe4c15'
+id = 'kaede/number@0.1.0#1'
+archive-sha256 = 'fbace925020092538d9a59ed53511b181e61ebe2692fb7a764c2e49cf0c8b154'
+source-tree-sha256 = '76d85fe179a9d3b7565bee6ab614959a9ef8031c11e43aeb9a930db977f233be'
+port-tree-sha256 = '886d85fa5c54c21bc198ce26ee498e9dcd2afd4af5b4c8dd8f8a3d733b388d0d'
+port-archive-sha256 = '56ca86c23397ac181b18d31fc3e4ff224991f7da91dd495fdf5da1d89c6463b8'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/range@0.1.0#1'
-archive-sha256 = 'be77b0a0dfee353c5fb66169fe83df8611751e1242bd8e30063eaae7539aa497'
-source-tree-sha256 = '4ab14130a75768e91af8f8f69a2300f2172b271d407c44646a8ace4b1c922930'
-port-tree-sha256 = '4da88c9a346e7b0ef5231e3c965c52ea32cdd01a4808d27cc02372cb9ca1884d'
-port-archive-sha256 = '007ae9050d6d54426c3be2670156e06ef83e621d41372e39881ba8d0a1b00e9c'
+id = 'kaede/range@0.1.0#1'
+archive-sha256 = '91029b1bdd3a1d80d7bfc08623d3ccc9191d22226c41720b2212d4cda87b7222'
+source-tree-sha256 = 'f9aae2cef69e69728a27719d2c3d78616da6e383155d64590184ba411e37ebea'
+port-tree-sha256 = '947f247fee0520ca373309eda577f2294d82f03f50f0406322998015b6f19f0c'
+port-archive-sha256 = '57fb682a79bd4f3f06674d27243d3f3e8b5ca4164f363fa5be7bad4849c1460e'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/spatial@0.1.0#1'
-archive-sha256 = 'ed540a091ab4efb8776c1803e35f915cc45283afb715f4054734434c055981e2'
-source-tree-sha256 = 'c547766aec407a88e025e8bdae7078d4c811025d1091281d630f87ce379bca27'
-port-tree-sha256 = '475090acf0b3d7e9c63b6c534661e82f6ae990bc50174b67d936a6530b0ba70c'
-port-archive-sha256 = '37e64e650b93591718a636b5a3d9b01ac8148071c757fd48585b48f8e426db9a'
+id = 'kaede/spatial@0.1.0#1'
+archive-sha256 = 'bf01c99cd597b4be9a482f73b978754997a613eb4239fe92f2032ab55b4278b5'
+source-tree-sha256 = '3ca3ec8d012705780ca0975e73dab721536c574e69855ebac32b35892884dc21'
+port-tree-sha256 = '3b93dfe17176c69cf2dd2930764f4850ed36c3a2747461c4c3af91fed624dad7'
+port-archive-sha256 = '59502abb003ce2f89aa8c1ccceb0bc348ff899a2d796399e24b0e5fea5f02bec'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/stats@0.1.0#1'
-archive-sha256 = '0e45417a36c47ec4cc5db250a61b1cb8646449102e246d0b22788e7586e692ed'
-source-tree-sha256 = '44e625f212ea94cb015dd3dd4de08f5b320eac9a25130ffb66cb8155a3de10b0'
-port-tree-sha256 = '9d40758833fa54a8f2f570ce98e498fb656cc2332e11a28f71b643fbc804265b'
-port-archive-sha256 = '1035ca0531ef3c23581e0a2bd571f1c7f87093e2f0ac46e450b6d70e51a72b7f'
+id = 'kaede/stats@0.1.0#1'
+archive-sha256 = 'b62e71955eff6801a4974261a251a6b0df6aafa6f22a2202d1bfbe2d2c182445'
+source-tree-sha256 = '08017101f97c6f009d38b9dfa8179531bb6ac53156cc18220fb98e56296133aa'
+port-tree-sha256 = '27a2984a5f4708ed492759d5e962b17049bb6c455333ef96fdbba08e865a6247'
+port-archive-sha256 = '5db655818d0ba717dfa359b643d43bf9071bb64a911f334def032b5fbf0cead6'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/stream@0.1.0#1'
-archive-sha256 = '4af20228caac4023159cf6b43febafe787ed10b83c5d7594d43ddfd60e967370'
-source-tree-sha256 = 'c6ce4df94418a87704975cf26867e24d3a4d31a567a61b42304cf5194fb71e31'
-port-tree-sha256 = 'f24f896b11acc4235c255c3b92b8cd97b1b3ccd81d3dc07f44e5807d741fd0ed'
-port-archive-sha256 = '15e06e6b0a61ee20621f98b256ff5587bec0e2d769f568cb8464ec33146397cc'
+id = 'kaede/stream@0.1.0#1'
+archive-sha256 = '80179550e7f2e958535a8cb3f740ae1af2c6769531d0732a5ccfbc15b99bac16'
+source-tree-sha256 = '033be758695e3618a69db0ceb09528fe75fad2fa234d32342b87f7c6808d37b8'
+port-tree-sha256 = '6eb150578df647aa8cb3cb038ab2ff19b7395f8f2d8b9a4ad1a9cb167a99180e'
+port-archive-sha256 = '356cd280ebd528408e9cc134b50dc738e81b5e43569eb280792ea8542ad75343'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/suffix@0.1.0#1'
-archive-sha256 = '9d00e5fa6204970e88d830000874756926d89337cd4c568f09a651284a20010c'
-source-tree-sha256 = 'cd8a9e5ba516b64bde302f59050284b528deb91e824cdfe9943b566ebacbc3af'
-port-tree-sha256 = '4b4cfb71b7fa0ef71ff7d02f68e128ba06f4d3bbb1776acbafad64ef5f5b0d9c'
-port-archive-sha256 = 'e551a72abeab37cbf5312c7caa84ba860ea16b484878a8b738b3534ddef59999'
+id = 'kaede/suffix@0.1.0#1'
+archive-sha256 = '16d785fc9ce59fbfab0655bbceaf1b61f4545832f55287e6760653daf8ebfe09'
+source-tree-sha256 = '9ddc7de0506b6c54a9f120dc235c5853e62e56caaf98d0ad2cce14ffe0d6ba44'
+port-tree-sha256 = '7f290bef028e7b71914bd435b688f78e22f8a14350529f246e1531d91087f886'
+port-archive-sha256 = '0421ebe73577bf1ca29adcf23dcbf10d3e00b2e096627d4dcd0346afd20276cb'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/tree@0.1.0#1'
-archive-sha256 = '87b9ebf0a22cfa9fbf9043c1cf1fc8d6bb3b4396ba9b1136170e786078c23ccf'
-source-tree-sha256 = '09649ff05c67e06b791789b324394e402ecca241347e3b4f057383d7bd47b7cd'
-port-tree-sha256 = '61ddaca94213660fb9917789578285f3c88b1a4e95e876723d889428d7da8405'
-port-archive-sha256 = '9e6892663d36cd1449a196c9a315c9eb41e19ca7805eb27abf5d77495a685d5b'
+id = 'kaede/tree@0.1.0#1'
+archive-sha256 = '51ff3064144e003b60219049289670781ef1ee01fddd53963490667ee011e493'
+source-tree-sha256 = '4aafc1df050bb785b89dcf0fa962d5cce29362bb4583a104e974c3d959b5e433'
+port-tree-sha256 = 'bab042212fa88121e729977a2969d8918b15ebb33d6062688fcc91a62a8e26f9'
+port-archive-sha256 = '74b2e47ffba6a45dd21d3440d454aaa2c241521a92223cf4acd6537e76b2b6bd'
 patch-sha256 = []
 
 [[solution]]
@@ -198,8 +198,8 @@ root-features = []
 selector-sha256 = '5275713ee49e500f7c0111cb0a641bf80e7e0d7c5774e270c986f7723635df4e'
 
 [[solution.edge]]
-from = 'cpx/algo@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/algo@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -207,8 +207,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/algo@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/algo@0.1.0#1'
 name = 'algo'
 context = 'target'
 public = true
@@ -216,8 +216,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/assignment@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/assignment@0.1.0#1'
 name = 'assignment'
 context = 'target'
 public = true
@@ -225,8 +225,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/bits@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/bits@0.1.0#1'
 name = 'bits'
 context = 'target'
 public = true
@@ -234,8 +234,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/collections@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/collections@0.1.0#1'
 name = 'collections'
 context = 'target'
 public = true
@@ -243,8 +243,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/combinatorics@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/combinatorics@0.1.0#1'
 name = 'combinatorics'
 context = 'target'
 public = true
@@ -252,8 +252,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/connectivity@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/connectivity@0.1.0#1'
 name = 'connectivity'
 context = 'target'
 public = true
@@ -261,8 +261,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/dp@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/dp@0.1.0#1'
 name = 'dp'
 context = 'target'
 public = true
@@ -270,8 +270,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/ds@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/ds@0.1.0#1'
 name = 'ds'
 context = 'target'
 public = true
@@ -279,8 +279,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/geometry@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/geometry@0.1.0#1'
 name = 'geometry'
 context = 'target'
 public = true
@@ -288,8 +288,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/graph@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/graph@0.1.0#1'
 name = 'graph'
 context = 'target'
 public = true
@@ -297,8 +297,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/grid@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/grid@0.1.0#1'
 name = 'grid'
 context = 'target'
 public = true
@@ -306,8 +306,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/interval@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/interval@0.1.0#1'
 name = 'interval'
 context = 'target'
 public = true
@@ -315,8 +315,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/match@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/match@0.1.0#1'
 name = 'match'
 context = 'target'
 public = true
@@ -324,8 +324,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/number@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/number@0.1.0#1'
 name = 'number'
 context = 'target'
 public = true
@@ -333,8 +333,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/range@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/range@0.1.0#1'
 name = 'range'
 context = 'target'
 public = true
@@ -342,8 +342,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/spatial@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/spatial@0.1.0#1'
 name = 'spatial'
 context = 'target'
 public = true
@@ -351,8 +351,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/stats@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/stats@0.1.0#1'
 name = 'stats'
 context = 'target'
 public = true
@@ -360,8 +360,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/stream@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/stream@0.1.0#1'
 name = 'stream'
 context = 'target'
 public = true
@@ -369,8 +369,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/suffix@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/suffix@0.1.0#1'
 name = 'suffix'
 context = 'target'
 public = true
@@ -378,8 +378,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/algorithms@0.2.0#1'
-to = 'cpx/tree@0.1.0#1'
+from = 'kaede/algorithms@0.2.0#1'
+to = 'kaede/tree@0.1.0#1'
 name = 'tree'
 context = 'target'
 public = true
@@ -387,8 +387,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/args@0.1.0#2'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/args@0.1.0#2'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -396,8 +396,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/assignment@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/assignment@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -405,8 +405,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/assignment@0.1.0#1'
-to = 'cpx/number@0.1.0#1'
+from = 'kaede/assignment@0.1.0#1'
+to = 'kaede/number@0.1.0#1'
 name = 'number'
 context = 'target'
 public = true
@@ -414,8 +414,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/bits@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/bits@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -423,8 +423,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/collections@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/collections@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -432,8 +432,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/combinatorics@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/combinatorics@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -441,8 +441,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/combinatorics@0.1.0#1'
-to = 'cpx/number@0.1.0#1'
+from = 'kaede/combinatorics@0.1.0#1'
+to = 'kaede/number@0.1.0#1'
 name = 'number'
 context = 'target'
 public = true
@@ -450,8 +450,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/connectivity@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/connectivity@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -459,8 +459,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/connectivity@0.1.0#1'
-to = 'cpx/graph@0.1.0#1'
+from = 'kaede/connectivity@0.1.0#1'
+to = 'kaede/graph@0.1.0#1'
 name = 'graph'
 context = 'target'
 public = true
@@ -468,8 +468,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/dp@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/dp@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -477,8 +477,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/dp@0.1.0#1'
-to = 'cpx/number@0.1.0#1'
+from = 'kaede/dp@0.1.0#1'
+to = 'kaede/number@0.1.0#1'
 name = 'number'
 context = 'target'
 public = true
@@ -486,8 +486,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/ds@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/ds@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -495,8 +495,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/geometry@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/geometry@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -504,8 +504,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/graph@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/graph@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -513,8 +513,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/graph@0.1.0#1'
-to = 'cpx/ds@0.1.0#1'
+from = 'kaede/graph@0.1.0#1'
+to = 'kaede/ds@0.1.0#1'
 name = 'ds'
 context = 'target'
 public = true
@@ -522,8 +522,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/graph@0.1.0#1'
-to = 'cpx/number@0.1.0#1'
+from = 'kaede/graph@0.1.0#1'
+to = 'kaede/number@0.1.0#1'
 name = 'number'
 context = 'target'
 public = true
@@ -531,8 +531,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/grid@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/grid@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -540,8 +540,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/grid@0.1.0#1'
-to = 'cpx/ds@0.1.0#1'
+from = 'kaede/grid@0.1.0#1'
+to = 'kaede/ds@0.1.0#1'
 name = 'ds'
 context = 'target'
 public = true
@@ -549,8 +549,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/interval@0.1.0#1'
-to = 'cpx/algo@0.1.0#1'
+from = 'kaede/interval@0.1.0#1'
+to = 'kaede/algo@0.1.0#1'
 name = 'algo'
 context = 'target'
 public = true
@@ -558,8 +558,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/interval@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/interval@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -567,8 +567,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/interval@0.1.0#1'
-to = 'cpx/number@0.1.0#1'
+from = 'kaede/interval@0.1.0#1'
+to = 'kaede/number@0.1.0#1'
 name = 'number'
 context = 'target'
 public = true
@@ -576,8 +576,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/match@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/match@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -585,8 +585,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/number@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/number@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -594,8 +594,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/range@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/range@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -603,8 +603,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/range@0.1.0#1'
-to = 'cpx/number@0.1.0#1'
+from = 'kaede/range@0.1.0#1'
+to = 'kaede/number@0.1.0#1'
 name = 'number'
 context = 'target'
 public = true
@@ -612,8 +612,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/spatial@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/spatial@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -621,8 +621,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/spatial@0.1.0#1'
-to = 'cpx/geometry@0.1.0#1'
+from = 'kaede/spatial@0.1.0#1'
+to = 'kaede/geometry@0.1.0#1'
 name = 'geometry'
 context = 'target'
 public = true
@@ -630,8 +630,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/stats@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/stats@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -639,8 +639,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/stream@0.1.0#1'
-to = 'cpx/bits@0.1.0#1'
+from = 'kaede/stream@0.1.0#1'
+to = 'kaede/bits@0.1.0#1'
 name = 'bits'
 context = 'target'
 public = true
@@ -648,8 +648,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/stream@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/stream@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -657,8 +657,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/suffix@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/suffix@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -666,8 +666,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/tree@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/tree@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -676,7 +676,7 @@ request = '=0.1.0'
 
 [[solution.edge]]
 from = 'workspace:algokit'
-to = 'cpx/algorithms@0.2.0#1'
+to = 'kaede/algorithms@0.2.0#1'
 name = 'algorithms'
 context = 'target'
 public = false
@@ -685,7 +685,7 @@ request = '^0.2.0'
 
 [[solution.edge]]
 from = 'workspace:algokit'
-to = 'cpx/args@0.1.0#2'
+to = 'kaede/args@0.1.0#2'
 name = 'args'
 context = 'target'
 public = false

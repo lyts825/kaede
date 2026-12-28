@@ -18,16 +18,16 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "89da1a88c17ea5e9c2ffecb95aae547bc6dc023333b42c69ffc87b3325f7d4e4"
-tree-sha256 = "b38bc5faf2e82e54d03e4d11f47eaf647b4839d21820ef075b2b0c215b7b6709"
+sha256 = "d1574fea0bc2084b07ae2b76385b5ffcd3cd27b0ffee45bb8ddb0c5d42cb1442"
+tree-sha256 = "5f4567359c06a63e531e3e3e48ee3ae7e9c898da7859c3bbd5439b54ba809e3f"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-graph = { registry = "cpx", version = "=0.1.0", public = true }
-totals = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+graph = { registry = "kaede", version = "=0.1.0", public = true }
+totals = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "constraints"
@@ -36,6 +36,6 @@ public-headers = ["include"]
 dependencies = ["core", "graph", "totals"]
 
 [targets.export]
-cmake-package = "cpx_constraints"
-cmake-targets = ["cpx_constraints::constraints"]
-pkg-config = ["cpx-constraints"]
+cmake-package = "kaede_constraints"
+cmake-targets = ["kaede_constraints::constraints"]
+pkg-config = ["kaede-constraints"]

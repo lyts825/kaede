@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "54f677c556b6268c0a4fb263c871dd75e002b992d8b6f4b8ef2759f6ebac9c43"
-tree-sha256 = "2e86e57dce5f2939fd9e5d8b3ba5462ae85c301ee12fe2c6d2832e1905642f07"
+sha256 = "d7eac6b89e20a763a51f4cc7275e7d90620fd1eeda36330acdff4718ccf3a9b8"
+tree-sha256 = "ca473efd3704affe613e56ec744cccc1817e3160bed9e91bb0355aecc93886b9"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "ip"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_ip"
-cmake-targets = ["cpx_ip::ip"]
-pkg-config = ["cpx-ip"]
+cmake-package = "kaede_ip"
+cmake-targets = ["kaede_ip::ip"]
+pkg-config = ["kaede-ip"]

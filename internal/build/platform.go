@@ -1,3 +1,7 @@
+// 本文件实现跨平台编译与链接参数构造、运行库选择、系统库解析、隔离工具环境及 IDE 命令行映射。
+// This file implements cross-platform compile/link flag construction, runtime selection,
+// system library resolution, isolated tool environments, and IDE command mapping.
+
 package build
 
 import (
@@ -14,15 +18,19 @@ import (
 )
 
 // windowsASanDLL 指定 Windows 上 AddressSanitizer 使用的动态运行库名，供构建和分发时定位配套 DLL。
+// windowsASanDLL names the AddressSanitizer dynamic runtime library on Windows for build and distribution lookup.
 const windowsASanDLL = "libclang_rt.asan_dynamic-x86_64.dll"
 
 // compileFlags 根据源文件后缀选取编译语言，真实任务与 IDE 共用同一套目标配置。
+// compileFlags selects the source language from the file extension so real builds and IDE metadata share one target configuration.
 func compileFlags(opt Options, p *plan, u *unit, source string, forIDE bool) (string, []string) {
 	return compileLanguageFlags(opt, p, u, source, sourceLanguage(source), forIDE)
 }
 
 // compileLanguageFlags 以驱动默认参数为基础，依次合并语言标准、目标特性、优化和包含接口。
 // 生成预编译头时保留驱动的 -header 模式，其他参数仍按对应的 C 或 C++ 语言处理。
+// compileLanguageFlags layers language standard, target features, optimization, and include interfaces
+// onto the driver defaults, keeping the driver's -header mode for PCH while mapping other flags to C or C++.
 func compileLanguageFlags(opt Options, p *plan, u *unit, source, driverLanguage string, forIDE bool) (string, []string) {
 	language := strings.TrimSuffix(driverLanguage, "-header")
 	if opt.Tools.CL() {
@@ -36,6 +44,7 @@ func compileLanguageFlags(opt Options, p *plan, u *unit, source, driverLanguage 
 	optimization := cmp.Or(u.optimization, p.profile.Optimization)
 	cpu := cpuFlags(opt.Tools, p.profile.CPU)
 	// IDE 直接调用 Clang，需把 Zig 的目标和 CPU 选项转换成 Clang 可以识别的形式。
+	// IDE tooling invokes Clang directly, so translate Zig target and CPU options into Clang equivalents.
 	if forIDE && zig {
 		tool, prefix = zigIDECommand(opt.Tools, language, optimization)
 		if p.profile.CPU != "" && p.profile.CPU != "baseline" {
@@ -62,6 +71,8 @@ func compileLanguageFlags(opt Options, p *plan, u *unit, source, driverLanguage 
 		if u.cStandard != "" {
 			flags = append(flags, "-std="+u.cStandard)
 		}
+		// 启用 C ABI 校验的 C 单元强制包含生成的 ABI 声明头以在编译期比对签名。
+		// C units with C ABI verification force-include the generated header to check signatures at compile time.
 		if u.cABI != nil {
 			flags = append(flags, "-include", u.cABI.header)
 		}
@@ -79,12 +90,16 @@ func compileLanguageFlags(opt Options, p *plan, u *unit, source, driverLanguage 
 			flags = append(flags, "-fvisibility="+u.visibility)
 		}
 	}
+	// GCC 不识别 Clang 的 -gline-tables-only，映射为等价的 -g1。
+	// GCC does not accept Clang's -gline-tables-only, so map it to the equivalent -g1.
 	if opt.Tools.GCC() && u.debugInfo == "line-tables" {
 		flags = append(flags, "-g1")
 	} else if flag := debugFlag(u.debugInfo); flag != "" {
 		flags = append(flags, flag)
 	}
 	flags = append(flags, cpu...)
+	// Linux 目标非纯汇编单元统一启用 -fPIC，以便静态库也能链接进共享库或 PIE。
+	// Enable -fPIC uniformly for non-assembly Linux units so static archives can link into shared libraries or PIEs.
 	if language != "assembler" && model.OSForTarget(opt.Target) == "linux" {
 		flags = append(flags, "-fPIC")
 	}
@@ -96,6 +111,7 @@ func compileLanguageFlags(opt Options, p *plan, u *unit, source, driverLanguage 
 	if language != "assembler" {
 		if zig {
 			// Zig 会根据优化级别定义 NDEBUG。先清除默认值，再应用项目的断言策略和显式宏。
+			// Zig defines NDEBUG based on optimization level; clear it first before applying explicit project macros.
 			flags = append(flags, "-UNDEBUG")
 		}
 		for _, define := range inputs.defines {
@@ -110,6 +126,8 @@ func compileLanguageFlags(opt Options, p *plan, u *unit, source, driverLanguage 
 
 // sourceInterface 构造当前源文件的编译接口。合成源文件按宏名替换已有定义，
 // 返回值标明是否需要补充包目录。
+// sourceInterface builds the compile interface for source, overriding existing macros by name
+// for synthetic sources and reporting whether the package directory must be added via -iquote.
 func sourceInterface(u *unit, source string) (compilationInterface, bool) {
 	inputs := u.compilerInterface()
 	generated, synthetic := u.syntheticSources[source]
@@ -127,6 +145,7 @@ func sourceInterface(u *unit, source string) (compilationInterface, bool) {
 }
 
 // featureFlag 将三态特性转换为显式开启、显式关闭或沿用驱动默认值。
+// featureFlag converts a tri-state boolean into -f<feature>, -fno-<feature>, or the driver default.
 func featureFlag(flags []string, feature string, enabled *bool) []string {
 	if enabled == nil {
 		return flags
@@ -138,6 +157,8 @@ func featureFlag(flags []string, feature string, enabled *bool) []string {
 }
 
 // warningFlags 按警告级别累加诊断选项，是否将警告视作错误由单独的开关决定。
+// warningFlags accumulates diagnostic flags for the requested warning level,
+// with warnings-as-errors controlled separately.
 func warningFlags(mode string, errors *bool) []string {
 	var flags []string
 	switch mode {
@@ -157,16 +178,21 @@ func warningFlags(mode string, errors *bool) []string {
 }
 
 // scanFlags 为依赖扫描复制编译选项，独立控制扫描诊断的严重级别。
+// scanFlags clones compile flags for dependency scanning so diagnostic severity can be managed independently.
 func scanFlags(flags []string) []string {
 	// 即使正常编译关闭警告或把普通警告升级为错误，扫描仍需专门检查系统头里的易变宏。
+	// Strip -w and -Werror so scanning can always diagnose volatile date/time macros even in system headers.
 	return slices.DeleteFunc(slices.Clone(flags), func(flag string) bool { return flag == "-w" || flag == "-Werror" })
 }
 
 // sanitizerFlags 按工具链生成运行时检查选项。多项检查按名称排序，
 // 使等价选择得到一致的命令参数。
+// sanitizerFlags emits toolchain-specific sanitizer flags, sorting multiple sanitizers by name
+// for deterministic command lines.
 func sanitizerFlags(tools *toolchain.Tools, selected []string) []string {
 	if zigToolchain(tools) {
 		// Zig 默认在调试优化下启用 UBSan，这里显式设置以保持不同优化级别下的配置一致。
+		// Zig enables UBSan by default in debug builds; set it explicitly for consistency across optimization levels.
 		if len(selected) == 0 {
 			return []string{"-fno-sanitize=all"}
 		}
@@ -181,6 +207,7 @@ func sanitizerFlags(tools *toolchain.Tools, selected []string) []string {
 }
 
 // ltoFlags 把关闭、精简或完整链接时优化映射为 Clang 选项，未选择时沿用默认值。
+// ltoFlags maps none, thin, and full LTO modes to Clang flags, leaving the default when unset.
 func ltoFlags(mode string) []string {
 	switch mode {
 	case "none":
@@ -193,6 +220,7 @@ func ltoFlags(mode string) []string {
 }
 
 // driverLTO 对 GCC 的完整链接时优化使用其支持的无参数写法。
+// driverLTO uses GCC's argumentless -flto form for full link-time optimization.
 func driverLTO(t *toolchain.Tools, mode string) []string {
 	if t.GCC() && mode == "full" {
 		return []string{"-flto"}
@@ -201,6 +229,7 @@ func driverLTO(t *toolchain.Tools, mode string) []string {
 }
 
 // debugFlag 选择完整调试信息、仅行号表或显式关闭调试信息的参数。
+// debugFlag maps full, line-tables, and none debug-info levels to compiler flags.
 func debugFlag(level string) string {
 	switch level {
 	case "full":
@@ -215,6 +244,7 @@ func debugFlag(level string) string {
 }
 
 // cpuFlags 保留基线 CPU 的驱动默认值，按目标和本机 GNU 工具链选择架构或处理器参数。
+// cpuFlags keeps the driver default for baseline CPUs and chooses -march or -mcpu per target and host GNU toolchain.
 func cpuFlags(tools *toolchain.Tools, cpu string) []string {
 	if cpu == "" || cpu == "baseline" {
 		return nil
@@ -227,6 +257,8 @@ func cpuFlags(tools *toolchain.Tools, cpu string) []string {
 
 // outputNames 计算视图内的主产物与导入库相对路径。
 // Windows 共享库区分运行时 DLL 与供链接的库文件。
+// outputNames computes view-relative paths for the primary product and optional import library,
+// separating runtime DLLs from link-time import libraries on Windows.
 func outputNames(target string, u *unit) (main, importLib string) {
 	system := model.OSForTarget(target)
 	switch u.kind {
@@ -260,6 +292,8 @@ func outputNames(target string, u *unit) (main, importLib string) {
 
 // selectRuntime 在安排动作前检查平台与工具链能力，
 // 并为整个构建计划确定兼容的运行库和需要分发的文件。
+// selectRuntime validates platform and toolchain capabilities before scheduling actions
+// and selects a compatible runtime mode and distributable runtime library for the whole plan.
 func selectRuntime(tools *toolchain.Tools, p *plan) error {
 	if tools.Local != nil {
 		if err := validateLocalPlan(tools, p); err != nil {
@@ -267,6 +301,7 @@ func selectRuntime(tools *toolchain.Tools, p *plan) error {
 		}
 	}
 	// WASI 目标限定运行时能力，先拒绝显式要求的不支持特性，再为未指定的单元关闭异常和 RTTI。
+	// WASI restricts runtime features: reject explicitly requested unsupported options, then disable exceptions and RTTI by default.
 	if model.IsWASI(tools.Target) {
 		if p.profile.CPU != "" && p.profile.CPU != "baseline" || p.profile.CXXRuntime == "shared" || p.profile.CRT != "" ||
 			len(p.profile.Sanitize) > 0 || p.profile.LTO != "" && p.profile.LTO != "off" {
@@ -292,6 +327,8 @@ func selectRuntime(tools *toolchain.Tools, p *plan) error {
 	if p.profile.CRT != "" {
 		return fmt.Errorf("TARGET_UNSUPPORTED: crt requires %s", model.MSVCTarget)
 	}
+	// 提前校验交叉 sysroot 及受管工具链是否配备所请求的 sanitizer 运行库。
+	// Fail early if the cross sysroot or managed toolchain lacks the requested sanitizer runtime.
 	system := model.OSForTarget(tools.Target)
 	if tools.Flavor == "clang-linux" && len(p.profile.Sanitize) != 0 {
 		return fmt.Errorf("TARGET_RESOURCE_MISSING: Linux cross sysroot has no sanitizer runtime")
@@ -305,6 +342,7 @@ func selectRuntime(tools *toolchain.Tools, p *plan) error {
 		}
 	}
 	// C ABI 验证依赖可直接读取的原生对象符号，不能把尚需链接时优化的位码交给该验证流程。
+	// C ABI verification inspects native object symbols directly and cannot analyze LTO bitcode.
 	if p.profile.LTO == "thin" || p.profile.LTO == "full" {
 		for _, u := range p.units {
 			if u.cABI != nil {
@@ -313,6 +351,7 @@ func selectRuntime(tools *toolchain.Tools, p *plan) error {
 		}
 	}
 	// 自动模式下按共享库需求选择 C++ 运行库。没有使用 C++ 的计划单独标记，避免引入额外运行库。
+	// In auto mode, pick the C++ runtime from shared-library requirements; mark C-only plans separately to avoid extra runtimes.
 	p.runtime = p.profile.CXXRuntime
 	if p.runtime == "auto" || p.runtime == "" {
 		p.runtime = "static"
@@ -338,6 +377,7 @@ func selectRuntime(tools *toolchain.Tools, p *plan) error {
 			return nil
 		}
 		// 查找随工具链提供的共享运行库，并提前排除与项目输出同名的情况。
+		// Locate the toolchain-provided shared C++ runtime and reject filename collisions with project outputs early.
 		for _, dir := range tools.RuntimeDirs {
 			file := filepath.Join(dir, "libcpx-cxx.so")
 			if info, err := os.Stat(file); err == nil && info.Mode().IsRegular() {
@@ -356,7 +396,11 @@ func selectRuntime(tools *toolchain.Tools, p *plan) error {
 }
 
 // linkFlags 按语言边界选择链接驱动，合并运行库、优化及目标平台的动态装载参数。
+// linkFlags chooses the link driver based on language boundaries and appends runtime, optimization,
+// and target-specific dynamic loader flags.
 func linkFlags(opt Options, p *plan, u *unit, main, importLib string) (string, []string) {
+	// 即使构建计划包含 C++ 单元，具 C ABI 边界的目标也改用 C 驱动链接以隔离运行库。
+	// Even when the plan includes C++ units, link C ABI boundary targets with the C driver to isolate runtimes.
 	tool, flags := opt.Tools.CC, slices.Clone(opt.Tools.CCArgs)
 	useCXX := p.useCXX && !u.cABIBoundary()
 	if useCXX {
@@ -365,6 +409,7 @@ func linkFlags(opt Options, p *plan, u *unit, main, importLib string) (string, [
 	if zigToolchain(opt.Tools) {
 		// 链接阶段已拿到普通对象文件。这里的优化级别用于选择 Zig 驱动模式，
 		// 避免默认构建 UBSan，不会重新优化 C 或 C++ 翻译单元。
+		// Inputs are already compiled objects; -O2 selects Zig's driver mode to avoid default UBSan without re-optimizing code.
 		flags = append(flags, "-O2")
 		if flag := debugFlag(u.debugInfo); flag != "" {
 			flags = append(flags, flag)
@@ -387,6 +432,8 @@ func linkFlags(opt Options, p *plan, u *unit, main, importLib string) (string, [
 			flags = append(flags, "-Wl,--strip-all")
 		}
 	case "windows":
+		// Zig 驱动自行保证确定性 PE 头，非 Zig MinGW 链接器需显式关闭时间戳。
+		// Zig produces deterministic PE headers itself; non-Zig MinGW linkers need --no-insert-timestamp.
 		if !zigToolchain(opt.Tools) {
 			flags = append(flags, "-Wl,--no-insert-timestamp")
 		}
@@ -410,9 +457,12 @@ func linkFlags(opt Options, p *plan, u *unit, main, importLib string) (string, [
 			}
 		}
 		// 计划显式提供 C++ 运行库时，禁止驱动再自动链接一份默认实现。
+		// Prevent the driver from auto-linking a default C++ runtime when the plan supplies one explicitly.
 		if useCXX && p.runtimeLibrary != "" {
 			flags = append(flags, "-nostdlib++")
 		}
+		// 共享库与可执行文件在发布视图中分别位于 lib/ 与 bin/，据此设置相对 $ORIGIN 的 rpath。
+		// Shared libraries live in lib/ and executables in bin/ in the published view, so set $ORIGIN-relative rpaths.
 		if u.kind == "sharedlib" {
 			flags = append(flags, "-Wl,-rpath,$ORIGIN", "-Wl,-soname,"+filepath.Base(main))
 		} else {
@@ -423,6 +473,7 @@ func linkFlags(opt Options, p *plan, u *unit, main, importLib string) (string, [
 }
 
 // linkOptimizationFlags 分别控制未引用节的回收以及从最终二进制中去掉调试信息或符号的范围。
+// linkOptimizationFlags emits section garbage-collection and debug/symbol stripping flags for the linker.
 func linkOptimizationFlags(profile model.Profile) []string {
 	var flags []string
 	if profile.GCSections != nil {
@@ -442,12 +493,16 @@ func linkOptimizationFlags(profile model.Profile) []string {
 }
 
 // appendWholeArchive 用成对选项包住当前归档，避免整库链接的设置延续到后面的库。
+// appendWholeArchive wraps an archive with paired --whole-archive / --no-whole-archive flags
+// so whole-archive linkage does not bleed into subsequent libraries.
 func appendWholeArchive(args []string, file string) []string {
 	return append(args, "-Wl,--whole-archive", file, "-Wl,--no-whole-archive")
 }
 
 // systemLibraries 验证目标平台支持的系统库，
 // 分别返回有序链接参数和需要纳入动作输入的实际库文件。
+// systemLibraries validates target-supported system libraries and returns ordered linker flags
+// alongside concrete library files to track as action inputs.
 func systemLibraries(tools *toolchain.Tools, names []string) (flags, files []string, err error) {
 	for _, value := range names {
 		name, ok := platform.ParseSystemLibrary(value)
@@ -459,6 +514,7 @@ func systemLibraries(tools *toolchain.Tools, names []string) (flags, files []str
 		}
 		if tools.Flavor == "clang-linux" && zigSystemLibrary(name) {
 			// 该驱动已显式链接锁定版本的 glibc 桩库，不能再按通用库名重复查找。
+			// This driver already links pinned glibc stub libraries explicitly; avoid duplicate lookup by generic name.
 			continue
 		}
 		if zigToolchain(tools) && tools.Target == model.WindowsTarget {
@@ -480,6 +536,8 @@ func systemLibraries(tools *toolchain.Tools, names []string) (flags, files []str
 			continue
 		}
 		if model.OSForTarget(tools.Target) == "windows" && !tools.HostGNU() && tools.Root != "" && platform.WindowsSystemDLL(name+".dll") {
+			// 受管 MinGW 工具链直接绑定私有 sysroot 中的导入归档并纳入动作输入，避免回退宿主库。
+			// Managed MinGW toolchains bind import archives directly from the private sysroot and track them as inputs.
 			stub := filepath.Join("x86_64-w64-mingw32", "lib", "lib"+strings.ToLower(name)+".a")
 			root, err := os.OpenRoot(tools.Root)
 			if err != nil {
@@ -501,12 +559,15 @@ func systemLibraries(tools *toolchain.Tools, names []string) (flags, files []str
 }
 
 // zigSystemLibrary 列出受支持的 Linux 工具链基线可解析的系统库名。
+// zigSystemLibrary reports whether name is included in the supported Linux system library baseline.
 func zigSystemLibrary(name string) bool {
 	return slices.Contains([]string{"c", "m", "pthread", "dl", "rt", "util", "resolv"}, name)
 }
 
 // cleanEnvironment 为工具进程单独构造环境，
 // 限定可执行文件搜索目录、区域设置、时间基准和临时目录。
+// cleanEnvironment constructs an isolated process environment for tool invocations,
+// pinning PATH, locale, SOURCE_DATE_EPOCH, and temporary directories.
 func cleanEnvironment(opt Options) ([]string, error) {
 	temp := filepath.Join(opt.CacheDir, "tool-tmp")
 	if err := os.MkdirAll(temp, 0o700); err != nil {
@@ -517,11 +578,16 @@ func cleanEnvironment(opt Options) ([]string, error) {
 		toolDirs = unique(append(toolDirs, filepath.Dir(opt.Tools.Linker)))
 		if model.OSForTarget(opt.Tools.Target) == "linux" {
 			// 即使 GCC 安装在非系统目录，它仍会单独调用系统汇编器。
+			// Even when GCC lives outside system directories, it still invokes the system assembler.
 			toolDirs = unique(append(toolDirs, "/usr/bin", "/bin"))
 		}
 	}
+	// 仅保留受管工具目录、固定区域设置、SOURCE_DATE_EPOCH=0 与隔离临时目录，剔除宿主 PATH 等可变项。
+	// Retain only managed tool dirs, fixed C locale, SOURCE_DATE_EPOCH=0, and isolated temp dirs.
 	env := []string{"PATH=" + strings.Join(toolDirs, string(os.PathListSeparator)), "LANG=C", "LC_ALL=C", "SOURCE_DATE_EPOCH=0", "TMPDIR=" + temp, "TMP=" + temp, "TEMP=" + temp}
 	if model.OSForTarget(toolchain.HostTarget()) == "windows" {
+		// Windows 进程与 DLL 加载器依赖这三个系统环境变量。
+		// Windows processes and the DLL loader require these three core environment variables.
 		for _, key := range []string{"SystemRoot", "SystemDrive", "WINDIR"} {
 			if value, ok := os.LookupEnv(key); ok {
 				env = append(env, key+"="+value)
@@ -529,6 +595,8 @@ func cleanEnvironment(opt Options) ([]string, error) {
 		}
 	}
 	if zigToolchain(opt.Tools) {
+		// 把 Zig 缓存重定向到当前构建缓存目录下，避免污染用户主目录或读取外部状态。
+		// Redirect Zig caches under the build cache directory to avoid touching user state.
 		root := opt.Tools.ZigCacheDir(opt.CacheDir)
 		for _, dir := range []string{"global", "local"} {
 			if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
@@ -541,11 +609,13 @@ func cleanEnvironment(opt Options) ([]string, error) {
 }
 
 // zigToolchain 根据工具链类型或编译器文件名识别 Zig 包装器，兼容 Windows 可执行文件后缀。
+// zigToolchain detects a Zig toolchain wrapper by flavor or compiler basename (stripping .exe on Windows).
 func zigToolchain(tools *toolchain.Tools) bool {
 	return tools.Flavor == "zig" || strings.EqualFold(strings.TrimSuffix(filepath.Base(tools.CC), ".exe"), "zig")
 }
 
 // zigIDECommand 将 Zig 的目标、glibc 版本和 libc++ 配置转换为 IDE 可识别的 Clang 命令。
+// zigIDECommand translates Zig's target, glibc minor version, and libc++ settings into a Clang command for IDEs.
 func zigIDECommand(tools *toolchain.Tools, language, optimization string) (string, []string) {
 	tool := "clang"
 	flags := []string{"--target=" + tools.Target, "-nostdinc"}
@@ -563,6 +633,7 @@ func zigIDECommand(tools *toolchain.Tools, language, optimization string) (strin
 	if cxxLanguage(language) {
 		tool = "clang++"
 		// Zig 的 libc++ 头文件依靠这组宏补足通常由 __config_site 生成的配置。
+		// Zig's libc++ headers rely on these macros in place of a generated __config_site header.
 		flags = append(flags,
 			"-D_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS",
 			"-D_LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS",
@@ -577,14 +648,17 @@ func zigIDECommand(tools *toolchain.Tools, language, optimization string) (strin
 }
 
 // ideFlags 对需要补充搜索路径的工具链，构造 IDE 所用的资源目录和系统包含目录。
+// ideFlags builds Clang resource-dir and system-include flags for toolchains whose IDEs need explicit search paths.
 func ideFlags(tools *toolchain.Tools, language string) []string {
 	if tools.HostGNU() {
 		return nil
 	}
 	root := tools.Root
+	// 驱动参数已指定目标系统根目录。
+	// Driver arguments already specify the target sysroot.
 	if model.IsWASI(tools.Target) || tools.Flavor == "clang-linux" {
 		return nil
-	} // 驱动参数已指定目标系统根目录。
+	}
 	if zigToolchain(tools) {
 		lib := filepath.Join(root, "lib")
 		var include []string
@@ -602,6 +676,7 @@ func ideFlags(tools *toolchain.Tools, language string) []string {
 		}
 		include = append(include, filepath.Join(lib, "libunwind", "include"))
 		// 直接使用 Clang 时仍需复现 Zig 的头文件查找顺序。
+		// Reproduce Zig's header search order when invoking Clang directly.
 		return systemIncludes([]string{"-resource-dir", lib, "--sysroot=" + filepath.Join(lib, "libc")}, include)
 	}
 	sys := filepath.Join(root, "x86_64-w64-mingw32")
@@ -618,6 +693,8 @@ func ideFlags(tools *toolchain.Tools, language string) []string {
 
 // systemIncludes 按给定顺序追加实际存在的系统头文件目录，
 // 跳过当前工具链没有安装的候选目录。
+// systemIncludes appends existing directories as -isystem entries in order,
+// skipping candidate paths that are absent in the current toolchain.
 func systemIncludes(flags, directories []string) []string {
 	for _, dir := range directories {
 		if info, err := os.Stat(dir); err == nil && info.IsDir() {

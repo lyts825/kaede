@@ -18,16 +18,16 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "16dfdb7b2d0595f0e6a19bcf16c46b0ab169b63b2527bcdff89443acfa4fb185"
-tree-sha256 = "a9501521084e82e4587b66e59ad0a12ba5be4e775401c3d7fe49cf2408cd61ec"
+sha256 = "98eeff9b2296960d341cb198773de184a6aea51aa5b0d5d2375a38c38971ec2a"
+tree-sha256 = "ed2a6a856458c7554c2f339d2d336b9f5eeadf6beaea4805b4e2204ad20e668c"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-graph = { registry = "cpx", version = "=0.1.0", public = true }
-number = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+graph = { registry = "kaede", version = "=0.1.0", public = true }
+number = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "schedule"
@@ -36,6 +36,6 @@ public-headers = ["include"]
 dependencies = ["core", "graph", "number"]
 
 [targets.export]
-cmake-package = "cpx_schedule"
-cmake-targets = ["cpx_schedule::schedule"]
-pkg-config = ["cpx-schedule"]
+cmake-package = "kaede_schedule"
+cmake-targets = ["kaede_schedule::schedule"]
+pkg-config = ["kaede-schedule"]

@@ -18,15 +18,15 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "93ac45d45098008e8f40759004a7030d1f29c8dc4146faa921b1fa79164fa5ae"
-tree-sha256 = "d7e14b1a44c69aa355d9d4b6568f1c09fe396ca54ed89597d7463ae6a1136b4c"
+sha256 = "aaf878e61085ede395194e44be641f652d19ce4680bb08d073c5e1cb584602ed"
+tree-sha256 = "f9f824c6884970659c71adbf79ca365d0fb0a4f18822a7e56df55a8c8ea6a220"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-graph = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+graph = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "forest"
@@ -35,6 +35,6 @@ public-headers = ["include"]
 dependencies = ["core", "graph"]
 
 [targets.export]
-cmake-package = "cpx_forest"
-cmake-targets = ["cpx_forest::forest"]
-pkg-config = ["cpx-forest"]
+cmake-package = "kaede_forest"
+cmake-targets = ["kaede_forest::forest"]
+pkg-config = ["kaede-forest"]

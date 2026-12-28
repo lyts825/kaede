@@ -18,15 +18,15 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "aefee8f6f6efdf9a344d6c123077386b107212b8eccc3e47cc34136d4dab2791"
-tree-sha256 = "14360f5cb2e8550e2ff5019c23c4fa6ad9da0e852f723801d46a611b6e799385"
+sha256 = "b434156486a70853ebedf9ab36b73b3849e1b86f9432fb02efe55b766615c368"
+tree-sha256 = "2cb53f589b3f2866079784a4c374900b10d3ac4169830bb2545654db8eca337b"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-collections = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+collections = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "timeline"
@@ -35,6 +35,6 @@ public-headers = ["include"]
 dependencies = ["core", "collections"]
 
 [targets.export]
-cmake-package = "cpx_timeline"
-cmake-targets = ["cpx_timeline::timeline"]
-pkg-config = ["cpx-timeline"]
+cmake-package = "kaede_timeline"
+cmake-targets = ["kaede_timeline::timeline"]
+pkg-config = ["kaede-timeline"]

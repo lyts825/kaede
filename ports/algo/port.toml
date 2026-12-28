@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "48b09e6708fd9f3362d10c172d8757ee31090f53f0e95f587de75612447b0d7b"
-tree-sha256 = "57cbc2306b55d716d06cbdf3cd66e677f56c9c18d64f9e87a33e33064493ca16"
+sha256 = "28aeebec7d57db64ad228011bc53707ebaae6edfe3b1e4cb6459460ccbcd1a01"
+tree-sha256 = "d5e6b92877348aea020b155124db9d30a3c8ab60a0c6fc647eba094c2a6ed490"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "algo"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_algo"
-cmake-targets = ["cpx_algo::algo"]
-pkg-config = ["cpx-algo"]
+cmake-package = "kaede_algo"
+cmake-targets = ["kaede_algo::algo"]
+pkg-config = ["kaede-algo"]

@@ -18,15 +18,15 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "ed540a091ab4efb8776c1803e35f915cc45283afb715f4054734434c055981e2"
-tree-sha256 = "c547766aec407a88e025e8bdae7078d4c811025d1091281d630f87ce379bca27"
+sha256 = "bf01c99cd597b4be9a482f73b978754997a613eb4239fe92f2032ab55b4278b5"
+tree-sha256 = "3ca3ec8d012705780ca0975e73dab721536c574e69855ebac32b35892884dc21"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-geometry = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+geometry = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "spatial"
@@ -35,6 +35,6 @@ public-headers = ["include"]
 dependencies = ["core", "geometry"]
 
 [targets.export]
-cmake-package = "cpx_spatial"
-cmake-targets = ["cpx_spatial::spatial"]
-pkg-config = ["cpx-spatial"]
+cmake-package = "kaede_spatial"
+cmake-targets = ["kaede_spatial::spatial"]
+pkg-config = ["kaede-spatial"]

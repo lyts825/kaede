@@ -1,0 +1,39 @@
+format = 1
+supports = [
+  { target = "x86_64-w64-windows-gnu" },
+  { target = "x86_64-unknown-linux-gnu" },
+  { target = "x86_64-pc-windows-msvc" },
+  { target = "wasm32-wasip1" },
+  { target = "wasm32-wasip1-threads" },
+]
+
+[port]
+name = "args"
+version = "0.1.0"
+revision = 1
+description = "Parse command-line flags, values, repeated options and positional arguments"
+license-file = "NOTICE"
+abi = "cxx"
+edition = "c++17"
+
+[source]
+kind = "archive"
+sha256 = "a6e2d871fc1fbf031e8f456e1756dcd8f25633dcd05db2f11ff3eaa6b43aa248"
+tree-sha256 = "eafffd975ee255eb8c015c70b4efd6608938b7f495ab6e800d40b7ecbb0d358a"
+
+[build]
+driver = "header-only"
+
+[dependencies]
+core = { registry = "kaede", version = "=0.1.0", public = true }
+
+[[targets]]
+name = "args"
+kind = "header-only"
+public-headers = ["include"]
+dependencies = ["core"]
+
+[targets.export]
+cmake-package = "kaede_args"
+cmake-targets = ["kaede_args::args"]
+pkg-config = ["kaede-args"]

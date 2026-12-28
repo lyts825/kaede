@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "4bcca6ef2484a7cf1dd0bd26aef8864daa7ea60d30145e84e23ce5506d50bb64"
-tree-sha256 = "4fed6662443a84d4cd388853ec24e7d5b8c8bc4b254f2e1604a37837c1644b49"
+sha256 = "44e33860d0dd5d5e8e595e9f8c3fa59768c6cb9cd58808c317d17b210b25f842"
+tree-sha256 = "2c36a9462bd874dc20877a4eba00bc73fbada7b5bf723e8eec4724c6db38c1a3"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "ds"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_ds"
-cmake-targets = ["cpx_ds::ds"]
-pkg-config = ["cpx-ds"]
+cmake-package = "kaede_ds"
+cmake-targets = ["kaede_ds::ds"]
+pkg-config = ["kaede-ds"]

@@ -1,3 +1,9 @@
+// generator.go 编排声明式代码生成器（内置、模板、资产、WASI 与原生宿主工具），
+// 负责输入快照校验、受限输出读取、缓存恢复及结果目录物化。
+// generator.go orchestrates declarative code generators (built-in, template, assets, WASI, and
+// native host tools), handling input snapshotting, bounded output reads, cache recovery, and
+// result tree materialization.
+
 package build
 
 import (
@@ -20,21 +26,29 @@ import (
 )
 
 // maxGeneratorFile 限制单个声明输入或输出的字节数，读取时多检查一个字节以发现超限。
+// maxGeneratorFile caps the size of a single declared generator input or output file; readers
+// probe one extra byte to detect overflow.
 const maxGeneratorFile = 16 << 20
 
 // maxGeneratorFiles 限制一组输入或一组输出的累计大小，避免多个小文件绕过单文件预算。
+// maxGeneratorFiles caps the combined size of a generator's inputs or outputs so many small
+// files cannot bypass the per-file budget.
 const maxGeneratorFiles = 64 << 20
 
 // generatedGroup 保存一个生成器的输出树与头文件清单。public 决定哪些生成目录对依赖方可见。
+// generatedGroup stores a generator's materialized output tree and header list; public controls
+// whether generated headers are exposed to downstream dependents.
 type generatedGroup struct {
-	name    string
-	root    actioncache.ImmutableRoot
-	headers []string
-	public  bool
-	ide     *ideGeneratorAction
+	name    string                    // 声明中的生成器名称 / Declared generator name
+	root    actioncache.ImmutableRoot // 物化后的内容寻址输出目录及树摘要 / Materialized content-addressed output directory and tree digest
+	headers []string                  // 输出中属于头文件的相对路径列表 / Relative paths of generated header outputs
+	public  bool                      // 是否将生成头文件暴露给下游编译依赖 / Whether generated headers are visible to downstream dependents
+	ide     *ideGeneratorAction       // 仅 SyncOnly 模式下记录，供 IDE 回放生成过程 / Recorded only in SyncOnly mode for IDE replay
 }
 
 // generatedSource 把生成源码关联到生成器和组内相对路径，使对象命名不依赖临时目录。
+// generatedSource links a generated source file back to its generator and relative path so
+// object naming never depends on temporary directories.
 type generatedSource struct {
 	generator, relative string
 	root                actioncache.ImmutableRoot
@@ -42,6 +56,8 @@ type generatedSource struct {
 
 // generatorRead 保留本次生成所用的输入快照。执行时消费 data，
 // 后续通过原路径和 checksum 复核。
+// generatorRead holds an input snapshot used by a generator run. Execution consumes data while
+// later verification re-reads the original path and compares checksum.
 type generatorRead struct {
 	directory, relative string
 	data                []byte
@@ -50,6 +66,8 @@ type generatorRead struct {
 }
 
 // generatorInvocation 将原生工具及其声明中的文件名绑定到本次调用的私有输入、输出路径。
+// generatorInvocation binds a native generator tool and its declared file names to the
+// per-invocation private input and output paths.
 type generatorInvocation struct {
 	declaration     model.Generator
 	inputs, outputs map[string]string
@@ -58,7 +76,9 @@ type generatorInvocation struct {
 }
 
 // readGeneratorFile 限定在指定目录内逐级检查文件类型。打开后再次确认文件身份，
-// 并对实际读取量设上限。
+// 并对实际读取量设上限（maxGeneratorFile，多读 1 字节以检测超限）。
+// readGeneratorFile reads a file confined to dir, checking parent entry types at each level,
+// verifying file identity after open, and capping read bytes at maxGeneratorFile (+1 probe byte).
 func readGeneratorFile(dir, name string) ([]byte, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -100,6 +120,8 @@ func readGeneratorFile(dir, name string) ([]byte, error) {
 
 // snapshotGeneratorRead 一次读取输入并计算摘要，
 // 确保生成器消费的数据与缓存记录的输入来自同一快照。
+// snapshotGeneratorRead reads an input once and digests it so the bytes consumed by the
+// generator match the digest recorded in the action cache.
 func snapshotGeneratorRead(dir, name string, root actioncache.ImmutableRoot) (generatorRead, error) {
 	data, err := readGeneratorFile(dir, name)
 	if err != nil {
@@ -109,6 +131,8 @@ func snapshotGeneratorRead(dir, name string, root actioncache.ImmutableRoot) (ge
 }
 
 // check 从原目录重读输入，若内容与生成时不同则阻止发布。
+// check re-reads the input from its original directory and fails publication if the digest
+// changed since snapshotting.
 func (read generatorRead) check(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -124,6 +148,8 @@ func (read generatorRead) check(ctx context.Context) error {
 }
 
 // sourceGeneratorRoot 仅为带有树摘要的源码目录建立稳定映射，缺少摘要时保留逐文件追踪。
+// sourceGeneratorRoot creates a stable logical mapping only when a source tree digest is
+// available; otherwise inputs fall back to per-file tracking.
 func sourceGeneratorRoot(directory, checksum string) actioncache.ImmutableRoot {
 	if checksum == "" {
 		return actioncache.ImmutableRoot{}
@@ -133,6 +159,8 @@ func sourceGeneratorRoot(directory, checksum string) actioncache.ImmutableRoot {
 
 // generateDeclared 按生成器依赖顺序执行声明，将已有输出提供给后续生成器，
 // 并把可编译的文件加入单元源列表。
+// generateDeclared runs declared generators in dependency order, forwarding earlier outputs to
+// downstream generators and appending compilable outputs to the unit's source list.
 func (b executor) generateDeclared(ctx context.Context, p *plan, u *unit, all *generatedInputs, base, work string) error {
 	ordered, err := model.OrderGenerators(u.generators)
 	if err != nil {
@@ -162,6 +190,8 @@ func (b executor) generateDeclared(ctx context.Context, p *plan, u *unit, all *g
 
 // generateDeclaredAction 将一次生成声明转换为构建动作，跟踪上游摘要和输入快照，
 // 最终把结果固定为可供编译的目录树。
+// generateDeclaredAction translates one generator declaration into a build action, tracking
+// upstream digests and input snapshots and sealing the results for compilation.
 func (b executor) generateDeclaredAction(ctx context.Context, p *plan, u *unit, all *generatedInputs, generator model.Generator,
 	produced map[string]actioncache.ImmutableRoot, producerDigests map[string]string, base, work string) (generatedGroup, error) {
 	if err := ctx.Err(); err != nil {
@@ -176,11 +206,12 @@ func (b executor) generateDeclaredAction(ctx context.Context, p *plan, u *unit, 
 	if err != nil {
 		return generatedGroup{}, err
 	}
-	a := b.action("cpx/"+generator.Kind, "generate", "generate/"+generator.Name, p, u, generator.Args)
-	a.ToolID = "cpx-generate/v1"
+	a := b.action("kaede/"+generator.Kind, "generate", "generate/"+generator.Name, p, u, generator.Args)
+	a.ToolID = "kaede-generate/v1"
 	a.Settings = append(a.Settings, actioncache.Setting{Name: "generate.declaration", Value: string(settings)})
 	a.StagingRoot, a.RequireTracked, a.ImmutableRoots = b.stage, true, nil
 	// 即使只声明了顺序依赖，也让生产方的输出树摘要参与下游动作键计算。
+	// Include each producer's output tree digest in the downstream key even for ordering-only dependencies.
 	for _, name := range generator.DependsOn {
 		a.Settings = append(a.Settings, actioncache.Setting{Name: "generate.producer." + name, Value: producerDigests[name]})
 	}
@@ -204,9 +235,11 @@ func (b executor) generateDeclaredAction(ctx context.Context, p *plan, u *unit, 
 		if err != nil {
 			return generatedGroup{}, err
 		}
-		a.ToolID = "cpx-native-generate/v1/" + b.opt.Tools.ID
+		a.ToolID = "kaede-native-generate/v1/" + b.opt.Tools.ID
 		a.Inputs = append(a.Inputs, tool.inputs...)
 		// 文件和网络沙箱仍允许原生程序观察时钟或随机性。工具每次都运行，下游可复用经校验的输出。
+		// Even with file and network sandboxing, native tools can observe clocks or randomness;
+		// re-run them every build while allowing downstream actions to reuse verified outputs.
 		a.RequireTracked, a.DeferOutputs = false, false
 		a.UncachedReason = "native generator can observe the host clock or randomness and must execute again"
 	}
@@ -220,6 +253,8 @@ func (b executor) generateDeclaredAction(ctx context.Context, p *plan, u *unit, 
 		module = read.data
 		reads = append(reads, read)
 		addGeneratorInput(&a, "wasi-module", read)
+		// 将 WASI 执行器策略版本作为工具身份，策略变更时自动失效缓存。
+		// Use the WASI executor policy version as the tool ID so policy updates invalidate caches.
 		a.ToolID = wasigen.PolicyVersion
 	}
 	inputs := make(map[string][]byte, len(generator.Inputs))
@@ -228,6 +263,8 @@ func (b executor) generateDeclaredAction(ctx context.Context, p *plan, u *unit, 
 		dir := u.dir
 		root := sourceGeneratorRoot(dir, u.sourceTreeSHA256)
 		// 前序生成器声明的输出在对应的结果树中读取，不能误用包目录下的同名文件。
+		// Read outputs declared by earlier generators from their result tree rather than from a
+		// same-named file in the package directory.
 		if prior, ok := produced[name]; ok {
 			dir, root = prior.Path, prior
 		}
@@ -256,6 +293,8 @@ func (b executor) generateDeclaredAction(ctx context.Context, p *plan, u *unit, 
 		a.Outputs = append(a.Outputs, filepath.Join(b.stage, "declared", storageStem(u), generator.Name, filepath.FromSlash(name)))
 	}
 	a.Execute = func(ctx context.Context, outputs []string, _ string) error {
+		// 实际执行生成器前再次复核快照，缩小准备阶段与调用之间的竞态窗口。
+		// Re-check input snapshots immediately before invoking the generator to narrow the race window.
 		if err := check(ctx); err != nil {
 			return err
 		}
@@ -266,6 +305,7 @@ func (b executor) generateDeclaredAction(ctx context.Context, p *plan, u *unit, 
 		return writeGeneratorResults(ctx, generator.Outputs, outputs, files)
 	}
 	// 缓存命中会跳过 Execute，必须在动作外侧也复核本次快照。
+	// Cache hits skip Execute, so verify snapshots outside the action callback as well.
 	if err := check(ctx); err != nil {
 		return generatedGroup{}, err
 	}
@@ -277,6 +317,7 @@ func (b executor) generateDeclaredAction(ctx context.Context, p *plan, u *unit, 
 		return generatedGroup{}, err
 	}
 	// 命中时可能尚未创建暂存目录，恢复延迟产物前需显式准备。
+	// On cache hits the staging directory may not exist yet; prepare it before materializing artifacts.
 	if err := b.scratch.prepare(); err != nil {
 		return generatedGroup{}, err
 	}
@@ -286,6 +327,7 @@ func (b executor) generateDeclaredAction(ctx context.Context, p *plan, u *unit, 
 	}
 	if len(reads) != 0 {
 		// 构建结束前的复核只依赖路径和摘要，及时释放输入字节避免长时间占用内存。
+		// End-of-build verification uses only paths and digests; drop input bytes early to save memory.
 		for i := range reads {
 			reads[i].data = nil
 		}
@@ -300,6 +342,8 @@ func (b executor) generateDeclaredAction(ctx context.Context, p *plan, u *unit, 
 
 // addGeneratorInput 将预期摘要同时绑定到文件输入和声明中的相对名称，
 // 目录有可信身份时一并登记。
+// addGeneratorInput binds ExpectedSHA256 to both the action input and its declared relative
+// name, also registering the directory root when it has a trusted digest.
 func addGeneratorInput(a *actioncache.Action, kind string, read generatorRead) {
 	name := filepath.Join(read.directory, filepath.FromSlash(read.relative))
 	a.Inputs = append(a.Inputs, actioncache.Input{Kind: kind, Path: name, ExpectedSHA256: read.checksum})
@@ -311,6 +355,8 @@ func addGeneratorInput(a *actioncache.Action, kind string, read generatorRead) {
 
 // readGeneratorModule 从声明包或唯一匹配的宿主构建依赖读取 WASI 模块，
 // 拒绝来源不明或仅有预编译产物的依赖。
+// readGeneratorModule loads a WASI module from the declaring package or a uniquely matching
+// host build dependency, rejecting ambiguous or prebuilt-only sources.
 func readGeneratorModule(p *plan, u *unit, generator model.Generator) (generatorRead, error) {
 	directory, digest := u.dir, u.sourceTreeSHA256
 	if generator.Tool != "" {
@@ -340,6 +386,8 @@ func readGeneratorModule(p *plan, u *unit, generator model.Generator) (generator
 
 // runDeclaredGenerator 根据声明类型选择生成方式。WASI 参数中的文件引用转换为客体内路径，
 // 原生工具使用独立工作区。
+// runDeclaredGenerator dispatches execution by generator kind, translating WASI argument file
+// references to guest paths and running native tools in an isolated workspace.
 func runDeclaredGenerator(ctx context.Context, g model.Generator, variables map[string]string, inputs map[string][]byte,
 	module []byte, tool *nativeGeneratorTool, paths []string) (map[string][]byte, error) {
 	switch g.Kind {
@@ -358,6 +406,8 @@ func runDeclaredGenerator(ctx context.Context, g model.Generator, variables map[
 		args := make([]string, len(g.Args))
 		for i, arg := range g.Args {
 			kind, name, reference := model.GeneratorArgument(arg)
+			// 把声明中的 input:/output: 引用映射为客体沙箱内的 /in/<name> 与 /out/<name>。
+			// Map declared input:/output: references to /in/<name> and /out/<name> inside the guest sandbox.
 			if reference {
 				arg = path.Join("/", strings.TrimSuffix(kind, "put"), name)
 			}
@@ -373,6 +423,8 @@ func runDeclaredGenerator(ctx context.Context, g model.Generator, variables map[
 
 // executeNativeDeclaration 将输入快照写进只读文件，按声明预建输出目录，
 // 执行后从输出树重新取回文件内容。
+// executeNativeDeclaration materializes read-only input snapshots, pre-creates output parent
+// directories, runs the native tool, and reads declared outputs back from the output tree.
 func executeNativeDeclaration(ctx context.Context, declaration model.Generator, inputs map[string][]byte, tool *nativeGeneratorTool, work string) (map[string][]byte, error) {
 	dir := filepath.Join(work, "generator")
 	invocation := generatorInvocation{declaration: declaration, directory: dir, tool: tool,
@@ -404,7 +456,11 @@ func executeNativeDeclaration(ctx context.Context, declaration model.Generator, 
 
 // readGeneratorResults 先遍历目录排除未声明条目和异常文件类型，再逐一读取声明项，
 // 以便发现缺失的输出。
+// readGeneratorResults walks the output tree to reject undeclared or non-regular entries and
+// then reads each declared output so missing files are detected.
 func readGeneratorResults(dir string, outputs []string) (map[string][]byte, error) {
+	// paths 中 true 表示声明输出所必需的祖先目录，false 表示预期的普通输出文件。
+	// In paths, true marks required ancestor directories and false marks declared regular files.
 	paths := map[string]bool{".": true}
 	for _, name := range outputs {
 		paths[name] = false
@@ -435,6 +491,8 @@ func readGeneratorResults(dir string, outputs []string) (map[string][]byte, erro
 
 // readBoundedOutputs 按声明顺序读取每个结果，
 // 对直接生成和缓存恢复的文件施加相同的单项与总量限制。
+// readBoundedOutputs reads each output in declared order, enforcing identical per-file and
+// total size limits for both fresh generation and cache recovery.
 func readBoundedOutputs(outputs []string, read func(int, string) ([]byte, error)) (map[string][]byte, error) {
 	files := make(map[string][]byte, len(outputs))
 	total := 0
@@ -453,6 +511,8 @@ func readBoundedOutputs(outputs []string, read func(int, string) ([]byte, error)
 }
 
 // writeGeneratorResults 检查输出数量、名称和大小，按声明顺序映射到动作分配的目标路径。
+// writeGeneratorResults validates output count, names, and sizes, writing each file to its
+// assigned action output path in declared order.
 func writeGeneratorResults(ctx context.Context, outputs, destinations []string, files map[string][]byte) error {
 	if len(files) != len(outputs) {
 		return fmt.Errorf("generator returned an unexpected number of output files")
@@ -479,6 +539,8 @@ func writeGeneratorResults(ctx context.Context, outputs, destinations []string, 
 
 // recoverGeneratorResults 对延迟返回的产物先写入再核验摘要，
 // 直接执行的工具则读取其已写出的受限文件。
+// recoverGeneratorResults materializes and digest-verifies deferred cache artifacts, or reads
+// bounded outputs written directly by an uncached tool execution.
 func recoverGeneratorResults(ctx context.Context, outputs, paths []string, result actioncache.Result, cached bool) (map[string][]byte, error) {
 	if cached && len(result.Artifacts) != len(outputs) {
 		return nil, fmt.Errorf("ARTIFACT_UNTRUSTED: generator cache returned an incorrect number of files")
@@ -500,6 +562,8 @@ func recoverGeneratorResults(ctx context.Context, outputs, paths []string, resul
 
 // sealGeneratorResults 按内容固定输出树并将释放函数交给本次构建，
 // 单独记录头文件供编译和导出使用。
+// sealGeneratorResults seals outputs into a content-addressed tree, registers its cleanup
+// lease with the build, and records header outputs for compilation and export.
 func (b executor) sealGeneratorResults(ctx context.Context, u *unit, all *generatedInputs, base string, generator model.Generator, files map[string][]byte) (generatedGroup, error) {
 	directory, checksum, release, err := registry.MaterializeGeneratedTree(ctx, filepath.Join(base, "actions"), files)
 	if err != nil {

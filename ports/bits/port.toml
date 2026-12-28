@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "2db04bb82f7ab348109954518732d92ea7c5311f6ec4f651d15c827d7774ec19"
-tree-sha256 = "eb22aa0fdd5cf4ded2c067acd3f9af70c6bf3bf61a40dff8b505761a376ccf2e"
+sha256 = "a5b0a5ac957403c36b578cc9f16b6de72ce4c1e8359f2f4c9d3955a4baebe953"
+tree-sha256 = "fadf2fa19ae4604268479462d4c2d61a0bbdade2d9db811bf531fff83e18a9c5"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "bits"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_bits"
-cmake-targets = ["cpx_bits::bits"]
-pkg-config = ["cpx-bits"]
+cmake-package = "kaede_bits"
+cmake-targets = ["kaede_bits::bits"]
+pkg-config = ["kaede-bits"]

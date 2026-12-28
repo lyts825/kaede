@@ -1,33 +1,33 @@
 format = 2
-manifest-sha256 = '1cb1dec1b420a2f580b81133de353d7da4f58148c47a7e76ed8215254046254d'
+manifest-sha256 = '2d5d25affdc24cbdc3b7a1c42216f4f13714e32d3c42ab354d5f74dcb919fc82'
 
 [[registry]]
-name = 'cpx'
-snapshot-sha256 = 'bff9442e038e93caa172986a85db052597da8f4028467bcb89b637575a5a7f12'
+name = 'kaede'
+snapshot-sha256 = '1ad001fd4745a8a6c5bbe68374d302b7b322fba110cbb3727587c568370289e6'
 kind = 'sparse'
 
 [[package]]
-id = 'cpx/core@0.1.0#1'
-archive-sha256 = 'deb3522a67ca00a52d510682a748b22410e669ec6c7b7745189ae0700ffee024'
-source-tree-sha256 = 'cb5f5dc173fec7f7b6b652979468a78bd7216e7e134f25e3e442f8df38c822d7'
-port-tree-sha256 = '5386cc1895d8304d3683bfa492773b97325db9423c94a58f98cbf766ab935c94'
-port-archive-sha256 = 'c0d7a4ea526e465510e7e0ccef25ef0072d21f788ea7614e4b1ca357fbb4dd09'
+id = 'kaede/core@0.1.0#1'
+archive-sha256 = '86ed6bb81a2578b81877a0232f0d92c087bcbf548fe1e0e7b9046e365b46a05e'
+source-tree-sha256 = '28b1bffb887770d3884a77bafb714b7699736ced3c106168f88fd48320a451a1'
+port-tree-sha256 = '293d7d32ce5defcb03910ff34ff62eb625492625fa4f6681f3baf92765549def'
+port-archive-sha256 = '0e87986437b005162d6e9dc1a527fa93ba2d87d674679c711de7188977b2717c'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/diag@0.1.0#1'
-archive-sha256 = 'd1bd67ec6211caff56dddb3f416216cb7458b7456946ca9691a69c08782740df'
-source-tree-sha256 = '83b031807bc04f09810f43eecddf4f710e94c3d216a466214258a050ede805ca'
-port-tree-sha256 = 'a63ad72b2b66b34b3a6799008c08fc628a5d1c346cba8d6b697a7f6c7bbc79b6'
-port-archive-sha256 = '53c4de07a62b658531e7970afa037659d50e891b8432c9f17901464d35e1fef4'
+id = 'kaede/diag@0.1.0#1'
+archive-sha256 = '89a86c320e22e0df988d874350da2fba86cf6ad3c7c533d271db091aa26b10ed'
+source-tree-sha256 = '73807dd7ffa6f93897b3b05964a132749597ff97a4574fabf90d4d34f7259bdd'
+port-tree-sha256 = 'af670e9877ebb0aa90c9403459b6f09c00cf663c9f7a2edabdf91d37f780aeaa'
+port-archive-sha256 = '6a4e5b472115e5a25ff6f69ff6b41a914d09bf146a57c137244ca60ff883aeea'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/gen@0.1.0#1'
-archive-sha256 = '378aff539896487527b63b26be9c7ec62e2cfdb089ba2053b5b8948fce4ccb39'
-source-tree-sha256 = '1d4b0ab8ae1708e8550107e190add3df63efa03b3fd2e314b013e332bb8de3c1'
-port-tree-sha256 = 'b3036a07f610982dd739a9f07df2184ae05ef0d34dbb8fe0cf9c1725bef3d344'
-port-archive-sha256 = '17287435dab3c9158c76806d56e03d5940b9a02de134de441375c4a70acc312a'
+id = 'kaede/gen@0.1.0#1'
+archive-sha256 = '26be9850864163b20ddfc3e92e2faa4914915ebcbf78b2df8d333aa1b41c8c0a'
+source-tree-sha256 = 'b176dad1beb330d6bbb1487def84d27bf8bed3ee40ee965c99e59b4f7efdc5dc'
+port-tree-sha256 = '9ce54f1caa02accaf131a506e4c634f910fd019c13a7144c1c143d402e50bf93'
+port-archive-sha256 = 'ce04a41f61dbc099b94b432acb7cd3a5ecef018c171c0e5c17a96aaab51460b1'
 patch-sha256 = []
 
 [[solution]]
@@ -38,8 +38,8 @@ root-features = []
 selector-sha256 = '5275713ee49e500f7c0111cb0a641bf80e7e0d7c5774e270c986f7723635df4e'
 
 [[solution.edge]]
-from = 'cpx/gen@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/gen@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -48,7 +48,7 @@ request = '=0.1.0'
 
 [[solution.edge]]
 from = 'workspace:versiongen'
-to = 'cpx/diag@0.1.0#1'
+to = 'kaede/diag@0.1.0#1'
 name = 'diag'
 context = 'target'
 public = false
@@ -57,7 +57,7 @@ request = '^0.1.0'
 
 [[solution.edge]]
 from = 'workspace:versiongen'
-to = 'cpx/gen@0.1.0#1'
+to = 'kaede/gen@0.1.0#1'
 name = 'gen'
 context = 'target'
 public = false

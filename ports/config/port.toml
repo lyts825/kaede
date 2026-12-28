@@ -11,25 +11,25 @@ supports = [
 name = "config"
 version = "0.1.0"
 revision = 1
-description = "Typed configuration from cpx assets, files, environment and arguments"
+description = "Typed configuration from kaede assets, files, environment and arguments"
 license-file = "NOTICE"
 abi = "cxx"
 edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "9a2ec44565c3e6c84252cba76c899c06b6de2c2637be5698b14123e38d63f954"
-tree-sha256 = "b6e43a263375f814296572cf5a9f5090516e578ec7ea29bdfeffb36bdd8f0d6b"
+sha256 = "a1399275a6e7096a312cc9e5eadfe5596ca2860ec331b8714d13f20a42702736"
+tree-sha256 = "eb916b124d816d23f8fea0573a52b8264b44309c365d2befe2702376cecc716d"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-app = { registry = "cpx", version = "=0.1.0", public = true }
-embed = { registry = "cpx", version = "=0.1.0", public = true }
-fs = { registry = "cpx", version = "=0.1.0", public = true }
-tomlplusplus = { registry = "cpx", version = "=3.5.1", public = true }
-nlohmann-json = { registry = "cpx", version = "=3.12.0", public = true }
+app = { registry = "kaede", version = "=0.1.0", public = true }
+embed = { registry = "kaede", version = "=0.1.0", public = true }
+fs = { registry = "kaede", version = "=0.1.0", public = true }
+tomlplusplus = { registry = "kaede", version = "=3.5.1", public = true }
+nlohmann-json = { registry = "kaede", version = "=3.12.0", public = true }
 
 [[targets]]
 name = "config"
@@ -38,6 +38,6 @@ public-headers = ["include"]
 dependencies = ["app", "embed", "fs", "tomlplusplus", "nlohmann-json"]
 
 [targets.export]
-cmake-package = "cpx_config"
-cmake-targets = ["cpx_config::config"]
-pkg-config = ["cpx-config"]
+cmake-package = "kaede_config"
+cmake-targets = ["kaede_config::config"]
+pkg-config = ["kaede-config"]

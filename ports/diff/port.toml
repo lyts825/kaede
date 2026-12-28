@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "2a5ed6cadbb38df81a78cd5603b2c6de7c8b2f125a9e428fbdc9ab97f369d3e3"
-tree-sha256 = "96660c19d9df79cb7c3285f39a5f4aa0615827081d2f88e994824d22a66d09f3"
+sha256 = "6579be272d29d0e5dd59ce67151af2e3275807ac4210bba4532677c71ecace9c"
+tree-sha256 = "44abe7195729d5f1736ad02cc7b037636f031d8f6902822ee3c8509af17f42de"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "diff"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_diff"
-cmake-targets = ["cpx_diff::diff"]
-pkg-config = ["cpx-diff"]
+cmake-package = "kaede_diff"
+cmake-targets = ["kaede_diff::diff"]
+pkg-config = ["kaede-diff"]

@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "912b451a15aec706c0a574d9ae3fc14e28f9c8da5f4400a56792a4fe92894038"
-tree-sha256 = "ed8067c85cc280c68f223c62d0a810650e1fe0bfeee68d752f9e30fe4e4275d0"
+sha256 = "fbace925020092538d9a59ed53511b181e61ebe2692fb7a764c2e49cf0c8b154"
+tree-sha256 = "76d85fe179a9d3b7565bee6ab614959a9ef8031c11e43aeb9a930db977f233be"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "number"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_number"
-cmake-targets = ["cpx_number::number"]
-pkg-config = ["cpx-number"]
+cmake-package = "kaede_number"
+cmake-targets = ["kaede_number::number"]
+pkg-config = ["kaede-number"]

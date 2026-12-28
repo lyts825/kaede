@@ -1,3 +1,6 @@
+// export_cmake.go 实现从外部 CMake 工程隔离构建、探测已安装导出目标并生成 SDK 的采集流程。
+// export_cmake.go implements isolated building, installed target probing, and SDK capture from external CMake projects.
+
 package cli
 
 import (
@@ -24,19 +27,20 @@ import (
 
 // exportFromCMake 在独立环境中配置、构建并安装外部 CMake 工程，
 // 从安装结果提取实际公开接口，再将其交给 SDK 导出流程。
+// exportFromCMake configures, builds, and installs an external CMake project inside an isolated environment, probes the installed interface, and exports it as an SDK.
 func exportFromCMake(ctx context.Context, o options, executable string, out, errOut io.Writer) (resultErr error) {
 	if runtime.GOOS == "windows" {
-		return fmt.Errorf("OFFLINE_TOOL_UNSUPPORTED: 外部 CMake SDK 采集需要支持进程树断网的平台")
+		return fmt.Errorf("OFFLINE_TOOL_UNSUPPORTED: capturing an external CMake SDK requires a platform that can isolate a process tree from the network")
 	}
 	if o.values["sbom"] != "" || o.values["cmake"] != "" {
-		return usageError("--from-cmake 已生成 CMake 导出文件，当前只支持 SDK 与构建收据")
+		return usageError("--from-cmake already produces CMake export files and currently supports only the SDK and build receipts")
 	}
 	root, member, err := projectContext(o.values["project"])
 	if err != nil {
 		return err
 	}
 	if member != "" {
-		return usageError("--from-cmake 需要在独立库工程根目录运行")
+		return usageError("--from-cmake must run at the root of a standalone library project")
 	}
 	manifest, err := model.LoadManifest(root)
 	if err != nil {
@@ -56,9 +60,10 @@ func exportFromCMake(ctx context.Context, o options, executable string, out, err
 	}
 	// 这里只支持能准确映射到采集流程的基础配置。无法复现的编译特性应在调用外部工具之前拒绝，
 	// 避免收据描述与实际产物不一致。
+	// Support only baseline profiles that map accurately to capture; reject unreproducible compiler options before invoking CMake so receipts stay accurate.
 	if len(profile.Sanitize) != 0 || profile.LTO != "" && profile.LTO != "off" ||
 		profile.CPU != "baseline" || profile.Exceptions != nil || profile.RTTI != nil || len(profile.Defines) != 0 {
-		return usageError("--from-cmake 需要基线 CPU 和默认异常/RTTI，当前支持无 LTO、无 sanitizer 的配置")
+		return usageError("--from-cmake requires a baseline CPU and default exception and RTTI settings. LTO and sanitizers are currently unsupported")
 	}
 	cmake, err := findCMake(o.values["generator"])
 	if err != nil {
@@ -72,7 +77,7 @@ func exportFromCMake(ctx context.Context, o options, executable string, out, err
 	if err != nil {
 		return err
 	}
-	work, err := os.MkdirTemp("", "cpx-cmake-capture-")
+	work, err := os.MkdirTemp("", "kaede-cmake-capture-")
 	if err != nil {
 		return err
 	}
@@ -83,6 +88,7 @@ func exportFromCMake(ctx context.Context, o options, executable string, out, err
 	}
 	// 临时环境仅提供工程依赖和工具链，待导出的库由外部 CMake 自行构建，
 	// 不能从环境预装副本中取得。
+	// The temporary environment provides only dependencies and the toolchain; the library under export must be built by CMake rather than preinstalled.
 	o.values["isolation"], o.values["layout"] = "strict", "isolated"
 	delete(o.values, "include-self")
 	m, err := newEnvMetadata("project", root, destination, "", opt, o)
@@ -102,13 +108,14 @@ func exportFromCMake(ctx context.Context, o options, executable string, out, err
 	}
 	defer releaseAfter(&resultErr, tools.Close)
 	if tools.ID != m.Toolchain.Digest {
-		return fmt.Errorf("ENV_MISMATCH: CMake SDK 工具链与 venv 记录不一致")
+		return fmt.Errorf("ENV_MISMATCH: the CMake SDK toolchain does not match the venv record")
 	}
 	result := &compilerResult{Project: root, Environment: destination, BuildDir: filepath.Join(work, "build"),
 		CC: envshim.Program(destination, "cc"), CXX: envshim.Program(destination, "c++"),
-		ToolchainFile: filepath.Join(destination, "lib", "cmake", "cpx-toolchain.cmake")}
+		ToolchainFile: filepath.Join(destination, "lib", "cmake", "kaede-toolchain.cmake")}
 	// 移除会改变编译器选择、编译参数或安装目的地的宿主变量。
 	// 外部工具在临时目录中通过受限的进程入口执行。
+	// Strip host variables that alter compiler selection, flags, or install destination; run CMake inside work via the restricted tool runner.
 	childEnv := envshim.UpdateEnvironment(env.BuildChildEnv(destination, m, os.Environ(), true),
 		map[string]string{"KAEDE_CACHE_DIR": opt.CacheDir},
 		[]string{"KAEDE_SHIM_ENV", "KAEDE_SHIM_TOOL", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS",
@@ -139,6 +146,8 @@ func exportFromCMake(ctx context.Context, o options, executable string, out, err
 		buildType = "Debug"
 	}
 	definitions := []string{"-DCMAKE_BUILD_TYPE=" + buildType, "-DBUILD_SHARED_LIBS=" + cmakeBool(profile.Linkage == "shared")}
+	// CMake 用 20/17 等两位年份表示标准，model.CXXLevel 返回 2020/2017 等四位数值。
+	// CMake expects two-digit standard numbers (e.g. 20/17) while model.CXXLevel returns four digits (e.g. 2020/2017).
 	cxx := model.CXXLevel(target.CXXStandard)
 	if cxx == 0 {
 		cxx = model.CXXLevel(manifest.Package.Edition)
@@ -148,9 +157,10 @@ func exportFromCMake(ctx context.Context, o options, executable string, out, err
 	}
 	// 按名称排序用户定义，保留工具链、依赖获取和链接类型相关的控制变量，
 	// 避免覆盖采集过程的约束。
+	// Sort user -D definitions and reject reserved toolchain, FetchContent, and linkage variables so capture constraints cannot be overridden.
 	for _, name := range slices.Sorted(maps.Keys(o.cmakeDefinitions)) {
 		if strings.HasPrefix(strings.ToUpper(name), "CMAKE_") || strings.HasPrefix(strings.ToUpper(name), "FETCHCONTENT_") || name == "BUILD_SHARED_LIBS" {
-			return usageError("--from-cmake 保留配置项 %q", name)
+			return usageError("--from-cmake reserves configuration option %q", name)
 		}
 		definitions = append(definitions, "-D"+name+"="+o.cmakeDefinitions[name])
 	}
@@ -173,6 +183,7 @@ func exportFromCMake(ctx context.Context, o options, executable string, out, err
 	}
 	// 使用独立探测工程读取安装前缀中的导出目标，观察下游 find_package 实际能取得的接口，
 	// 避免引用构建树中的临时路径。
+	// Configure a separate probe project against the install prefix to observe the real exported interface visible to downstream find_package consumers.
 	probe, probeBuild := filepath.Join(work, "probe"), filepath.Join(work, "probe-build")
 	if err := os.Mkdir(probe, 0o755); err != nil {
 		return err
@@ -180,8 +191,8 @@ func exportFromCMake(ctx context.Context, o options, executable string, out, err
 	if err := os.WriteFile(filepath.Join(probe, "CMakeLists.txt"), []byte(cmakeInstalledTargetProbe), 0o644); err != nil {
 		return err
 	}
-	probeArgs := append([]string{"-S", probe, "-B", probeBuild, "-DCPX_CAPTURE_PREFIX=" + prefix,
-		"-DCPX_CAPTURE_PACKAGE=" + target.Export.CMakePackage, "-DCPX_CAPTURE_TARGET=" + target.Export.CMakeTargets[0],
+	probeArgs := append([]string{"-S", probe, "-B", probeBuild, "-DKAEDE_CAPTURE_PREFIX=" + prefix,
+		"-DKAEDE_CAPTURE_PACKAGE=" + target.Export.CMakePackage, "-DKAEDE_CAPTURE_TARGET=" + target.Export.CMakeTargets[0],
 		"-DCMAKE_BUILD_TYPE=" + buildType}, configure...)
 	if _, err := run(probeArgs...); err != nil {
 		return phase("CMAKE_CONFIGURE_FAILED", err)
@@ -206,6 +217,7 @@ func exportFromCMake(ctx context.Context, o options, executable string, out, err
 }
 
 // cmakeBool 将清单中的开关转换成 CMake 配置参数使用的 ON 或 OFF。
+// cmakeBool converts a boolean manifest flag into CMake's ON or OFF string value.
 func cmakeBool(value bool) string {
 	if value {
 		return "ON"
@@ -215,6 +227,7 @@ func cmakeBool(value bool) string {
 
 // cmakeCaptureTarget 要求选中唯一的普通库目标，
 // 并明确指定探测用的包名和首个 CMake 目标名。含链接类型占位符的名称无法直接用于查询。
+// cmakeCaptureTarget selects a single non-C-ABI library target with explicit cmake-package and concrete first cmake-targets name (no {linkage} placeholder).
 func cmakeCaptureTarget(manifest *model.Manifest, selector []string) (model.Target, error) {
 	var candidates []model.Target
 	for _, target := range manifest.Targets {
@@ -224,32 +237,37 @@ func cmakeCaptureTarget(manifest *model.Manifest, selector []string) (model.Targ
 		candidates = append(candidates, target)
 	}
 	if len(candidates) != 1 {
-		return model.Target{}, usageError("--from-cmake 需要在 kaede.toml 中选择一个库目标")
+		return model.Target{}, usageError("--from-cmake requires a library target selected in kaede.toml")
 	}
 	target := candidates[0]
 	if target.Export == nil || target.Export.CMakePackage == "" || len(target.Export.CMakeTargets) == 0 ||
 		strings.Contains(target.Export.CMakeTargets[0], "{linkage}") {
-		return model.Target{}, usageError("--from-cmake 需要声明 cmake-package 和具体的首个 cmake-targets 名称")
+		return model.Target{}, usageError("--from-cmake requires cmake-package and a concrete first cmake-targets entry")
 	}
 	if target.CABI != nil {
-		return model.Target{}, usageError("--from-cmake 当前只采集普通库接口")
+		return model.Target{}, usageError("--from-cmake currently captures only ordinary library interfaces")
 	}
 	return target, nil
 }
 
 // captureCMakeInterface 将探测工程写出的目标属性还原为可迁移的库接口，核对实际链接类型，
 // 并将安装前缀下的文件转成相对路径。
+// captureCMakeInterface parses probe-emitted target properties into a relocatable library interface, verifies linkage kind, and converts prefix paths to relative paths.
 func captureCMakeInterface(probe string, capture *build.CMakeCapture) error {
+	// 限制属性文件大小为 1 MiB 并拒绝 NUL/CR/LF，避免多行或损坏属性被错误解析。
+	// Cap property files at 1 MiB and reject NUL/CR/LF to avoid misparsing multiline or corrupted values.
 	value := func(name string) (string, error) {
 		data, err := os.ReadFile(filepath.Join(probe, name))
 		if err != nil {
 			return "", err
 		}
 		if len(data) > 1<<20 || strings.ContainsAny(string(data), "\x00\r\n") {
-			return "", fmt.Errorf("CMAKE_UNSUPPORTED: CMake 导出属性 %s 超出支持范围", name)
+			return "", fmt.Errorf("CMAKE_UNSUPPORTED: CMake export property %s is unsupported", name)
 		}
 		return string(data), nil
 	}
+	// CMake 目标列表属性以分号分隔。
+	// CMake list properties are semicolon-separated.
 	list := func(name string) ([]string, error) {
 		text, err := value(name)
 		if text == "" || err != nil {
@@ -258,13 +276,14 @@ func captureCMakeInterface(probe string, capture *build.CMakeCapture) error {
 		return strings.Split(text, ";"), nil
 	}
 	// 安装前缀以外的绝对路径无法直接随 SDK 迁移。只接受能够表示为前缀内非根路径的文件或目录。
+	// Reject paths outside the install prefix because they cannot relocate with the SDK; accept only strict descendants of capture.Prefix.
 	rel := func(name string) (string, error) {
 		if !filepath.IsAbs(name) {
-			return "", fmt.Errorf("CMAKE_UNSUPPORTED: 安装属性包含非绝对路径 %q", name)
+			return "", fmt.Errorf("CMAKE_UNSUPPORTED: install property contains a non-absolute path %q", name)
 		}
 		file, err := filepath.Rel(capture.Prefix, name)
 		if err != nil || !filepath.IsLocal(file) || file == "." {
-			return "", fmt.Errorf("CMAKE_UNSUPPORTED: 安装路径 %q 脱离采集前缀", name)
+			return "", fmt.Errorf("CMAKE_UNSUPPORTED: install path %q is outside the capture prefix", name)
 		}
 		return filepath.ToSlash(file), nil
 	}
@@ -280,14 +299,16 @@ func captureCMakeInterface(probe string, capture *build.CMakeCapture) error {
 	case "SHARED_LIBRARY":
 		capture.Kind = "sharedlib"
 	default:
-		return fmt.Errorf("CMAKE_UNSUPPORTED: 不支持的安装目标类型 %q", kind)
+		return fmt.Errorf("CMAKE_UNSUPPORTED: unsupported install target type %q", kind)
 	}
+	// 通用 lib 目标按当前配置的 Linkage（static/shared）展开为具体类型后再与实际导出类型比对。
+	// Expand generic lib targets using the profile linkage before comparing with the exported CMake target type.
 	want := capture.Target.Kind
 	if want == "lib" {
 		want = capture.Profile.Linkage + "lib"
 	}
 	if capture.Kind != want {
-		return fmt.Errorf("CMAKE_UNSUPPORTED: 安装目标类型 %s 与 cpx 配置 %s 不一致", capture.Kind, want)
+		return fmt.Errorf("CMAKE_UNSUPPORTED: install target type %s does not match the Kaede configuration %s", capture.Kind, want)
 	}
 	if capture.Kind != "header-only" {
 		file, err := value("binary")
@@ -313,13 +334,14 @@ func captureCMakeInterface(probe string, capture *build.CMakeCapture) error {
 		}
 	}
 	// 这些公开编译或链接参数尚无通用映射规则，不能忽略后继续发布不完整的接口。
+	// Reject public compile/link flags and link directories without generic mapping rules instead of publishing an incomplete interface.
 	for _, property := range []string{"INTERFACE_COMPILE_OPTIONS", "INTERFACE_LINK_OPTIONS", "INTERFACE_LINK_DIRECTORIES"} {
 		v, err := value(property)
 		if err != nil {
 			return err
 		}
 		if v != "" {
-			return fmt.Errorf("CMAKE_UNSUPPORTED: 目标属性 %s 需要配方映射", property)
+			return fmt.Errorf("CMAKE_UNSUPPORTED: target property %s requires a recipe mapping", property)
 		}
 	}
 	capture.Defines, err = list("INTERFACE_COMPILE_DEFINITIONS")
@@ -335,6 +357,7 @@ func captureCMakeInterface(probe string, capture *build.CMakeCapture) error {
 
 // capturePkgConfig 查找常用安装目录中的 pkg-config 文件，核对 Name 和 Version 字段后，
 // 将已发现的别名补入导出设置。
+// capturePkgConfig searches standard install pkg-config directories, validates Name and Version fields, and records discovered aliases in Target.Export.
 func capturePkgConfig(capture *build.CMakeCapture) error {
 	exports := *capture.Target.Export
 	names := append(slices.Clone(exports.PkgConfig), capture.Target.Name, exports.CMakePackage)
@@ -355,7 +378,7 @@ func capturePkgConfig(capture *build.CMakeCapture) error {
 				}
 			}
 			if len(data) > 1<<20 || fields["Name"] == "" || fields["Version"] == "" {
-				return fmt.Errorf("CMAKE_INVALID: pkg-config 文件 %q 缺少包元数据", name)
+				return fmt.Errorf("CMAKE_INVALID: pkg-config file %q is missing package metadata", name)
 			}
 			if !slices.Contains(exports.PkgConfig, name) {
 				exports.PkgConfig = append(exports.PkgConfig, name)
@@ -368,8 +391,11 @@ func capturePkgConfig(capture *build.CMakeCapture) error {
 
 // cmakeInstalledTargetProbe 定义用于读取已安装目标的 CMake 工程。限定包搜索位置，
 // 将目标类型、实际库文件与各接口属性分别写出，供采集端逐项核验。
+// NO_DEFAULT_PATH 限制仅搜索安装前缀；二进制路径使用生成器表达式通过 file(GENERATE) 在生成期求值；
+// 缺失属性在 CMake 中返回 "<var>-NOTFOUND"，统一规整为空字符串。
+// cmakeInstalledTargetProbe is the CMake probe project that locates the installed target under NO_DEFAULT_PATH, writes its type, generated binary path, and interface properties, and normalizes "<var>-NOTFOUND" to empty strings.
 const cmakeInstalledTargetProbe = `cmake_minimum_required(VERSION 3.20)
-project(cpx_sdk_probe LANGUAGES C CXX)
+project(kaede_sdk_probe LANGUAGES C CXX)
 
 find_package(${KAEDE_CAPTURE_PACKAGE} CONFIG REQUIRED NO_DEFAULT_PATH PATHS "${KAEDE_CAPTURE_PREFIX}")
 if(NOT TARGET "${KAEDE_CAPTURE_TARGET}")

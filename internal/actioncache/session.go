@@ -1,3 +1,6 @@
+// 共享锁会话管理与延迟物化产物引用（Session / Artifact），协调并发动作与安全回收。
+// Shared-lease session management and lazy materialized artifact handles (Session / Artifact) coordinating concurrent actions and GC safety.
+
 package actioncache
 
 import (
@@ -14,14 +17,17 @@ import (
 
 // Session 在整次构建中持有缓存共享锁，让并发动作可以验证、延迟读取和发布产物。
 // 构建方应在视图发布后关闭会话，防止清理程序提前回收仍在引用的内容。
+// Session holds a shared cache lease for the duration of a build so concurrent actions can verify, lazily read, and publish outputs while blocking GC.
 type Session struct {
 	store
-	mu      sync.RWMutex
-	release func() error
-	paths   sync.Map // 每个规范化的目标路径对应一把 *sync.Mutex。
+	mu      sync.RWMutex // Run/ReadBounded/Materialize 持读锁，Close 持写锁，保证在途操作期间不会释放缓存锁。 / RLock held by in-flight operations; Lock held by Close so the cache lease stays live.
+	release func() error // 释放整个缓存的共享租约；Close 后置为 nil 作为已关闭哨兵。 / Releases the shared cache lease; nil sentinel after Close.
+	sources sync.Map // byte -> *sourceBucket, scoped to this build
+	paths   sync.Map     // 每个规范化的目标路径（pathID(dst)）对应一把 *sync.Mutex，串行化对同一文件的物化写入。 / Maps pathID(dst) to a *sync.Mutex to serialize materialization to the same destination.
 }
 
 // OpenSession 将缓存目录固定为绝对路径并取得共享锁，成功后由调用方负责关闭会话。
+// OpenSession resolves cacheDir to an absolute path, acquires a shared cache lease, and transfers close ownership to the caller.
 func OpenSession(ctx context.Context, cacheDir string) (*Session, error) {
 	if cacheDir == "" {
 		return nil, errors.New("action cache directory is required")
@@ -39,6 +45,7 @@ func OpenSession(ctx context.Context, cacheDir string) (*Session, error) {
 }
 
 // Close 等待正在执行的会话操作退出再释放缓存锁。清空释放函数后可安全重复关闭。
+// Close waits for in-flight session operations to finish before releasing the cache lease; clearing release makes it idempotent.
 func (s *Session) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -52,6 +59,7 @@ func (s *Session) Close() error {
 
 // Run 允许同一会话并发执行多个动作。整个动作期间持有读锁，
 // 确保关闭操作不会提前释放缓存保护，也禁止把其他缓存目录的内容混入会话。
+// Run executes an action concurrently within the session while holding the read lock and rejecting mismatched CacheDir values.
 func (s *Session) Run(ctx context.Context, a Action) (Result, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -73,21 +81,26 @@ func (s *Session) Run(ctx context.Context, a Action) (Result, error) {
 
 // Artifact 引用当前会话已验证的内容对象。下游可直接使用其摘要计算输入键，
 // 只有需要调用实际工具时才必须写出文件。
+// Artifact references a verified content object owned by the active session so downstream actions can key on its digest without eager materialization.
 type Artifact struct {
-	session *Session
-	entry   manifestEntry
+	session *Session      // 产出或验证该产物的活动会话；跨会话或关闭后不可使用。 / Active session owning this artifact; invalid across sessions or after Close.
+	entry   manifestEntry // 输出清单中的基本名、目标权限和内容摘要。 / Output manifest entry with base name, target mode, and digest.
 }
 
 // Name 返回声明输出的文件名，不包含临时目录。
+// Name returns the declared output base filename without any staging directory.
 func (a *Artifact) Name() string { return a.entry.Name }
 
 // Digest 返回带算法前缀的内容摘要，下游可据此引用尚未写出的产物。
+// Digest returns the algorithm-prefixed content digest for referencing unmaterialized outputs.
 func (a *Artifact) Digest() string { return a.entry.Digest }
 
 // Mode 返回安装时应恢复的权限，内容存储中共享对象的权限可能与之不同。
+// Mode returns the file permission mode to restore on installation, independent of the CAS object's mode.
 func (a *Artifact) Mode() os.FileMode { return os.FileMode(a.entry.Mode) }
 
 // ReadBounded 在调用方给定的格式大小限制内读取并复核小型产物，无需先在工作区创建副本。
+// ReadBounded reads and digest-verifies a small artifact up to limit bytes without materializing it into the workspace.
 func (a *Artifact) ReadBounded(ctx context.Context, limit int64) ([]byte, error) {
 	if a == nil || a.session == nil || limit <= 0 {
 		return nil, errors.New("invalid action artifact read")
@@ -115,6 +128,7 @@ func (a *Artifact) ReadBounded(ctx context.Context, limit int64) ([]byte, error)
 	}
 	defer f.Close()
 	// 实际读取时多允许一个字节，以识别文件在检查大小之后增长的情况。
+	// Read limit+1 bytes to detect if the file grew after the Lstat size check.
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err
@@ -127,6 +141,7 @@ func (a *Artifact) ReadBounded(ctx context.Context, limit int64) ([]byte, error)
 
 // Materialize 复制已验证的内容到独立文件。复制期间再次计算摘要，
 // 防止校验后发生的缓存变化进入目标文件。
+// Materialize copies the verified CAS object to an independent file at dst while re-checking its digest during copy.
 func (a *Artifact) Materialize(ctx context.Context, dst string) error {
 	if a == nil || a.session == nil {
 		return errors.New("unverified action artifact")
@@ -146,10 +161,13 @@ func (a *Artifact) Materialize(ctx context.Context, dst string) error {
 
 // materialize 在会话读锁内按目标路径串行化复制。等待同一文件时可能已取消，
 // 取得路径锁后需要再次检查上下文。
+// materialize serializes copies per destination under the session read lock and re-checks ctx cancellation after acquiring the path mutex.
 func (a *Artifact) materialize(ctx context.Context, dst string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// 锁顺序：会话读锁（已由调用方持有）→ 目标路径互斥锁；禁止把产物写回 action-cas 内部。
+	// Lock order: session RLock (held by caller) -> destination path mutex; disallow writing back inside action-cas.
 	s := a.session
 	if under(filepath.Join(s.dir, "action-cas"), dst) {
 		return fmt.Errorf("cannot materialize an action artifact inside the content store: %s", dst)
@@ -171,6 +189,7 @@ func (a *Artifact) materialize(ctx context.Context, dst string) error {
 	}
 	// 只有目的文件独立于缓存对象、权限一致且内容相同才能省略复制。
 	// 硬链接会让消费方的后续写入改变缓存，因此必须替换。
+	// Skip copying only when dst is a distinct regular file with matching mode and digest; hard links must be replaced so consumer writes cannot mutate CAS.
 	if info, err := os.Lstat(dst); err == nil && info.Mode().IsRegular() && info.Mode().Perm() == a.Mode() && !os.SameFile(info, object) {
 		if digest, err := fileDigest(dst); err == nil && digest == a.Digest() {
 			return nil
@@ -184,6 +203,7 @@ func (a *Artifact) materialize(ctx context.Context, dst string) error {
 
 // inputDigest 延迟输入在写出前使用会话内的已验证摘要。写出后再按实际文件计算，
 // 才能发现本地修改。
+// inputDigest returns the verified artifact digest before materialization and hashes the on-disk file afterward to detect local edits.
 func (a Action) inputDigest(input Input) (string, error) {
 	if input.Artifact != nil && !a.materialized {
 		return input.Artifact.Digest(), nil
@@ -193,6 +213,7 @@ func (a Action) inputDigest(input Input) (string, error) {
 
 // prepareExecution 只在扫描或执行需要文件时准备暂存区并写出上游产物。
 // 同一次尝试中重复调用不会重复复制。
+// prepareExecution lazily prepares the staging directory and materializes upstream artifact inputs once per attempt.
 func (a *Action) prepareExecution(ctx context.Context, staged *actionStage) error {
 	if err := staged.ensure(); err != nil {
 		return err
@@ -213,12 +234,16 @@ func (a *Action) prepareExecution(ctx context.Context, staged *actionStage) erro
 
 // attachArtifacts 按输出清单的原顺序生成会话内引用，
 // 独立调用不允许产物引用越过锁的生命周期。
+// attachArtifacts populates Result.Artifacts in manifest order when running inside a session; standalone calls omit session-bound handles.
 func (a Action) attachArtifacts(result *Result, manifest outputManifest) {
 	if a.session == nil {
 		return
 	}
 	result.Artifacts = make([]*Artifact, len(manifest.Outputs))
 	for i, entry := range manifest.Outputs {
+		if a.NormalizedSourceSHA256 != "" {
+			entry.Name = filepath.Base(a.Outputs[i])
+		}
 		result.Artifacts[i] = &Artifact{session: a.session, entry: entry}
 	}
 }

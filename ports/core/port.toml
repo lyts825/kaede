@@ -11,15 +11,15 @@ supports = [
 name = "core"
 version = "0.1.0"
 revision = 1
-description = "Common result and error types for cpx libraries"
+description = "Common result and error types for kaede libraries"
 license-file = "NOTICE"
 abi = "cxx"
 edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "deb3522a67ca00a52d510682a748b22410e669ec6c7b7745189ae0700ffee024"
-tree-sha256 = "cb5f5dc173fec7f7b6b652979468a78bd7216e7e134f25e3e442f8df38c822d7"
+sha256 = "86ed6bb81a2578b81877a0232f0d92c087bcbf548fe1e0e7b9046e365b46a05e"
+tree-sha256 = "28b1bffb887770d3884a77bafb714b7699736ced3c106168f88fd48320a451a1"
 
 [build]
 driver = "header-only"
@@ -30,6 +30,6 @@ kind = "header-only"
 public-headers = ["include"]
 
 [targets.export]
-cmake-package = "cpx_core"
-cmake-targets = ["cpx_core::core"]
-pkg-config = ["cpx-core"]
+cmake-package = "kaede_core"
+cmake-targets = ["kaede_core::core"]
+pkg-config = ["kaede-core"]

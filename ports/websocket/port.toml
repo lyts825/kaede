@@ -16,17 +16,17 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "9f0b7913aa8b464d25d2079560a25dfcd767a5634b1b752a87fb0f8f8177ac8b"
-tree-sha256 = "427d1f2310605b52b6adac98282ac451ba21c2f22985b8507636d0055cac01d9"
+sha256 = "fdc9fc6442b5fc0fe9a270892dd803d23faf411ff76a3841169a43ce697fdf3e"
+tree-sha256 = "27e0c236177326e62357e6192dc74ca0ac62b0d0e4f0438b6769e1de9615a747"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-url = { registry = "cpx", version = "=0.1.0", public = true }
-http = { registry = "cpx", version = "=0.1.0", public = true }
-utf8cpp = { registry = "cpx", version = "=5.0.1", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+url = { registry = "kaede", version = "=0.1.0", public = true }
+http = { registry = "kaede", version = "=0.1.0", public = true }
+utf8cpp = { registry = "kaede", version = "=5.0.1", public = true }
 
 [[targets]]
 name = "websocket"
@@ -35,6 +35,6 @@ public-headers = ["include"]
 dependencies = ["core", "url", "http", "utf8cpp"]
 
 [targets.export]
-cmake-package = "cpx_websocket"
-cmake-targets = ["cpx_websocket::websocket"]
-pkg-config = ["cpx-websocket"]
+cmake-package = "kaede_websocket"
+cmake-targets = ["kaede_websocket::websocket"]
+pkg-config = ["kaede-websocket"]

@@ -28,7 +28,7 @@ patched-tree-sha256 = "29439e12e32da1d1f912f3640f390cd716981d76a7484e159c1f880b2
 driver = "native"
 
 [dependencies]
-zlib = { registry = "cpx", version = "=1.4.0", public = true }
+zlib = { registry = "kaede", version = "=1.4.0", public = true }
 
 [[targets]]
 name = "minizip-ng"

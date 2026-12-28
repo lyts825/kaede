@@ -18,15 +18,15 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "9f790a7257aade6bded49a597811794ba55a12daee4c9e92b102c98d9f6815ed"
-tree-sha256 = "42eda6617b845a388e2c0fef8687f2ba71519ac8198f1450a133666ccd3c9aeb"
+sha256 = "c2f384cd70b7e41ce3093bb7746ee69236a3fb85ca08ed451de264a0863c726e"
+tree-sha256 = "382e67320e96efd8722a83107d26b7c9335c1b145b9edae3cac50e5f05c98642"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-autodiff = { registry = "cpx", version = "=0.1.0", public = true }
-core = { registry = "cpx", version = "=0.1.0", public = true }
+autodiff = { registry = "kaede", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "optimize"
@@ -35,6 +35,6 @@ public-headers = ["include"]
 dependencies = ["autodiff", "core"]
 
 [targets.export]
-cmake-package = "cpx_optimize"
-cmake-targets = ["cpx_optimize::optimize"]
-pkg-config = ["cpx-optimize"]
+cmake-package = "kaede_optimize"
+cmake-targets = ["kaede_optimize::optimize"]
+pkg-config = ["kaede-optimize"]

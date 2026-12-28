@@ -18,15 +18,15 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "d81154f395c51a2c3a15cc16aef41df6aa42833cb6fa285618a9a7a09b510484"
-tree-sha256 = "50d0b1562b2552fcefff031f09c1bca935cc6267c6cd4de9ae5b53f634bb017f"
+sha256 = "1664afe3140c1d6f916117460a7c04c895c12397246a9c9da0efca749ca3b61b"
+tree-sha256 = "b6032993193c0c2a7d6ea4b66db098faf645140e3df46cb1fbadc87e60ec6713"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
-graph = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
+graph = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "connectivity"
@@ -35,6 +35,6 @@ public-headers = ["include"]
 dependencies = ["core", "graph"]
 
 [targets.export]
-cmake-package = "cpx_connectivity"
-cmake-targets = ["cpx_connectivity::connectivity"]
-pkg-config = ["cpx-connectivity"]
+cmake-package = "kaede_connectivity"
+cmake-targets = ["kaede_connectivity::connectivity"]
+pkg-config = ["kaede-connectivity"]

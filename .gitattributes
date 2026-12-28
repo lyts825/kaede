@@ -1,5 +1,5 @@
 * text=auto eol=lf
-dist/cpx-* binary
+dist/kaede-* binary
 release/runtime/** binary
 release/licenses/** -text
 # Preserve exact unified-diff bytes. Context lines prefix upstream tabs with a space.

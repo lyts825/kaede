@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "0e45417a36c47ec4cc5db250a61b1cb8646449102e246d0b22788e7586e692ed"
-tree-sha256 = "44e625f212ea94cb015dd3dd4de08f5b320eac9a25130ffb66cb8155a3de10b0"
+sha256 = "b62e71955eff6801a4974261a251a6b0df6aafa6f22a2202d1bfbe2d2c182445"
+tree-sha256 = "08017101f97c6f009d38b9dfa8179531bb6ac53156cc18220fb98e56296133aa"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "stats"
@@ -34,6 +34,6 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_stats"
-cmake-targets = ["cpx_stats::stats"]
-pkg-config = ["cpx-stats"]
+cmake-package = "kaede_stats"
+cmake-targets = ["kaede_stats::stats"]
+pkg-config = ["kaede-stats"]

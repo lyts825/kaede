@@ -33,10 +33,10 @@ version = "0.1.0"
 edition = "c++17"
 
 [dependencies]
-fault = { registry = "cpx", version = "^0.1.0" }
-core = { registry = "cpx", version = "^0.1.0" }
-decimal = { registry = "cpx", version = "^0.1.0" }
-diag = { registry = "cpx", version = "^0.1.0" }
+fault = { registry = "kaede", version = "^0.1.0" }
+core = { registry = "kaede", version = "^0.1.0" }
+decimal = { registry = "kaede", version = "^0.1.0" }
+diag = { registry = "kaede", version = "^0.1.0" }
 
 [[targets]]
 name = "checkout"

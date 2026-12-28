@@ -1,3 +1,6 @@
+// verify.go 实现已安装工具链的关键文件分块快速校验与全目录树并发完整性验证。
+// Implements fast critical-file chunk verification and concurrent full-tree integrity checks for installed toolchains.
+
 package toolchain
 
 import (
@@ -19,6 +22,7 @@ import (
 
 // verifyInstalled 在安装根内选择关键文件校验或全树验证。成功后尽力更新完成标记的时间，
 // 供缓存回收估计最近使用时间。
+// Runs either critical-file or full-tree verification inside os.Root and best-effort touches readyName mtime for cache eviction LRU tracking.
 func verifyInstalled(ctx context.Context, directory string, metadata *index, full bool) error {
 	root, err := os.OpenRoot(directory)
 	if err != nil {
@@ -26,6 +30,8 @@ func verifyInstalled(ctx context.Context, directory string, metadata *index, ful
 	}
 	defer root.Close()
 	if full {
+		// 仅当归档已内嵌到可执行文件时才一并复核原始压缩包摘要；外部归档可能已移走。
+		// Re-authenticate the raw archive only when embedded in the binary; external archives may no longer be present.
 		if dist := metadata.release; dist.archive != "" {
 			if err := authenticate(ctx, dist.archive, dist.digest, "archive", maxBundleSize); err != nil {
 				return err
@@ -42,12 +48,15 @@ func verifyInstalled(ctx context.Context, directory string, metadata *index, ful
 	} else if err := verifyCritical(ctx, root, metadata); err != nil {
 		return err
 	}
+	// 尽力刷新 .kaede-complete 的修改时间作为最近使用标记，失败不影响工具链使用。
+	// Best-effort refresh of .kaede-complete mtime as an LRU signal; failures do not block toolchain use.
 	now := time.Now()
 	_ = root.Chtimes(readyName, now, now)
 	return nil
 }
 
 // part 表示同一打开文件中的一个待验证区间，各协程可以按偏移读取而不共享文件游标。
+// Represents a byte range to verify within an open file so goroutines can read by offset without sharing a seek cursor.
 type part struct {
 	file        *os.File
 	start, size int64
@@ -56,8 +65,11 @@ type part struct {
 
 // verify 小块直接读入缓冲区计算 SHA-256，较大的区间使用受限读取器分批计算。
 // 短读也视为校验失败。
+// Hashes small ranges via stateless ReadAt and larger ranges via a SectionReader loop; short reads fail verification.
 func (piece part) verify(buffer []byte, digest hash.Hash) error {
 	var sum [sha256.Size]byte
+	// 小块路径使用无状态 ReadAt，允许多个工作协程并发读取同一 *os.File。
+	// Small-range path uses stateless ReadAt so multiple workers can concurrently read the same *os.File.
 	if piece.size <= int64(len(buffer)) {
 		data := buffer[:piece.size]
 		if _, err := piece.file.ReadAt(data, piece.start); err != nil {
@@ -65,6 +77,8 @@ func (piece part) verify(buffer []byte, digest hash.Hash) error {
 		}
 		sum = sha256.Sum256(data)
 	} else {
+		// 大区间借助 SectionReader + CopyBuffer 复用每协程的缓冲与哈希器，避免单次大分配。
+		// Large-range path reuses each worker's buffer and hash via SectionReader + CopyBuffer to avoid large allocations.
 		section := io.NewSectionReader(piece.file, piece.start, piece.size)
 		digest.Reset()
 		if n, err := io.CopyBuffer(digest, section, buffer); err != nil {
@@ -82,6 +96,7 @@ func (piece part) verify(buffer []byte, digest hash.Hash) error {
 
 // verifyCritical 按最终路径合并别名的分块任务，
 // 另行核对每个别名的文件身份、工具执行权限、许可证和运行库目录。
+// Deduplicates chunk checks by resolved path while separately verifying each alias identity, tool executability, licenses, and runtime dirs.
 func verifyCritical(ctx context.Context, root *os.Root, metadata *index) error {
 	executables := map[string]bool{
 		metadata.CC.Path: true, metadata.CXX.Path: true, metadata.AR.Path: true,
@@ -90,6 +105,8 @@ func verifyCritical(ctx context.Context, root *os.Root, metadata *index) error {
 	dirs := make(map[string]bool)
 	var parts []part
 	var maxPart int64
+	// 按路径排序收集关键文件分块任务，确保检查和报错顺序确定。
+	// Collect critical-file chunk tasks in sorted path order for deterministic checking and error reporting.
 	for _, name := range slices.Sorted(maps.Keys(metadata.CriticalFiles)) {
 		expected := metadata.CriticalFiles[name]
 		native := filepath.FromSlash(name)
@@ -108,6 +125,8 @@ func verifyCritical(ctx context.Context, root *os.Root, metadata *index) error {
 			if err != nil {
 				return err
 			}
+			// 句柄延迟到本函数返回（所有并行分块校验结束）后统一关闭。
+			// Defer closing until the function returns after all parallel chunk workers finish.
 			defer file.Close()
 			groups[resolved] = info
 			for i, digest := range expected.Chunks {
@@ -120,6 +139,7 @@ func verifyCritical(ctx context.Context, root *os.Root, metadata *index) error {
 			}
 		}
 		// 文件内容只需验证一次，但每个入口仍要实际指向索引指定的文件。
+		// File contents are hashed once, but each alias must still resolve to the exact expected file.
 		if native != resolved {
 			alias, err := root.Stat(native)
 			if err != nil || !os.SameFile(alias, info) {
@@ -143,12 +163,14 @@ func verifyCritical(ctx context.Context, root *os.Root, metadata *index) error {
 		}
 	}
 	// 工作协程写入各自任务对应的错误槽位，最终按任务原顺序报告错误，避免结果随调度顺序变化。
+	// Workers record errors into per-task slots so failures are reported deterministically in task order.
 	failures := make([]error, len(parts))
 	workers := min(4, runtime.GOMAXPROCS(0), len(parts))
 	readSize := maxPart
 	if runtime.GOOS != "windows" {
 		// POSIX 的 pread 没有 Windows 对应的定位和描述符锁开销。
 		// 用较小的读取块让哈希计算更好地利用 CPU 缓存。
+		// POSIX pread lacks Windows seek/handle-lock overhead, so smaller read chunks improve CPU cache locality while hashing.
 		readSize = min(readSize, 128<<10)
 	}
 	var group sync.WaitGroup
@@ -175,6 +197,7 @@ func verifyCritical(ctx context.Context, root *os.Root, metadata *index) error {
 
 // verifyParents 从目标文件的父目录逐级向上核实真实目录。遇到已经验证的祖先即可停止，
 // 同批文件可复用检查结果。
+// Walks parent directories upward verifying each is a real directory, stopping at already-cached ancestors.
 func verifyParents(root *os.Root, dirs map[string]bool, name string) error {
 	for dir := filepath.Dir(name); dir != "." && !dirs[dir]; dir = filepath.Dir(dir) {
 		info, err := root.Lstat(dir)
@@ -188,6 +211,7 @@ func verifyParents(root *os.Root, dirs map[string]bool, name string) error {
 
 // openRegular 打开后再次核对文件身份、类型、大小和模式，
 // 检测遍历与打开之间发生的替换或属性变化。
+// Re-verifies file identity, type, size, and mode after opening to detect swaps or attribute changes between stat and open.
 func openRegular(root *os.Root, name string, info fs.FileInfo) (*os.File, error) {
 	file, err := openToolchainFile(root, name)
 	if err != nil {
@@ -203,6 +227,7 @@ func openRegular(root *os.Root, name string, info fs.FileInfo) (*os.File, error)
 }
 
 // verification 将索引中的预期内容与目录遍历时读到的元数据一起交给文件校验协程。
+// Carries an expected tree entry alongside the FileInfo observed during directory walk for worker verification.
 type verification struct {
 	entry member
 	info  fs.FileInfo
@@ -210,6 +235,7 @@ type verification struct {
 
 // verifyTree 遍历实际安装目录并对照索引逐项检查。并行校验常规文件内容，
 // 任一失败都会取消后续工作，最后以条目总数和两个发布标记检查完整性。
+// Walks the installed tree against the manifest, hashing regular files concurrently with fail-fast cancellation, then checks total count and both markers.
 func verifyTree(ctx context.Context, root *os.Root, metadata *index, tree *treeIndex) error {
 	critical := make(map[string]criticalFile, len(metadata.CriticalFiles))
 	for name, file := range metadata.CriticalFiles {
@@ -233,11 +259,14 @@ func verifyTree(ctx context.Context, root *os.Root, metadata *index, tree *treeI
 					return
 				}
 				links, err := fileLinkCount(file)
-				// 常规文件自身占一个名称，其余链接数量必须与索引登记的硬链接数一致。
+				// 常规文件自身占一个名称，其余链接数量必须与索引登记的硬链接数一致（同时捕获断链与外部额外硬链接）。
+				// A regular file accounts for 1 link plus any indexed hard links (detects both broken and unexpected extra links).
 				if err == nil && links != 1+tree.links[work.entry.Path] {
 					err = fmt.Errorf("hard link count mismatch: have %d, expected %d", links, 1+tree.links[work.entry.Path])
 				}
 				if err == nil {
+					// 放宽限额至 Size+1，以便 copyVerified 区分文件恰好等长与被追加字节。
+					// Allow Size+1 so copyVerified can distinguish an exact-length file from one with appended bytes.
 					stream := &boundedStream{ctx: ctx, source: file, limit: work.entry.Size + 1}
 					err = copyVerified(stream, nil, work.entry, critical[work.entry.Path], buffer)
 				}
@@ -261,6 +290,7 @@ func verifyTree(ctx context.Context, root *os.Root, metadata *index, tree *treeI
 		case ".":
 			return nil
 		// 两个发布标记由安装流程额外写入，单独检查其内容，不计入归档成员总数。
+		// Both publication markers are written during install; validate them separately outside the archive entry count.
 		case readyName, leaseName:
 			ok, err := hasMarker(root, name, metadata.release.digest+"\n")
 			if err != nil || !ok {
@@ -290,6 +320,8 @@ func verifyTree(ctx context.Context, root *os.Root, metadata *index, tree *treeI
 		}
 		return nil
 	})
+	// 遍历完成后先通知取消（若有错误）再关通道等待所有工作协程退出，最后核对成员总数和双标记。
+	// Propagate any walk error via cancel before closing tasks and waiting for workers, then check member count and both markers.
 	if walkErr != nil {
 		cancel(walkErr)
 	}
@@ -309,6 +341,7 @@ func verifyTree(ctx context.Context, root *os.Root, metadata *index, tree *treeI
 
 // verifyMember 先核对类型和平台能表达的权限，
 // 再检查文件长度、符号链接原文或硬链接的实际文件身份。
+// Checks entry type, platform-representable permissions, and size, raw symlink target, or hard-link file identity.
 func verifyMember(root *os.Root, entry member, info fs.FileInfo) error {
 	native := filepath.FromSlash(entry.Path)
 	mode := info.Mode()
@@ -325,6 +358,7 @@ func verifyMember(root *os.Root, entry member, info fs.FileInfo) error {
 	permissions := fs.FileMode(entry.Mode)
 	if runtime.GOOS == "windows" {
 		// Windows 将 DOS 只读属性反映在所有者写入位上，不能直接逐位比对 POSIX 权限。
+		// Windows exposes the DOS read-only bit through the owner-write bit rather than full POSIX mode bits.
 		if permissions&0o200 != mode.Perm()&0o200 {
 			return fmt.Errorf("mode mismatch for %s", entry.Path)
 		}
@@ -352,6 +386,7 @@ func verifyMember(root *os.Root, entry member, info fs.FileInfo) error {
 
 // hasMarker 复核安装标记的文件身份和长度，再限量读取并精确比对内容。
 // 读取错误与单纯内容不符分别返回。
+// Re-verifies a marker file's identity and length, reads within bounds, and distinguishes I/O errors from content mismatches.
 func hasMarker(root *os.Root, name, expected string) (bool, error) {
 	info, err := root.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(expected)) {

@@ -1,7 +1,7 @@
-// algolab 将日程、列表和网络事件转换为 cpx 各算法库的输入。
-// algolab converts schedules, lists, and network events into inputs for various cpx algorithm libraries.
-#include <cpx/algorithms.hpp>
-#include <cpx/process_args.hpp>
+// algolab 将日程、列表和网络事件转换为 kaede 各算法库的输入。
+// algolab converts schedules, lists, and network events into inputs for various kaede algorithm libraries.
+#include <kaede/algorithms.hpp>
+#include <kaede/process_args.hpp>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -14,8 +14,8 @@
 namespace {
 
 using arguments = std::vector<std::string>;
-using cpx::errc;
-using cpx::result;
+using kaede::errc;
+using kaede::result;
 
 // 命令行帮助与用法说明。
 // Command-line usage text printed on invalid arguments.
@@ -64,10 +64,10 @@ bool bounds(std::string_view text, T& first, T& last) {
 // Parses job intervals and computes the minimum number of rooms plus assigned room IDs.
 result<void> rooms(const arguments& args) {
     if (args.size() < 2) return errc::invalid_argument;
-    std::vector<cpx::schedule::interval> jobs(args.size() - 1);
+    std::vector<kaede::schedule::interval> jobs(args.size() - 1);
     for (std::size_t i = 0; i < jobs.size(); ++i)
         if (!bounds(args[i + 1], jobs[i].start, jobs[i].end)) return errc::invalid_argument;
-    auto assigned = cpx::schedule::assign_rooms(jobs);
+    auto assigned = kaede::schedule::assign_rooms(jobs);
     if (!assigned) return assigned.error();
     std::cout << "rooms=" << assigned->count << " ids";
     for (auto id : assigned->room) std::cout << ' ' << id;
@@ -82,7 +82,7 @@ result<void> gap(const arguments& args) {
     std::uint64_t width;
     if (args.size() < 3 || !bounds(args[1], start, end) || !integer(args[2], width))
         return errc::invalid_argument;
-    cpx::rangeset::interval_set busy;
+    kaede::rangeset::interval_set busy;
     for (std::size_t i = 3; i < args.size(); ++i) {
         std::int64_t a, b;
         if (!bounds(args[i], a, b) || !busy.add(a, b)) return errc::invalid_argument;
@@ -105,16 +105,16 @@ result<void> plan(const arguments& args) {
     }
     // 解析 BEFORE:AFTER[:LAG] 形式的依赖边。
     // Parse dependency constraints formatted as BEFORE:AFTER[:LAG].
-    std::vector<cpx::schedule::dependency> deps;
+    std::vector<kaede::schedule::dependency> deps;
     for (std::size_t i = 2; i < args.size(); ++i) {
         const auto f = split(args[i]);
-        cpx::schedule::dependency dep{};
+        kaede::schedule::dependency dep{};
         if ((f.size() != 2 && f.size() != 3) || !integer(f[0], dep.before) ||
             !integer(f[1], dep.after) || (f.size() == 3 && !integer(f[2], dep.lag)))
             return errc::invalid_argument;
         deps.push_back(dep);
     }
-    auto timing = cpx::schedule::critical_path(duration, deps);
+    auto timing = kaede::schedule::critical_path(duration, deps);
     if (!timing) return timing.error();
     std::cout << "finish=" << timing->finish << " chain";
     for (auto i : timing->chain) std::cout << ' ' << i;
@@ -132,7 +132,7 @@ result<void> window(const arguments& args) {
     std::vector<std::int64_t> data(args.size() - 2);
     for (std::size_t i = 0; i < data.size(); ++i)
         if (!integer(args[i + 2], data[i])) return errc::invalid_argument;
-    auto best = cpx::window::shortest_sum_at_least(data, target);
+    auto best = kaede::window::shortest_sum_at_least(data, target);
     if (!best) return best.error();
     std::cout << '[' << best->first << ',' << best->last << ")\n";
     return {};
@@ -144,7 +144,7 @@ result<void> move_items(const arguments& args) {
     std::size_t first, last, dest;
     if (args.size() < 4 || !bounds(args[1], first, last) || !integer(args[2], dest))
         return errc::invalid_argument;
-    cpx::sequence::indexed_sequence<std::string> items(arguments(args.begin() + 3, args.end()));
+    kaede::sequence::indexed_sequence<std::string> items(arguments(args.begin() + 3, args.end()));
     auto moved = items.splice(first, last, dest);
     if (!moved) return moved.error();
     std::cout << "items";
@@ -160,10 +160,10 @@ result<void> diff(const arguments& args) {
     if (args.size() < 2 || !integer(args[1], count) || count > args.size() - 2)
         return errc::invalid_argument;
     auto mid = args.begin() + 2 + count;
-    auto edits = cpx::diff::between(arguments(args.begin() + 2, mid), arguments(mid, args.end()));
+    auto edits = kaede::diff::between(arguments(args.begin() + 2, mid), arguments(mid, args.end()));
     if (!edits) return edits.error();
     for (const auto& edit : *edits) {
-        using op = cpx::diff::operation;
+        using op = kaede::diff::operation;
         const char sign = edit.op == op::keep ? '=' : edit.op == op::insert ? '+' : '-';
         for (const auto& item : edit.data) std::cout << sign << ' ' << item << '\n';
     }
@@ -174,7 +174,7 @@ result<void> diff(const arguments& args) {
 // Parses a binary 0/1 matrix and finds the largest all-1s rectangle with its row/column bounds.
 result<void> rect(const arguments& args) {
     if (args.size() < 2) return errc::invalid_argument;
-    cpx::matrix::mask cells(args.size() - 1);
+    kaede::matrix::mask cells(args.size() - 1);
     for (std::size_t i = 1; i < args.size(); ++i) {
         if (args[i].empty()) return errc::invalid_argument;
         for (char c : args[i]) {
@@ -182,7 +182,7 @@ result<void> rect(const arguments& args) {
             cells[i - 1].push_back(c == '1');
         }
     }
-    auto box = cpx::matrix::largest_rectangle(cells);
+    auto box = kaede::matrix::largest_rectangle(cells);
     if (!box) return box.error();
     std::cout << "area=" << box->area() << " rows=[" << box->top << ',' << box->bottom
               << ") cols=[" << box->left << ',' << box->right << ")\n";
@@ -192,7 +192,7 @@ result<void> rect(const arguments& args) {
 // links 离线处理动态图的加边、删边与连通性查询事件序列并输出查询结果。
 // Evaluates an offline timeline of dynamic-graph edge additions, removals, and connectivity queries.
 result<void> links(const arguments& args) {
-    using namespace cpx::timeline;
+    using namespace kaede::timeline;
     std::size_t vertices;
     if (args.size() < 3 || !integer(args[1], vertices)) return errc::invalid_argument;
     // 限制命令行输入可触发的内存分配。
@@ -241,7 +241,7 @@ result<void> run(const arguments& args) {
 // main 解析参数并将业务错误（无解、超限、环/无效删边）映射到退出码 1，语法错误映射到退出码 2。
 // Entry point mapping infeasible/limit/invalid-data errors to exit code 1 and CLI syntax errors to exit code 2.
 int main(int argc, char** argv) {
-    auto args = cpx::args::parse_main(argc, argv, {});
+    auto args = kaede::args::parse_main(argc, argv, {});
     if (args) {
         auto status = run(args->positionals());
         if (status) return 0;

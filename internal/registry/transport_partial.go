@@ -1,3 +1,6 @@
+// transport_partial.go 实现 HTTP 断点续传的检查点元数据管理、前缀校验、增量哈希写入与原子发布收尾。
+// transport_partial.go implements resumable HTTP download checkpoint metadata, prefix verification, incremental hashing, and atomic finalization.
+
 package registry
 
 import (
@@ -20,29 +23,35 @@ import (
 )
 
 // 检查点按已写入的新增字节数触发，恢复记录有独立的读取上限。
+// Checkpoints trigger after a fixed number of newly written bytes, and recovery metadata has an independent read cap.
 const (
-	fetchCheckpointBytes = 4 << 20
-	maxFetchPartialMeta  = 8 << 10
+	fetchCheckpointBytes = 4 << 20 // 触发检查点落盘的最小新增字节数（4 MiB） / Minimum newly written bytes before writing a checkpoint (4 MiB).
+	maxFetchPartialMeta  = 8 << 10 // 续传检查点 .json 元数据读取上限（8 KiB） / Read size limit for resumable checkpoint .json metadata (8 KiB).
 )
 
 // fetchPartial 用摘要标识候选地址和实际响应地址，避免在配套文件中保存签名 URL 或凭据。
 // Size 表示发布恢复记录前已同步的前缀长度。
+// fetchPartial identifies the candidate and final response URLs by digest so signed URLs or credentials are never stored in companion files.
+// Size records the prefix length synced to disk before the recovery record was published.
 type fetchPartial struct {
-	Candidate string `json:"candidate"`
-	Resource  string `json:"resource"`
-	ETag      string `json:"etag"`
-	Size      int64  `json:"size"`
-	Total     int64  `json:"total"`
+	Candidate string `json:"candidate"` // 原始候选 URL 的 SHA-256 / SHA-256 of the original candidate URL.
+	Resource  string `json:"resource"`  // 上次实际响应（可能经过重定向）的最终 URL 摘要 / SHA-256 of the final URL from the last response (after any redirects).
+	ETag      string `json:"etag"`      // 必须为强 ETag，确保续传前后字节完全一致 / Must be a strong ETag to guarantee byte-identical continuation.
+	Size      int64  `json:"size"`      // 已落盘同步并写入本检查点的字节前缀长度 / Byte length of the prefix synced and committed in this checkpoint.
+	Total     int64  `json:"total"`     // 响应声明的对象总字节数 / Total object length declared by the server response.
 }
 
 // fetchResourceDigest 对实际请求 URL 的完整字符串取摘要，
 // 供重定向后逐次判断是否仍是已保存前缀对应的资源。
+// fetchResourceDigest hashes the full actual request URL string to check across redirects whether it still refers to the saved prefix resource.
 func fetchResourceDigest(u *url.URL) string {
 	return digestBytes([]byte(u.String()))
 }
 
 // loadFetchPartial 仅在候选地址、资源标识、强 ETag、预期总长和本地前缀均符合要求时启用续传。
 // 无效记录按无可用前缀处理。
+// loadFetchPartial enables resume only when candidate, resource digest, strong ETag, expected total length, and local prefix all validate.
+// Invalid records are treated as having no usable prefix.
 func loadFetchPartial(path, candidate string, limit int64) fetchPartial {
 	if path == "" {
 		return fetchPartial{}
@@ -72,12 +81,15 @@ func loadFetchPartial(path, candidate string, limit int64) fetchPartial {
 }
 
 // resumable 续传必须已知总长度且持有强 ETag，弱标签无法证明两个响应的字节表示完全相同。
+// resumable requires a known total length and a strong ETag, as weak tags cannot guarantee byte-identical representations.
 func (p fetchPartial) resumable() bool {
 	return p.Total > 0 && validFetchETag(p.ETag) && !strings.HasPrefix(p.ETag, "W/")
 }
 
 // setRange 只向与上次实际响应相同的地址发送 Range 与 If-Range，
 // 避免向重定向链中的其他站点透露旧验证器。
+// setRange sends Range and If-Range only to the exact URL that produced the saved prefix,
+// avoiding leaking the old validator to other hosts along a redirect chain.
 func (p fetchPartial) setRange(req *http.Request) {
 	if p.Size > 0 && fetchResourceDigest(req.URL) == p.Resource {
 		req.Header.Set("Range", "bytes="+strconv.FormatInt(p.Size, 10)+"-")
@@ -86,6 +98,8 @@ func (p fetchPartial) setRange(req *http.Request) {
 }
 
 // removeFetchPartial 检查续传父目录后依次清理元数据与数据文件。缺少路径或目录时无需处理。
+// removeFetchPartial verifies the parent directory and removes the companion metadata and partial data files.
+// Missing paths or directories are treated as already clean.
 func removeFetchPartial(path string) error {
 	if path == "" {
 		return nil
@@ -101,6 +115,7 @@ func removeFetchPartial(path string) error {
 }
 
 // removeFetchFile 将文件已经不存在视为清理完成，保留其他文件系统错误。
+// removeFetchFile treats a missing file as already removed while propagating other filesystem errors.
 func removeFetchFile(path string) error {
 	err := os.Remove(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -111,18 +126,22 @@ func removeFetchFile(path string) error {
 
 // fetchFile 跟踪下载文件、累计哈希、最近一次已同步的偏移和写入错误。
 // persistent 决定能否续传，keep 表示本次退出时是否保留前缀。
+// fetchFile tracks the download file, cumulative hash, last synced offset, and local write error.
+// persistent controls whether resuming is enabled, and keep indicates whether to retain the prefix on exit.
 type fetchFile struct {
-	file       *os.File
-	hash       hash.Hash
-	partial    fetchPartial
-	persistent bool
-	keep       bool
-	saved      int64
-	writeErr   error
+	file       *os.File     // 当前写入的持久续传文件或一次性临时文件 / Active persistent partial file or one-shot temporary file.
+	hash       hash.Hash    // 从偏移 0 开始累计的 SHA-256（恢复时先补算已提交前缀） / Cumulative SHA-256 starting from offset 0 (replayed over the committed prefix on resume).
+	partial    fetchPartial // 随每次写入推进的续传元数据快照 / Partial metadata snapshot advanced as bytes are written.
+	persistent bool         // 是否具备强 ETag、已知总长和持久路径，允许跨重试续传 / Whether strong ETag, known total length, and persistent path allow cross-retry resume.
+	keep       bool         // 关闭时是否保留前缀文件与 .json 记录供下次重试使用 / Whether to retain the partial file and .json record on close for future retries.
+	saved      int64        // 已同步落盘并写入检查点记录的字节偏移 / Byte offset already synced to disk and written into the checkpoint record.
+	writeErr   error        // 本地写入或检查点错误，用于与网络中断区分 / Local write or checkpoint error, distinguished from network interruption.
 }
 
 // openFetchFile 按响应选择三条路径之一，继续已确认的前缀、从零创建可续传文件，
 // 或在目标目录创建一次性临时文件。
+// openFetchFile picks one of three modes based on the response: resume a verified prefix, create a new resumable file,
+// or create a one-shot temporary file in the destination directory.
 func openFetchFile(ctx context.Context, destination, path string, record fetchPartial) (*fetchFile, error) {
 	persistent := path != "" && record.resumable()
 	output := &fetchFile{hash: sha256.New(), partial: record, persistent: persistent}
@@ -156,6 +175,8 @@ func openFetchFile(ctx context.Context, destination, path string, record fetchPa
 
 // prepareFetchPartialDirectory 创建续传目录并通过 Lstat 确认末级路径本身是目录，
 // 避免在目录链接下保存恢复状态。
+// prepareFetchPartialDirectory creates the partial directory and verifies via Lstat that the final path component is a real directory
+// so recovery state is never stored under a symlink.
 func prepareFetchPartialDirectory(path string) error {
 	if err := os.MkdirAll(path, 0o700); err != nil {
 		return err
@@ -172,6 +193,8 @@ func prepareFetchPartialDirectory(path string) error {
 
 // openFetchPrefix 打开已记录的前缀并核对文件身份，
 // 重算摘要后将文件位置停在已提交前缀末尾，供后续追加。
+// openFetchPrefix opens the recorded prefix file, verifies its identity, replays the hash over committed bytes,
+// and truncates/positions at the committed offset for subsequent appends.
 func openFetchPrefix(ctx context.Context, path string, size int64, digest io.Writer) (*os.File, error) {
 	expected, err := os.Lstat(path)
 	if err != nil || !expected.Mode().IsRegular() || expected.Size() < size {
@@ -186,6 +209,7 @@ func openFetchPrefix(ctx context.Context, path string, size int64, digest io.Wri
 		return nil, fmt.Errorf("saved download prefix changed before opening")
 	}
 	// 上次写入中断时，文件尾部可能还有未同步的数据。只对已提交部分计算哈希并截去多出的尾部。
+	// An interrupted write may leave unsynced trailing bytes; hash only the committed prefix and truncate the excess tail.
 	_, err = io.CopyN(digest, contextReader{ctx: ctx, r: file}, size)
 	if err == nil {
 		err = file.Truncate(size)
@@ -198,20 +222,26 @@ func openFetchPrefix(ctx context.Context, path string, size int64, digest io.Wri
 }
 
 // fetchWriter 将对文件的实际写入、增量摘要、检查点和进度通知绑定到一次复制操作。
+// fetchWriter binds physical file writes, incremental hashing, checkpointing, and progress reporting into a single io.Writer for io.Copy.
 type fetchWriter struct {
-	file     *fetchFile
-	progress func(int64, bool)
+	file     *fetchFile        // 关联的目标下载文件状态 / Associated destination download file state.
+	progress func(int64, bool) // 累计字节进度回调函数 / Callback reporting cumulative byte progress.
 }
 
 // writer 为当前下载关联进度回调，续传与完整下载共用同一套字节统计。
+// writer attaches a progress callback to this download so resumed and full downloads share identical byte accounting.
 func (f *fetchFile) writer(progress func(int64, bool)) io.Writer {
 	return fetchWriter{file: f, progress: progress}
 }
 
 // Write 只将成功写入的字节计入哈希和进度。单独保留本地写入错误，
 // 使调用方能将其与网络中断区分开来。
+// Write hashes and counts only bytes actually written to disk, storing local write errors separately
+// so callers can distinguish them from network interruptions.
 func (w fetchWriter) Write(data []byte) (int, error) {
 	f := w.file
+	// 仅对实际成功写入文件的字节计算摘要并推进偏移；首次写入或新增达 4 MiB 时落盘检查点。
+	// Hash and advance the offset only for bytes successfully written; checkpoint on the first write or every 4 MiB of new data.
 	written, err := f.file.Write(data)
 	f.hash.Write(data[:written])
 	f.partial.Size += int64(written)
@@ -227,6 +257,8 @@ func (w fetchWriter) Write(data []byte) (int, error) {
 
 // checkpoint 仅为仍未完成且确有新增内容的下载保存检查点。先同步文件，再原子写入记录，
 // 避免记录指向尚未落盘的字节。
+// checkpoint saves progress only for incomplete downloads with newly written bytes.
+// It fsyncs the data file before atomically writing the metadata record so the record never references unsynced bytes.
 func (f *fetchFile) checkpoint() error {
 	if !f.persistent || f.partial.Size <= f.saved || f.partial.Size >= f.partial.Total {
 		return nil
@@ -247,6 +279,7 @@ func (f *fetchFile) checkpoint() error {
 
 // keepPartial 传输中断时尝试追加最后一个检查点，
 // 只有记录了有效且未完成的前缀才允许保留文件。
+// keepPartial attempts a final checkpoint on transfer interruption and retains the partial file only if a valid incomplete prefix is saved.
 func (f *fetchFile) keepPartial() error {
 	if err := f.checkpoint(); err != nil {
 		return err
@@ -256,12 +289,15 @@ func (f *fetchFile) keepPartial() error {
 }
 
 // digest 返回已写入的全部字节的摘要，包括恢复时重新读过的前缀。
+// digest returns the hex-encoded SHA-256 of all written bytes, including any prefix replayed during resume.
 func (f *fetchFile) digest() string {
 	return hex.EncodeToString(f.hash.Sum(nil))
 }
 
 // finish 同步并关闭完整文件，移除续传记录后以不覆盖方式发布到暂存路径。若发布后同步失败，
 // 尝试撤回已经可见的目标。
+// finish syncs and closes the completed file, removes the checkpoint record, and publishes without overwriting to destination.
+// If directory sync fails after the target became visible, it attempts to remove the destination file.
 func (f *fetchFile) finish(destination string) error {
 	if err := f.file.Sync(); err != nil {
 		return err
@@ -274,6 +310,8 @@ func (f *fetchFile) finish(destination string) error {
 			return err
 		}
 	}
+	// 若发布已使目标路径可见但父目录同步失败，则尝试删去目标文件避免残留半完成状态。
+	// If publication already made destination visible but parent directory sync failed, attempt to unlink it to avoid leaving a half-committed file.
 	published, err := platform.PublishNewFile(f.file.Name(), destination)
 	if err != nil && published {
 		err = errors.Join(err, removeFetchFile(destination))
@@ -282,6 +320,7 @@ func (f *fetchFile) finish(destination string) error {
 }
 
 // close 关闭句柄并回收未保留的临时内容。需要继续下载的前缀及配套记录留给下次尝试。
+// close closes the file handle and cleans up unretained temporary files while preserving resumable prefixes and metadata for future attempts.
 func (f *fetchFile) close() {
 	f.file.Close()
 	if !f.keep {

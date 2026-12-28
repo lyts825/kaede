@@ -18,14 +18,14 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "e185dd9c7dd89e4d8d1436d52ec75de4b27bf52fd27771eb67b22d18b0d6129e"
-tree-sha256 = "27549dde717e577f2ab22e99c2e51c4e5871d5916a787abf4ed85002e2bc551b"
+sha256 = "8fd3ec1a98c9d4d13569288fb08f72532d9fa34452512a73a7ce5768c3b6e0be"
+tree-sha256 = "58ac1e61da0156b258d4dfd769878628d2578bd8806718faaa5a76e5d6a8af6c"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "task"
@@ -34,9 +34,9 @@ public-headers = ["include"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_task"
-cmake-targets = ["cpx_task::task"]
-pkg-config = ["cpx-task"]
+cmake-package = "kaede_task"
+cmake-targets = ["kaede_task::task"]
+pkg-config = ["kaede-task"]
 
 [[targets.platform]]
 when = { os = "linux" }

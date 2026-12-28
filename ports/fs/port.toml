@@ -18,23 +18,23 @@ edition = "c++17"
 
 [source]
 kind = "archive"
-sha256 = "490ea892d6ce97890906ae868af67923ac02868174259e8097e98fab371d1dec"
-tree-sha256 = "1853fd95bf2d14911f67db711017d43de127dd23c0106fec23751798e3a460f3"
+sha256 = "020901b28d018d316cac597e46068e471529fe91402d2ba13d7f2164049df2a1"
+tree-sha256 = "44983b27106000fcf86adbb83bfb58fb4b27ce92596b8cb5bcf27fea7387627d"
 
 [build]
 driver = "header-only"
 
 [dependencies]
-core = { registry = "cpx", version = "=0.1.0", public = true }
+core = { registry = "kaede", version = "=0.1.0", public = true }
 
 [[targets]]
 name = "fs"
 kind = "header-only"
 public-headers = ["include"]
-public-defines = ["CPX_FS_API=1"]
+public-defines = ["KAEDE_FS_API=1"]
 dependencies = ["core"]
 
 [targets.export]
-cmake-package = "cpx_fs"
-cmake-targets = ["cpx_fs::fs"]
-pkg-config = ["cpx-fs"]
+cmake-package = "kaede_fs"
+cmake-targets = ["kaede_fs::fs"]
+pkg-config = ["kaede-fs"]

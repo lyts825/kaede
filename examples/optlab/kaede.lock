@@ -1,41 +1,41 @@
 format = 2
-manifest-sha256 = '5930c45c0267553d7d3d06a145750eabfe985e097b89495b68be85d77e89a596'
+manifest-sha256 = '08d85b754876d358eca30459ec1ece47df421666f92855de4822eca9383518a4'
 
 [[registry]]
-name = 'cpx'
-snapshot-sha256 = '4f8e09abf980ea3680f899d16a3bd648d938c2bed3ad1be2cddbca73857af696'
+name = 'kaede'
+snapshot-sha256 = '1ad001fd4745a8a6c5bbe68374d302b7b322fba110cbb3727587c568370289e6'
 kind = 'sparse'
 
 [[package]]
-id = 'cpx/args@0.1.0#2'
-archive-sha256 = '3a3b61730753bbdf522e212bc77960369a81a9fa7e9982eff6eb082191ab3e3f'
-source-tree-sha256 = 'ac16487511a9420589c838ad8f4ba7d5999f87ea476b0ecfe2240e9059283fae'
-port-tree-sha256 = 'b72f37dfee79efa2b831a9614f131863d58a4bd0371e4d670c915d650e092469'
-port-archive-sha256 = '9ce490e1547691418d4944265bfb93df19fcb87ac9194ff472dffc3e013b9475'
+id = 'kaede/args@0.1.0#2'
+archive-sha256 = '43a240520db7e0bd8c970665a77f3f90f53dba9913a6f55b6f7de5c1d1b0e53a'
+source-tree-sha256 = '70e9b65c9180e33a5133205582cfb4fab87ea74e9875fcc5a7be0020da9d0473'
+port-tree-sha256 = '8aa3a7e0c9a4b4c0df39d9f8e851dca52848e67bf123df249f15f18d150d2f51'
+port-archive-sha256 = 'aea543f00ef249730589fbd7efc8d83e61e26b765b4fcbbc89ad087d03c411ae'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/autodiff@0.1.0#1'
-archive-sha256 = '7a0c82c24bad2c74ac1dcce59b92ac6a7bfaa2f4371b7030634e411e19ba341b'
-source-tree-sha256 = '5130b2918e821ac0da9a15b571d31b9841117447fa0b492ae7215fe4f8570fb8'
-port-tree-sha256 = '974ba3eedc73ffe1f3ba344d5dba947b76b8e4872c968a431d23518be7445b46'
-port-archive-sha256 = '7d262f82dec0c9724f9627691a817ee5a4e505b79ee514cfc52f2c611db403da'
+id = 'kaede/autodiff@0.1.0#1'
+archive-sha256 = '8e1aa28b3de8fcd51086d370e45cb8b2ba2f3e68a282638cd6ce3fc141edde36'
+source-tree-sha256 = '976c7b4543eafc3bf5a33c697974d54302a4e64133846630b340755910cbe83f'
+port-tree-sha256 = 'fe32922caad7c4791e3610a44a8ab64781416b63e45315670fdf035b4ddaa27f'
+port-archive-sha256 = '5145a387afe770773e9920e7743f6fde8bb4724047413a0ee8ce855e244902cd'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/core@0.1.0#1'
-archive-sha256 = 'deb3522a67ca00a52d510682a748b22410e669ec6c7b7745189ae0700ffee024'
-source-tree-sha256 = 'cb5f5dc173fec7f7b6b652979468a78bd7216e7e134f25e3e442f8df38c822d7'
-port-tree-sha256 = '5386cc1895d8304d3683bfa492773b97325db9423c94a58f98cbf766ab935c94'
-port-archive-sha256 = 'c0d7a4ea526e465510e7e0ccef25ef0072d21f788ea7614e4b1ca357fbb4dd09'
+id = 'kaede/core@0.1.0#1'
+archive-sha256 = '86ed6bb81a2578b81877a0232f0d92c087bcbf548fe1e0e7b9046e365b46a05e'
+source-tree-sha256 = '28b1bffb887770d3884a77bafb714b7699736ced3c106168f88fd48320a451a1'
+port-tree-sha256 = '293d7d32ce5defcb03910ff34ff62eb625492625fa4f6681f3baf92765549def'
+port-archive-sha256 = '0e87986437b005162d6e9dc1a527fa93ba2d87d674679c711de7188977b2717c'
 patch-sha256 = []
 
 [[package]]
-id = 'cpx/optimize@0.3.0#1'
-archive-sha256 = '9f790a7257aade6bded49a597811794ba55a12daee4c9e92b102c98d9f6815ed'
-source-tree-sha256 = '42eda6617b845a388e2c0fef8687f2ba71519ac8198f1450a133666ccd3c9aeb'
-port-tree-sha256 = '12af5689dcca4961fbc55c552dfc8f37a6b36151434c7a162f7e8884a8010dec'
-port-archive-sha256 = '970b1445e333bee4352dc890d9c993139100ab69816e3b8317093a971a680f9b'
+id = 'kaede/optimize@0.3.0#1'
+archive-sha256 = 'c2f384cd70b7e41ce3093bb7746ee69236a3fb85ca08ed451de264a0863c726e'
+source-tree-sha256 = '382e67320e96efd8722a83107d26b7c9335c1b145b9edae3cac50e5f05c98642'
+port-tree-sha256 = 'c8995ebbc972721288a04a2ca6f3cd78d5b7c9bf716c3e71dd6a48eb654d0567'
+port-archive-sha256 = '2cd8fd0851086068e732ce34ea81f67a530d5de2707bb02683f255e6213ddc58'
 patch-sha256 = []
 
 [[solution]]
@@ -46,8 +46,8 @@ root-features = []
 selector-sha256 = '5275713ee49e500f7c0111cb0a641bf80e7e0d7c5774e270c986f7723635df4e'
 
 [[solution.edge]]
-from = 'cpx/args@0.1.0#2'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/args@0.1.0#2'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -55,8 +55,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/autodiff@0.1.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/autodiff@0.1.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -64,8 +64,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/optimize@0.3.0#1'
-to = 'cpx/autodiff@0.1.0#1'
+from = 'kaede/optimize@0.3.0#1'
+to = 'kaede/autodiff@0.1.0#1'
 name = 'autodiff'
 context = 'target'
 public = true
@@ -73,8 +73,8 @@ features = []
 request = '=0.1.0'
 
 [[solution.edge]]
-from = 'cpx/optimize@0.3.0#1'
-to = 'cpx/core@0.1.0#1'
+from = 'kaede/optimize@0.3.0#1'
+to = 'kaede/core@0.1.0#1'
 name = 'core'
 context = 'target'
 public = true
@@ -83,7 +83,7 @@ request = '=0.1.0'
 
 [[solution.edge]]
 from = 'workspace:optlab'
-to = 'cpx/args@0.1.0#2'
+to = 'kaede/args@0.1.0#2'
 name = 'args'
 context = 'target'
 public = false
@@ -92,7 +92,7 @@ request = '^0.1.0'
 
 [[solution.edge]]
 from = 'workspace:optlab'
-to = 'cpx/optimize@0.3.0#1'
+to = 'kaede/optimize@0.3.0#1'
 name = 'optimize'
 context = 'target'
 public = false

@@ -1,3 +1,6 @@
+// offline_export.go 实现按现有锁导出完整离线注册表材料（配方、直连包及预编译产物）的流程。
+// offline_export.go exports a complete offline bundle of registry materials (recipes, direct packages, and prebuilt artifacts) required by the existing lock.
+
 package resolve
 
 import (
@@ -14,6 +17,8 @@ import (
 
 // ExportOffline 按现有锁导出全部求解任务需要的注册表材料。
 // 持有缓存和工作区的共享锁，校验现有选择，不生成或写入新解。
+// ExportOffline exports all registry materials required by every locked resolution job.
+// It holds shared cache and workspace leases, validates the existing selection, and never generates or writes a new lock.
 func ExportOffline(root, destination string, opt Options) (_ string, resultErr error) {
 	root, err := cleanPath(".", root)
 	if err != nil {
@@ -27,6 +32,8 @@ func ExportOffline(root, destination string, opt Options) (_ string, resultErr e
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// 锁顺序不变量：先申请缓存共享租约，再申请工作区共享锁，最后检查是否有未完成事务。
+	// Lock-order invariant: acquire the shared cache lease first, then the shared workspace lock, then verify no incomplete transaction exists.
 	ctx, releaseCache, err := platform.LeaseCacheContext(ctx, cache, platform.SharedLease)
 	if err != nil {
 		return "", err
@@ -65,6 +72,7 @@ func ExportOffline(root, destination string, opt Options) (_ string, resultErr e
 		return "", err
 	}
 	// 始终使用已锁定的目录。传输选项只决定能否按摘要补取本机缺少的对象。
+	// Always honor the pinned registry directory; transport flags only control whether missing objects may be fetched by digest.
 	input := opt.RegistryDir
 	if input == "" {
 		input = os.Getenv("KAEDE_REGISTRY_DIR")
@@ -94,6 +102,8 @@ func ExportOffline(root, destination string, opt Options) (_ string, resultErr e
 				byID[selected.id] = selected.recipe
 				// 原生配方可在构建时选择不同变体，离线包要保留这些候选，
 				// 纯预编译配方则按每个解实际选中的变体和目标收集。
+				// Native recipes may choose different variants at build time so keep all candidates in the bundle;
+				// prebuilt-only recipes collect only the variants and targets selected by each solution.
 				if selected.manifest.Build.Driver == "native" {
 					for i := range selected.manifest.Artifacts {
 						variant := &selected.manifest.Artifacts[i]
@@ -119,6 +129,8 @@ func ExportOffline(root, destination string, opt Options) (_ string, resultErr e
 			}
 		}
 	}
+	// 按锁内包记录的原始顺序汇总配方和直连包对象，保持导出集合确定。
+	// Collect recipe and direct-package objects in locked package order to keep the export set deterministic.
 	recipes := make([]*registry.Recipe, 0, len(closure.Packages))
 	directs := make([]*registry.DirectPackage, 0, len(directByID))
 	for _, lockedPackage := range closure.Packages {
@@ -129,6 +141,7 @@ func ExportOffline(root, destination string, opt Options) (_ string, resultErr e
 		}
 	}
 	// 发布导出结果前再次检查根清单、成员、补丁和本地配方，确保仍对应本次读取的锁。
+	// Re-check root manifest, members, patches, and direct ports before publishing to guarantee the bundle matches the lock that was read.
 	confirm := func() error {
 		if err := unchanged(root, manifest, lockData); err != nil {
 			return err
@@ -141,6 +154,8 @@ func ExportOffline(root, destination string, opt Options) (_ string, resultErr e
 		}
 		return checkTransaction(root, true)
 	}
+	// 保护输入目录、锁文件和各本地依赖关键路径，防止导出目标覆盖当前工作区材料。
+	// Protect the input registry dir, lockfile, and critical local-dependency paths so export cannot overwrite workspace inputs.
 	protected := []string{input, filepath.Join(root, "kaede.lock")}
 	for _, dir := range sortedKeys(w.locals) {
 		protected = append(protected, filepath.Join(dir, ".git"), filepath.Join(dir, ".kaede"), filepath.Join(dir, "kaede.toml"))
@@ -150,6 +165,8 @@ func ExportOffline(root, destination string, opt Options) (_ string, resultErr e
 
 // offlineJobs 检查锁与矩阵任务是否一一对应。导出需要完整工作区，
 // 不能只验证当前主机上的活动解。
+// offlineJobs verifies a one-to-one match between locked solutions and matrix jobs,
+// ensuring export covers the entire workspace instead of only the active host row.
 func offlineJobs(w *workspace, lock *lockFile) ([]job, error) {
 	if len(lock.Solutions) == 0 {
 		return nil, fmt.Errorf("LOCK_SOLUTION_MISSING: kaede.lock contains no solutions; run kaede lock")
@@ -157,6 +174,7 @@ func offlineJobs(w *workspace, lock *lockFile) ([]job, error) {
 	jobs := w.jobs
 	if len(w.manifest.Workspace.ResolveTargets) == 0 && lock.Solutions[0].Host != model.HostTarget() {
 		// 隐式矩阵属于创建锁的主机。另一台主机导出时应还原原始主机条件，再验证配方。
+		// An implicit matrix belongs to the host that created the lock; recreate that original host row when exporting from another host.
 		host := lock.Solutions[0].Host
 		if !model.SupportedTarget(host) || model.IsWASI(host) {
 			return nil, fmt.Errorf("LOCK_INVALID: unsupported implicit lock host %q", host)

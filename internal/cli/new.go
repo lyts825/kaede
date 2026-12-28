@@ -42,7 +42,7 @@ type projectTemplate struct {
 	edition   string // 语言标准（C++ 如 c++20，C 如 c17）。 / Language standard (e.g., c++20 for C++, c17 for C).
 	useC      bool   // true 表示生成 C 模板，false 表示生成 C++ 模板。 / True for C templates, false for C++.
 	workspace bool   // true 表示生成包含 app/lib 成员目录的工作区模板。 / True to generate a workspace with an app/lib member directory.
-	script    bool   // true 表示生成带 // /// cpx 内联元数据的单文件脚本。 / True to generate a single-file script with inline // /// cpx metadata.
+	script    bool   // true 表示生成带 // /// kaede 内联元数据的单文件脚本。 / True to generate a single-file script with inline // /// kaede metadata.
 	portable  bool   // true 表示使用格式 2 并配置原生与 WASI 可移植矩阵。 / True to emit schema v2 with native + WASI portable targets.
 	threads   bool   // true 表示生成多线程示例并切换为 wasm32-wasip1-threads 目标（自动启用 portable）。 / True to emit threaded examples targeting wasm32-wasip1-threads (implies portable).
 }
@@ -62,20 +62,20 @@ func newProjectTemplate(o options) (projectTemplate, error) {
 	}
 	if t.script && len(o.positional) == 1 {
 		if t.useC && !scriptUsesC(o.positional[0]) {
-			return t, usageError("--c 脚本需要 .c 扩展名")
+			return t, usageError("--c scripts require the .c extension")
 		}
 		t.useC = scriptUsesC(o.positional[0])
 	}
 	shared, headerOnly, lib := o.values["shared"] != "", o.values["header-only"] != "", o.values["lib"] != ""
 	if t.portable && (t.script || shared) {
-		return t, usageError("--portable 和 --threads 需要工程清单和静态链接，不能与 --script 或 --shared 同用")
+		return t, usageError("--portable and --threads require a project manifest and static linking and cannot be used with --script or --shared")
 	}
 	if t.script && (shared || headerOnly || lib || t.workspace) {
-		return t, usageError("--script 不能与 --lib、--shared、--header-only 或 --workspace 一起使用")
+		return t, usageError("--script cannot be combined with --lib, --shared, --header-only, or --workspace")
 	}
 	switch {
 	case shared && headerOnly:
-		return t, usageError("--shared 和 --header-only 只能选择一个")
+		return t, usageError("choose either --shared or --header-only")
 	case shared:
 		t.kind = "sharedlib"
 	case headerOnly:
@@ -86,12 +86,12 @@ func newProjectTemplate(o options) (projectTemplate, error) {
 	if t.useC {
 		t.edition = cmp.Or(o.values["edition"], "c17")
 		if !slices.Contains([]string{"c89", "c90", "c99", "c11", "c17", "c23"}, t.edition) {
-			return t, usageError("--c 不支持 --edition %q；可选 c89、c90、c99、c11、c17、c23", t.edition)
+			return t, usageError("--c does not support --edition %q. Choose c89, c90, c99, c11, c17, or c23", t.edition)
 		}
 	} else {
 		t.edition = cmp.Or(o.values["edition"], "c++20")
 		if model.CXXLevel(t.edition) == 0 {
-			return t, usageError("--edition %q 不是受支持的 C++ 标准；C 标准需要 --c", t.edition)
+			return t, usageError("--edition %q is not a supported C++ standard. Use --c for C standards", t.edition)
 		}
 	}
 	return t, nil
@@ -269,16 +269,16 @@ int main() {
 		// 共享库模板在构建库本身时定义导出宏，使用方包含同一头文件时走导入声明分支。
 		// Shared library templates export symbols while building the library and import them when included by consumers.
 		if t.kind == "sharedlib" {
-			header += `#if defined(_WIN32) && defined(CPX_BUILD_GREETING)
-#  define CPX_GREETING_API __declspec(dllexport)
+			header += `#if defined(_WIN32) && defined(KAEDE_BUILD_GREETING)
+#  define KAEDE_GREETING_API __declspec(dllexport)
 #elif defined(_WIN32)
-#  define CPX_GREETING_API __declspec(dllimport)
+#  define KAEDE_GREETING_API __declspec(dllimport)
 #else
-#  define CPX_GREETING_API
+#  define KAEDE_GREETING_API
 #endif
 
-` + "CPX_GREETING_API " + signature + ";\n\n#undef CPX_GREETING_API\n"
-			manifest.WriteString("defines = [\"CPX_BUILD_GREETING\"]\n")
+` + "KAEDE_GREETING_API " + signature + ";\n\n#undef KAEDE_GREETING_API\n"
+			manifest.WriteString("defines = [\"KAEDE_BUILD_GREETING\"]\n")
 		} else {
 			header += signature + ";\n"
 		}
@@ -355,7 +355,7 @@ func createScriptFile(path string, template projectTemplate) (_ string, resultEr
 		return "", err
 	}
 	if !isScriptPath(dest) {
-		return "", usageError("脚本文件 %q 需要 C/C++ 源文件扩展名（如 .cpp 或 .c）", path)
+		return "", usageError("script file %q requires a C/C++ source extension such as .cpp or .c", path)
 	}
 	dir := filepath.Dir(dest)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -374,12 +374,12 @@ func createScriptFile(path string, template projectTemplate) (_ string, resultEr
 		return "", err
 	}
 	if !acquired {
-		return "", fmt.Errorf("WORKSPACE_BUSY: 脚本目录正在被另一个 cpx 进程修改")
+		return "", fmt.Errorf("WORKSPACE_BUSY: another Kaede process is modifying the script directory")
 	}
 	defer releaseAfter(&resultErr, release)
 	if info, err := os.Stat(dest); err == nil {
 		if !info.Mode().IsRegular() {
-			return "", usageError("脚本路径 %q 应指向普通源文件", path)
+			return "", usageError("script path %q must point to a regular source file", path)
 		}
 		data, err := os.ReadFile(dest)
 		if err != nil {
@@ -402,7 +402,7 @@ func createScriptFile(path string, template projectTemplate) (_ string, resultEr
 	}
 	var body string
 	if template.useC {
-		body = fmt.Sprintf(`// /// cpx
+		body = fmt.Sprintf(`// /// kaede
 // edition = %q
 // dependencies = []
 // ///
@@ -410,12 +410,12 @@ func createScriptFile(path string, template projectTemplate) (_ string, resultEr
 #include <stdio.h>
 
 int main(void) {
-    puts("Hello from Kaede script!");
+    puts("Hello from kaede script!");
     return 0;
 }
 `, template.edition)
 	} else {
-		body = fmt.Sprintf(`// /// cpx
+		body = fmt.Sprintf(`// /// kaede
 // edition = %q
 // dependencies = []
 // ///
@@ -423,12 +423,12 @@ int main(void) {
 #include <iostream>
 
 int main() {
-    std::cout << "Hello from Kaede script!\n";
+    std::cout << "Hello from kaede script!\n";
 }
 `, template.edition)
 	}
 	if _, err := platform.CreateFile(dest, templateBytes(body), 0o644); err != nil {
-		return "", fmt.Errorf("无法创建脚本 %s: %w", dest, err)
+		return "", fmt.Errorf("cannot create script %s: %w", dest, err)
 	}
 	return dest, nil
 }
@@ -456,7 +456,7 @@ func writeProjectTemplate(path string, template projectTemplate, createDirectory
 	}
 	name := filepath.Base(dest)
 	if createDirectory && (!projectName.MatchString(name) || !model.ValidName(name)) {
-		return "", "", usageError("工程目录名 %q 必须以字母开头，仅使用字母、数字、- 或 _，并避开系统保留名称", name)
+		return "", "", usageError("project directory name %q must start with a letter, use only letters, digits, hyphens, and underscores, and avoid reserved system names", name)
 	}
 	if !createDirectory {
 		name = initPackageName(name)
@@ -504,7 +504,7 @@ func writeProjectTemplate(path string, template projectTemplate, createDirectory
 		} else if exists, err := platform.DirectoryExists(dir); err != nil {
 			return "", "", err
 		} else if !exists {
-			return "", "", fmt.Errorf("工程目录 %s 不存在: %w", dir, os.ErrNotExist)
+			return "", "", fmt.Errorf("project directory %s does not exist: %w", dir, os.ErrNotExist)
 		}
 		release, acquired, err := platform.TryDirectoryLease(dir)
 		if err != nil {
@@ -515,7 +515,7 @@ func writeProjectTemplate(path string, template projectTemplate, createDirectory
 			// 避免删除对方的工作路径。
 			// Another initializer may already be using directories we created; clear rollback tracking so we never delete its work.
 			created = nil
-			return "", "", usageError("工程目录 %s 正在初始化", dir)
+			return "", "", usageError("project directory %s is being initialized", dir)
 		}
 		releases = append(releases, release)
 		if err := checkProjectMetadata(dir); err != nil {
@@ -553,7 +553,7 @@ func writeProjectTemplate(path string, template projectTemplate, createDirectory
 			if file.name == ".gitignore" && errors.Is(err, os.ErrExist) {
 				continue
 			}
-			return "", "", fmt.Errorf("无法创建 %s: %w", full, err)
+			return "", "", fmt.Errorf("cannot create %s: %w", full, err)
 		}
 	}
 	// 发布根清单前再次检查工程元数据。清单是其他命令发现工程的入口，
@@ -565,7 +565,7 @@ func writeProjectTemplate(path string, template projectTemplate, createDirectory
 	manifestPath := filepath.Join(dest, "kaede.toml")
 	committed, err = platform.CreateFile(manifestPath, templateBytes(manifest), 0o644)
 	if err != nil {
-		return "", "", fmt.Errorf("无法发布 %s: %w", manifestPath, err)
+		return "", "", fmt.Errorf("cannot publish %s: %w", manifestPath, err)
 	}
 	return dest, name, nil
 }
@@ -607,7 +607,7 @@ func checkProjectMetadata(dest string) error {
 	for _, name := range []string{"kaede.toml", "kaede.lock"} {
 		path := filepath.Join(dest, name)
 		if _, err := os.Lstat(path); err == nil {
-			return fmt.Errorf("%s 已存在: %w", path, os.ErrExist)
+			return fmt.Errorf("%s already exists: %w", path, os.ErrExist)
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
