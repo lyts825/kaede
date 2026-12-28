@@ -248,7 +248,7 @@ kaede-vm --wasm-cache guide.wasm
 
 本版基于最终开发快照 `3.0.0-dev.50`。发行文件支持 Windows x64 和 Linux x86-64。
 
-命令帮助、进度和诊断使用 ASCII 英文。自动化脚本可通过错误码和退出码判断失败类型。独立检查器源码放在 `kcc` 分支。也可以在 Kaede 源码中构建[同版本的检查器](cmd/kcc/README.md)。
+命令帮助、进度和诊断使用 ASCII 英文。自动化脚本可通过错误码和退出码判断失败类型。可以从本仓库[构建独立检查器](cmd/kcc/README.md)，也可以下载[只含 KCC 1.1.0 和示例的源码](https://github.com/lyts825/kaede/tree/97e20f7171c65d7eaa03248a3c7b611b14fa6181)。
 
 ## 3.0.0-dev.49 KCC 固定数组、范围循环和独立检查命令
 
@@ -485,3 +485,5 @@ go build -o kcc ./cmd/kcc
 ```
 
 发行构建使用 Python 3.11 或更新版本。**python scripts/fetch_release_runtime.py** 从 **linux-runtime-v1** Release 获取并校验 Linux 运行时。**python scripts/package.py --help** 列出工具链准备和便携包选项。
+
+维护旧版 cpx Team 共享编译缓存时，请参阅 [Team 3.0.0-team.1 的源码与使用说明](https://github.com/lyts825/kaede/tree/b4c579304d6d850a1e6b2da6ed01dea9c6498492)。

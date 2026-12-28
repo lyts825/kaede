@@ -2,24 +2,26 @@
 
 `kcc` 用于检查 C 和 C++ 源码。它和 `kaede compile --check-only` 使用同一个检查器，默认启用严格检查。单独复制 `kcc` 就能使用，无需安装编译器或运行时。检查过程不生成目标文件，也不执行输入程序。
 
-## 检查示例
+## 从源码构建并检查示例
 
-在本地交付目录打开终端，选择对应平台的命令。第一组源码需要联合检查。C 函数分配并填充数组，C++ 入口用两个视图求和，最后释放数组。
+安装 Go 1.25 或更新版本，在仓库根目录运行对应平台的命令。第一个示例需要一起检查两个文件。C 函数分配并填充数组，C++ 入口用两个视图求和，最后释放数组。
 
 **Windows x64**（PowerShell）
 
 ```powershell
-.\windows-amd64\kcc.exe --version
-.\windows-amd64\kcc.exe examples/kcc/memory/src/sequence.c examples/kcc/memory/src/main.cpp
-.\windows-amd64\kcc.exe examples/kcc/output.cpp --json
+go build -o dist/kcc.exe ./cmd/kcc
+.\dist\kcc.exe --version
+.\dist\kcc.exe examples/kcc/memory/src/sequence.c examples/kcc/memory/src/main.cpp
+.\dist\kcc.exe examples/kcc/output.cpp --json
 ```
 
 **Linux x86-64**
 
 ```sh
-./linux-amd64/kcc --version
-./linux-amd64/kcc examples/kcc/memory/src/sequence.c examples/kcc/memory/src/main.cpp
-./linux-amd64/kcc examples/kcc/output.cpp --json
+go build -o dist/kcc ./cmd/kcc
+./dist/kcc --version
+./dist/kcc examples/kcc/memory/src/sequence.c examples/kcc/memory/src/main.cpp
+./dist/kcc examples/kcc/output.cpp --json
 ```
 
 最后一条命令检查 `output.cpp`。函数 `double_samples` 从 `std::array` 读取 4 个值，把每个值的两倍写入新数组。函数通过 `release()` 把所有权交给调用方。调用方用范围 `for` 遍历 `std::span`，再调用 `delete[]`。通过时，JSON 中的 `memory_checked` 为 `true`。
