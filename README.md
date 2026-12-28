@@ -244,7 +244,9 @@ kaede-vm --wasm-cache guide.wasm
 
 缓存位于 Windows 的 `%LOCALAPPDATA%\kaede-wasm-v1` 或 Linux 的 `$XDG_CACHE_HOME/kaede-wasm-v1`。Linux 未设置 `XDG_CACHE_HOME` 时使用 `~/.cache/kaede-wasm-v1`。这个目录与工程的 `--cache-dir` 分开。**请保持缓存私有，禁止向应用挂载缓存目录、其父目录或子目录。** 清理前先退出使用缓存的进程，移除 `kaede-wasm-v1` 后可重新生成缓存。
 
-## 3.0.0-dev.50 英文诊断和独立 KCC 源码
+## 1.1.0
+
+本版基于最终开发快照 `3.0.0-dev.50`。发行文件支持 Windows x64 和 Linux x86-64。
 
 命令帮助、进度和诊断使用 ASCII 英文。自动化脚本可通过错误码和退出码判断失败类型。独立检查器源码放在 `kcc` 分支。也可以在 Kaede 源码中构建[同版本的检查器](cmd/kcc/README.md)。
 
