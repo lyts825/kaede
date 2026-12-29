@@ -1,489 +1,75 @@
-# Kaede
+# ![Kaede](.github/kaede.svg)
 
-Kaede 用于构建、测试、运行和分发 C/C++ 工程。它用 kaede.toml 声明工程，用 kaede.lock 固定依赖。Windows 和 Linux 完整版自带原生工具链，支持按锁文件离线构建。
+<p align="center">
+  <strong>C/C++ 包管理与构建工具</strong><br>
+  完整版自带编译器和常用库，支持离线构建。
+</p>
 
-## 安装与使用
+<p align="center">
+  下载 &nbsp;
+  <a href="https://github.com/lyts825/kaede/releases/latest/download/kaede-windows-amd64.exe"><strong>Windows x64</strong></a>
+  ·
+  <a href="https://github.com/lyts825/kaede/releases/latest/download/kaede-linux-amd64"><strong>Linux x86-64</strong></a>
+  ·
+  <a href="https://github.com/lyts825/kaede/releases">所有版本</a>
+</p>
 
-从 [GitHub Releases](https://github.com/lyts825/kaede/releases) 下载已发布版本。使用同版 SHA256SUMS 校验下载文件，完整解压，再把目录加入 PATH。
+## 运行第一个项目
+
+用 [SHA256SUMS](https://github.com/lyts825/kaede/releases/latest/download/SHA256SUMS) 校验文件后，按系统改名。
+
+- Windows 版改为 `kaede.exe`。
+- Linux 版改为 `kaede`，执行 `chmod +x kaede`。
+
+把程序放到 `PATH` 中的目录。打开终端，创建并运行一个 C++20 项目。
 
 ```sh
-kaede version
 kaede init hello
 cd hello
-kae run --offline
+kaede run --offline
 kaede test --frozen
 ```
 
-**kae** 与 **kaede** 使用相同参数和退出码。Windows 包提供 **kae.cmd**，Unix 便携包提供指向主程序的软链接。
+程序输出 `Hello from hello!`，测试通过时显示 `PASS  hello-test`。创建 C 项目时，给 `init` 加上 `--c`。
 
-```sh
-kaede build --help
-kaede tree fmt
-kaede lock --check --offline
-kaede sync --ide-only
-kaede export --help
-```
+## 常用命令
 
-已有工程迁移时，先备份原清单、锁文件和本地配置，再使用 **kaede.toml** 与 **kaede.lock**。环境变量使用 **KAEDE_*** 前缀，构建状态保存在 **.kaede/**。C++ 包标识与头文件仍可使用 **cpx/**。
+`kaede.toml` 声明项目依赖，`kaede.lock` 锁定版本。建议把两个文件一起提交到 Git。
 
-## 用 KCC 和原生工具链混合编译
-
-从仓库根目录运行[示例工程](examples/kcc/kaede.toml)。KCC 将 C 函数直接编译成 x86-64 目标文件。原生工具链编译使用标准库的 C++ 入口，再链接两个文件。输出的最后一行应为 `100 -> 338350`。
-
-```sh
-kaede run --project examples/kcc --release --kcc --frozen -v
-```
-
-在 `build`、`run` 和 `test` 中，`--kcc` 按源文件启用内置编译器。工程默认沿用原来的构建方式。要单独生成目标文件，请用 `kaede compile`。可用参数、回退条件和链接要求见 [KCC 设计与使用说明](internal/kcc/README.md)。
-
-要在编译期检查局部借用、初始化和固定数组下标，可以单独编译[折扣示例](examples/kcc/borrow.c)。`--memory-safe` 会拒绝超出 [KCC 检查范围](internal/kcc/README.md#memory-safe)的工作区源码。上面的混合工程含有标准库头文件，无法通过严格检查。
-
-```sh
-kaede compile examples/kcc/borrow.c --memory-safe -o .kaede/borrow.o
-```
-
-要一起检查 C 分配函数和 C++ 调用方，可以使用[内存检查工程](examples/kcc/memory/kaede.toml)。`--check-only` 只分析源码。第二条命令按清单启用检查，构建并运行程序。通过[输出参数](internal/kcc/README.md#pointer-output)返回的指针也可以跨文件检查。
-
-```sh
-kaede compile --check-only examples/kcc/memory/src/sequence.c examples/kcc/memory/src/main.cpp
-kaede run --project examples/kcc/memory --offline --locked
-```
-
-只需检查源码时，可以单独使用 [`kcc`](cmd/kcc/README.md)。它与 `kaede compile --check-only` 共用检查器，无需安装原生编译器。[输出参数示例](examples/kcc/output.cpp)展示了固定数组借用、所有权移交和范围循环的用法。
-
-```sh
-kcc examples/kcc/output.cpp --json
-```
-
-配置好 WASI SDK 35 后，也可以用混合引擎运行[平方和工程](examples/kcc/kaede.toml)。KCC 直接生成 Wasm 目标文件。SDK 负责编译标准库入口和链接。`kaede-vm` 可单独报告热点循环的编译次数和回退次数。
-
-```sh
-kaede run --project examples/kcc --release --kcc --frozen --target wasm32-wasip1 --engine hybrid -v
-kaede-vm --engine hybrid --jit-stats examples/kcc/.kaede/dist/wasm32-wasip1/release/kcc-example/kcc-example.wasm
-```
-
-## 选择 C++ 脚本的 JIT 引擎
-
-在 Windows x64 或 Linux x86-64 上，`--jit=auto` 优先用 KCC 编译整个输入。`--jit=hybrid` 按函数选择，适合同时包含整数借用和浮点计算的脚本。也可以用 `--jit=kcc`、`--jit=builtin` 或 `--jit=clang` 指定引擎。
-
-```sh
-kaede run examples/jit-sum.cpp --jit=auto --jit-stats
-kaede run examples/jit-kcc.cpp --jit=kcc --memory-safe
-kaede run examples/jit-hybrid.cpp --jit=hybrid --jit-stats
-kaede run examples/jit-heap.cpp --jit=kcc --memory-safe --jit-stats
-kaede repl --jit=hybrid
-```
-
-前两条输出 `338350`。第三条输出 `19.5`，另在标准错误中报告 KCC 编译了 1 个函数，原内置引擎编译了 2 个函数。第四条运行[堆数组示例](examples/jit-heap.cpp)，通过借用填充 100 个整数并求和，输出 `5050`。
-
-需要检查所有函数时，指定 `--jit=kcc` 或给自动、混合模式加上 `--memory-safe`。发现内存错误或无法证明借用安全时，脚本会在执行前停止。详见[模式选择、检查范围和性能对照](internal/builtinjit/README.md)。
-
-[可直接求值的短脚本](internal/builtinjit/README.md#short)通过完整检查后，运行器可以直接输出结果，省去机器码生成和映射。部分混合脚本也适用，包括使用已知条件选择分支、再做浮点换算的[混合示例](examples/jit-hybrid.cpp)。含循环或堆分配的函数仍生成机器码。
-
-## 内置 C++ 即时编译
-
-在 Windows x64 或 Linux x86-64 上，`--jit=builtin` 可直接运行数值型 C++ 脚本。Kaede 解析源码并生成中间指令，再把指令编译成 x86-64 机器码，在当前进程中执行。内置后端不查找 Clang，也不创建依赖锁或磁盘代码缓存。请只运行可信代码。
-
-内置 JIT 会尽量把简单 `for` 和 `while` 循环的计数器、累加值保留在寄存器里。正整数常量作除数时，部分除法和取余可改用乘法、移位和加减法。负数的商仍向零截断。比较结果只用于紧随其后的分支时，生成器可以直接根据比较结果跳转。
-
-含输出或复杂控制流的循环沿用通用路径。两条路径都检查有符号整数溢出和除零。初始条件为假时，循环体不会执行。
-
-JIT 只在入口条件足以排除溢出时，才省去计数器单步更新的检查。例如，`i < n` 成立时，同位宽的有符号整数 `i` 可以安全加一。对于 `i <= n`，还要确认 `n` 是小于该类型最大值的常量。累加值仍需单独检查。
-
-对只有一个计数器和一个 `double` 累加器的简单循环，JIT 会在入口核对计数器和累加值。若每一步都能精确表示，就按区间直接求和。对 `s += 0.1` 这样的固定加数，JIT 只合并舍入步长相同的连续迭代，跨零或浮点间距变化时逐次计算。初值不符或无法确认结果时，仍执行原循环。
-
-从仓库根目录运行[平方和示例](examples/jit-sum.cpp)。程序计算前 100 个正整数的平方和，输出 `338350`。
-
-```sh
-kaede run examples/jit-sum.cpp --jit=builtin --timeout 2s
-kaede repl --jit=builtin
-```
-
-在交互会话中逐行输入以下内容。两次调用分别输出 `42` 和 `44`。表达式末尾加分号会省略结果。
-
-```cpp
-int twice(int x) { return x * 2; }
-int n = 21;
-twice(n)
-++n;
-twice(n)
-```
-
-用 `%reset` 清空变量和函数，用 `%quit` 退出。圆括号或花括号未闭合时可以换行。交互终端遇到错误会保留上一轮的变量值，已写出的内容无法撤回。管道输入遇错即停止。`--timeout` 在会话中按每次输入单独计时。
-
-### `--jit=builtin` 的支持范围
-
-| 项目 | 内置后端的规则 |
+| 操作 | 在 `hello` 目录中执行 |
 | --- | --- |
-| 入口和函数 | 脚本以无参数的 `int main()` 结尾。辅助函数先定义后调用，按值传参，调用时展开。不支持递归 |
-| 变量 | 声明时初始化。支持 `int`（32 位）、`long long`（64 位）、`double`、`bool`、`const` 和 `auto`。整数有符号，不支持浮点转整数 |
-| 表达式 | 算术、比较、短路求值、位运算（与、或、异或和取反）、条件运算符、`std::abs` 和 `std::sqrt`。赋值、自增和自减可用于独立语句或 `for` 子句 |
-| 控制流 | `if`、`else`、`while`、`for`、`break`、`continue` 和 `return` |
-| 输入和输出 | 识别 `<iostream>` 和 `<cmath>`。可用 `std::cout` 输出数值、字符串或字符字面量，用 `std::endl` 换行并刷新。脚本不接受命令行参数或标准输入 |
+| 添加 fmt | `kaede add fmt --offline` |
+| 追溯依赖 | `kaede tree fmt --frozen` |
+| 离线构建 | `kaede build --frozen` |
+| 同步 IDE | `kaede sync --ide-only` |
+| 打包程序 | `kaede build --release --bundle` |
 
-脚本默认按 C++20 处理。`--edition` 可指定 C++11 或更高标准，支持的语法范围相同。每次最多输入 1 MiB 源码。函数展开后最多容纳 32,768 条中间指令。整数除零或有符号算术溢出会终止本次执行。
+`--offline` 和 `--frozen` 都禁止联网。前者可以更新锁文件，后者只读取已有的锁文件。
 
-内置后端能合并简单的条件更新，只有选中的分支才执行算术和溢出检查。对于步长为 1 或 −1、边界已知且至少执行 32 次的整数循环，后端可以直接计算部分累加结果，例如 `s += i`、`s += i * i`、`s += i / 31` 和 `s += i % 7`。计数器跨过零时，后端分段检查中途溢出。初值与预期不符或无法证明计算安全时，仍逐轮执行并报告原来的出错位置。
+## 示例与文档
 
-需要模板、容器、宏或纯头文件库时，可选择下文的 Clang 后端。需要链接库时，直接用 `kaede run 文件.cpp` 原生编译。脚本开始执行后，Kaede 遇错即报告，不会换引擎重跑。
-
-## 使用 Clang 即时编译
-
-`kaede run hello.cpp --jit` 和 `kaede repl` 默认使用外部 `clang-repl`。也可以用 `--jit=clang` 显式指定。只运行你信任的文件和依赖。
+单个 C++ 文件可以直接运行。在仓库根目录试试[平方和示例](examples/jit-sum.cpp)，结果是 `338350`。
 
 ```sh
-kaede run hello.cpp --jit -- first second
-kaede repl --with cpx/optimize --with cpx/autodiff --offline
+kaede run examples/jit-sum.cpp --jit=auto
 ```
 
-在同一个会话中逐行输入以下内容。最后一行输出 `size=3`。
+[示例](examples/) · [即时编译](internal/builtinjit/README.md) · [内存检查](cmd/kcc/README.md) · [KCC 编译器](internal/kcc/README.md) · [Wasm](internal/kcc/README.md#用混合引擎运行-wasm)
 
-```cpp
-#include <cpx/optimize.hpp>
-#include <cpx/autodiff.hpp>
-#include <cstdio>
-cpx::autodiff::point a{1.0, 2.0};
-a.push_back(4.0);
-printf("size=%zu\n", a.size());
-```
+<details>
+<summary>从源码构建</summary>
 
-输入 `%quit` 退出。使用裸表达式时，结果的显示方式取决于 Clang 版本。需要固定输出时请调用 `printf` 或 `std::cout`。
-
-### 配置后端
-
-原生编译不依赖 [Clang REPL](https://clang.llvm.org/docs/ClangRepl.html)。只有 Clang 后端会查找 `clang-repl`。可以把完整的可选组件放在主程序旁的 `jit/` 目录中，也可以使用本机安装的后端。请保留匹配的动态库和标准库头文件。
-
-1. 如果设置了 `KAEDE_CLANG_REPL`，Kaede 只使用这个绝对路径。配置无效时直接报错。
-2. 否则，Kaede 先检查主程序旁的 `jit/bin/clang-repl`。Windows 使用 `clang-repl.exe`。
-3. 如果旁边没有后端，Kaede 在 `PATH` 中查找 `clang-repl`，然后依次尝试带版本号的 `clang-repl-23` 至 `clang-repl-20`。
-
-### 选择脚本和依赖
-
-单文件脚本需要 `int main()` 或 `int main(int, char**)`。程序从调用目录运行，可以读取标准输入。`--` 后的参数传给 `main`。脚本和会话默认采用 C++20，可用 `--edition c++17` 改写。脚本还支持内联的 `edition`、`defines` 和依赖声明。
-
-`--with` 可以重复使用。Clang 后端只支持无需生成代码或链接的纯头文件依赖。包含系统库、自定义构建配置或二进制依赖的脚本请使用原生编译。工程目标、C 文件和 `kaede build` 也沿用原生构建。显式选择 JIT 后，运行失败不会改用另一个后端重试。
-
-Clang JIT 脚本和原生脚本分别保存依赖锁。会话再按工作目录、语言标准和临时依赖区分。首次运行可加 `--offline`，随后可用相同的参数和 `--frozen` 重放依赖。会话内的变量和定义只在当前进程有效。
-
-## 用内置 JIT 加速 Wasm 热点循环
-
-在 Windows x64 或 Linux x86-64 上，单线程 Wasm 应用可用 `--engine hybrid` 加速反复执行的数值计算。虚拟机先解释执行。同一实例内，符合条件的循环累计回跳 32 次后，内置 JIT 可以从下一轮接管。函数返回后保留计数，实例退出后释放机器码。
-
-```sh
-kaede run ./guide.wasm --engine hybrid
-kaede test --env-name portable --frozen --engine hybrid
-kaede-vm --engine hybrid --jit-stats guide.wasm
-```
-
-短函数即使每次只循环一轮，也可能从调用它的外层循环获益。外层循环实际回跳 32 次后，虚拟机可以把后续调用合并为一批。纯数值计算在同一段机器码中执行。涉及数组时，虚拟机仍逐次检查访问范围。
-
-独立运行器用 `--jit-stats` 向标准错误写入一行 JSON，应用的标准输出保持不变。`candidates` 和 `compiled` 分别统计候选数值循环和已编译的热点。`calls` 按逻辑调用计数，一批中的多次调用会分别计入。`fallbacks` 记录 JIT 回退次数。小型辅助函数也可由寄存器解释器执行，这部分不计入 JIT 调用。下例找到 11 个候选循环，其中 1 个热点编译并执行了 1 次。
-
-```json
-{"candidates":11,"compiled":1,"calls":1,"fallbacks":0}
-```
-
-内置 JIT 支持部分 `i32`、`i64` 和 `f64` 算术、比较与类型转换，也支持整数移位、位运算、整数 `select` 和部分常量除法。符合条件的整数求和、点积、条件筛选和数组变换可同时处理多个元素。支持 AVX2 的主机可一次处理 32 字节，其他主机按可用指令选择 16 字节向量或标量代码。
-
-对反复加减同一 `f64` 常量或只读参数的循环，混合引擎在原有的取消检查点确认计数器能否恰好到达终点。它只合并能保持逐次舍入结果的迭代，最后一轮仍由原循环执行。
-
-在支持 AVX2 的主机上，双精度数组求和与点积按块检查。只有累加初值和各项都在同一组等距二进制刻度上，且任意部分和都能精确表示时，才采用向量计算结果。点积先单独舍入每个乘积。检查失败时，机器码从块首按原顺序累加。连续两块失败后暂缓检查 16 块。这种标量计算仍在 JIT 内执行，不计入 `fallbacks`。
-
-连续数组循环最多可读两个输入区、写一个输出区。各区的地址须按相同的固定步长前进。支持逐项变换、原地累加和双数组合并。虚拟机先核对轮数和各区地址，再让机器码处理总计不超过 4 KiB 的私有副本。每块执行成功后，虚拟机才把结果写回原数组。
-
-逐块执行时，如果输入与输出存在无法安全处理的重叠，或有一段越界，解释器从首个未完成的块继续。合并多个写入循环时，虚拟机在第一笔写入前检查整个函数的访问范围。若检查失败，就用原参数执行当前调用。已经完成的调用不会重跑。模块校验、权限检查、超时和输出限制照常生效。
-
-原模块和改写副本分别通过校验后，混合引擎复用已编译的 WASI 宿主定义。选定独立运行时后，在进入应用前释放原解释器。只有一个实例执行应用入口。
-
-独立的 `kaede-vm --engine hybrid` 在未挂载任何读、写或管理目录且未设置 `GOGC` 时，运行期间把 Go 垃圾回收目标比例调至 200。短任务可减少启动时的回收开销，峰值内存可能增加。设置 `GOGC=100` 即可沿用 Go 的默认比例。程序保留显式设置的 `GOGC` 和 `GOMEMLIMIT`。嵌入式调用不调整回收比例。
-
-短任务可能因扫描和校验多花时间。建议先比较同一输入下的总耗时。`auto` 仍在解释器和整模块编译器之间选择。`hybrid` 不能与 `--wasm-cache` 同用，多线程应用仍需编译器。
-
-### 从 C++ 工程观察热点编译
-
-将对应主机的 WASI SDK 35 归档路径写入环境变量 `KAEDE_WASI_SDK` 后，运行 `kaede init jithot --portable`，进入 `jithot` 目录。把 `src/main.cpp` 换成下面的代码。循环次数由命令行指定。
-
-```cpp
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-
-int main(int argc, char** argv) {
-    auto n = argc > 1 ? std::strtoul(argv[1], nullptr, 10) : 3000000UL;
-    std::uint32_t x = 0x9e3779b9u;
-    for (unsigned long i = 0; i < n; ++i) {
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-    }
-    std::printf("%u\n", x);
-}
-```
-
-```sh
-kaede lock --offline
-kaede fetch --all-targets --offline
-kaede run --env-name portable --frozen --engine hybrid -- 3000000
-kaede build --env-name portable --frozen --bundle
-kaede-vm --engine hybrid --jit-stats .kaede/dist/wasm32-wasip1/release/jithot/jithot.wasm 3000000
-```
-
-两个运行命令都输出 `4077156488`。将最后的参数改为 `3`，结果为 `2075758394`。观察两次统计中的 `compiled` 和 `calls`。编译器可能展开循环，因此源码中的迭代次数与 Wasm 中的回跳次数不一定相同。
-
-## 复用 Wasm 机器码
-
-`--wasm-cache` 只用于 Wasm。首次编译会写入本机缓存，后续运行可复用机器码。省略这个选项或指定 `--engine interpreter` 时，运行器不读写机器码缓存。显式选择 `compiler` 时只复用机器码，`auto` 还会参考同一模块以相同参数成功运行的耗时。
-
-```sh
-kaede run ./guide.wasm --wasm-cache
-kaede test --env-name portable --frozen --wasm-cache
-kaede-vm --wasm-cache guide.wasm
-```
-
-每次运行仍会检查模块、导入和权限。引擎选择只在启动前发生，每次调用只执行一次应用。多线程模块始终使用编译器。
-
-缓存位于 Windows 的 `%LOCALAPPDATA%\kaede-wasm-v1` 或 Linux 的 `$XDG_CACHE_HOME/kaede-wasm-v1`。Linux 未设置 `XDG_CACHE_HOME` 时使用 `~/.cache/kaede-wasm-v1`。这个目录与工程的 `--cache-dir` 分开。**请保持缓存私有，禁止向应用挂载缓存目录、其父目录或子目录。** 清理前先退出使用缓存的进程，移除 `kaede-wasm-v1` 后可重新生成缓存。
-
-## 1.1.0
-
-本版基于最终开发快照 `3.0.0-dev.50`。发行文件支持 Windows x64 和 Linux x86-64。
-
-命令帮助、进度和诊断使用 ASCII 英文。自动化脚本可通过错误码和退出码判断失败类型。可以从本仓库[构建独立检查器](cmd/kcc/README.md)，也可以下载[只含 KCC 1.1.0 和示例的源码](https://github.com/lyts825/kaede/tree/97e20f7171c65d7eaa03248a3c7b611b14fa6181)。
-
-## 3.0.0-dev.49 KCC 固定数组、范围循环和独立检查命令
-
-2026-12-28，源码检查器支持 [`std::array` 和范围 `for`](internal/kcc/README.md#array-range)。KCC 会检查复制前的初始化状态，区分按值和按引用遍历，并拒绝借用即将析构的临时容器（`1a9cabe`）。
-
-[独立命令 `kcc`](cmd/kcc/README.md) 和 `kaede compile --check-only` 共用输入处理和检查规则（`46d4f9f`）。双平台打包脚本和 CI 归档均已加入独立检查器（`ed2d856`）。脚本 JIT 的语法范围和选项保持不变。
-
-Windows 和 WSL 各通过 55 项独立命令检查、50 项工程与编译检查、124 项脚本命令检查。两端各 60 项 JIT 拒绝诊断均与 `dev.48` 一致。
-
-## 3.0.0-dev.48 KCC 源码检查与输出参数
-
-2026-12-28，KCC 现在能验证 `i <= n - 1` 和 `i >= 0` 这类正序、倒序循环是否写满目标区间（`b12c32d`）。对 [C 的 `T **out` 和 C++ 的 `T *&out`](internal/kcc/README.md#pointer-output)，检查器会把初始化状态、容量、借用和释放责任带回调用方（`93b70fa`）。新增[查表函数](examples/kcc/lookup.c)和[离线工程](examples/kcc/memory/kaede.toml)（`174f343`）。
-
-新增规则用于源码检查。脚本 JIT 的参数范围、引擎选择和错误类别保持不变。Windows 与 WSL 各通过 50 项工程与编译检查、124 项脚本命令检查。两端各 60 项拒绝诊断均与 `dev.47` 一致。
-
-## 3.0.0-dev.47 KCC JIT 启动、混合模式与数组更新
-
-2026-12-28，KCC 合并了短脚本分词和编译时的分配，命令行按需编译校验规则（`f8ceadc`、`fa4bfa2`、`6f6eaca`）。[混合示例](examples/jit-hybrid.cpp)通过检查后可以直接求值（`daed19f`）。对于符合条件的逐项累加，编译器能证明每个元素的初值为零时，直接写入加数。对已有数据的数组，AVX2 仍读取原值并逐项检查有符号溢出（`18b7af0`）。
-
-与 `dev.46` 相比，Windows 和 WSL 上 19 个 KCC 样本的首次编译耗时分别降低 6.6% 和 4.0%。4 个短脚本从进程启动到退出，耗时分别降低 8.5% 和 19.1%。混合示例的首次运行耗时分别降低 28.1% 和 40.3%，不计进程启动和读文件时间。个别脚本首次运行仍有波动，详见[测量方法和数组更新结果](internal/builtinjit/README.md#perf47)。
-
-自动、指定和混合模式以及原内置 JIT 的命令行选项保持兼容。Windows 和 WSL 各通过 124 项脚本命令和 50 项工程与编译检查。60 项拒绝诊断均与上版一致，未执行被拒绝的脚本。
-
-## 3.0.0-dev.46 KCC JIT 短脚本与机器码大小
-
-2026-12-28，KCC 合并了小函数解析时的临时分配，减少了借用分析和整数表达式求值的开销（`4e78d08`、`d80d1bc`）。对[检查后可求值的短脚本](internal/builtinjit/README.md#short)，运行器可直接输出结果，保留写入顺序、错误位置、取消检查和退出码（`fdf146d`、`03feed8`）。
-
-与 `dev.45` 相比，19 个 KCC 样本的首次编译耗时在 Windows 和 WSL 上分别降低 12.5% 和 3.4%。其中 8 个短脚本的首次运行耗时分别降低 45.9% 和 34.1%。两项均不计进程启动和读文件时间，降幅按各脚本配对耗时比的几何平均值计算。
-
-对 15 个堆数组样本，SSE2 和 AVX2 相对同版标量代码多出的字节数分别减少 34.1% 和 38.1%（`d94e4d4`、`fe08e3a`、`67d63a4`）。[堆数组示例](examples/jit-heap.cpp)的 AVX2 机器码从 974 字节减至 697 字节。详见[测量方法、执行耗时和适用范围](internal/builtinjit/README.md#perf46)。
-
-自动、指定、混合模式和原有命令行选项保持兼容。Windows 与 WSL 各通过 124 项脚本命令和 50 项工程与编译检查。两端各有 15,600 组编译结果或诊断与 `dev.45` 一致。WSL 上的 3968 个算例在三种选择模式下均与 G++ 的结果一致。
-
-## 3.0.0-dev.45 KCC JIT 动态堆数组与首次编译
-
-2026-12-28，KCC 在 x86-64 上自动为符合条件的[顺序填充、复制和求和](internal/builtinjit/README.md#simd)生成 AVX2 或 SSE2 指令（`a79e95e`、`b29b89f`）。只有已证明安全的访问才能合并。若无法保证整批运算都不溢出，程序会逐项执行，保留原来的错误位置和超时检查。连续分配的等长数组可以预留空间，每个对象仍须单独通过分配检查（`957409d`、`6c04806`）。原内置 JIT、Clang 和自动、指定、混合三种模式的用法不变。
-
-KCC 减少了解析、借用分析和生成机器码时的临时分配（`74cd789`、`bf9d6ae`、`6b15aed`）。与 `dev.44` 相比，[堆数组示例](examples/jit-heap.cpp)每次编译的分配次数从 337 次降至 277 次。首次编译耗时中位数在 Windows 上从 258.20 微秒降至 237.00 微秒，在 WSL 上从 114.92 微秒降至 95.77 微秒。启用 AVX2 后，该示例的机器码从 553 字节增至 974 字节。
-
-另测 50 万个元素按下标填充，Windows 和 WSL 上的执行耗时分别降低 54.7% 和 59.2%。计入进程启动和编译后，整条命令的耗时分别降低 3.5% 和 7.5%。详见[测量方法与适用范围](internal/builtinjit/README.md#perf45)。
-
-Windows 和 WSL 各通过 124 项脚本命令、50 项工程与编译检查。两端各有 15,600 组编译结果或诊断与 `dev.44` 一致。WSL 上的 3,968 个算例在自动、指定 KCC 和混合模式下均与 G++ 的结果一致。
-
-## 3.0.0-dev.44 KCC JIT 首次编译与堆访问
-
-2026-12-28，`cda711f` 和 `3e074ce` 让 KCC 按分配对象、调用位置和下标[省去已证明安全的堆访问检查](internal/builtinjit/README.md#bounds)。`328d417` 让符合条件的循环在寄存器中更新固定元素。无法证明安全的可达访问仍会中止编译。原内置引擎、Clang、自动和混合模式沿用原有选项。
-
-`80744af`、`e22e51e`、`de5a581` 和 `b7d1bef` 减少分词、借用分析和指令生成的开销。与 `dev.42` 相比，[堆数组示例](examples/jit-heap.cpp)的三处读写都省去了边界检查，机器码从 610 字节缩至 553 字节。首次编译中位数在 Windows 上从 334.5 微秒降至 315.9 微秒，在 WSL 上从 188.35 微秒降至 154.90 微秒。顺序填充数组未观察到稳定提速。详见[测试条件与结果](internal/builtinjit/README.md#perf44)。
-
-Windows 和 WSL 各通过 124 项脚本命令检查、50 项工程与编译检查。两端各有 2,048 个原内置引擎样本和 2,048 个 KCC 数值样本与各自的旧版机器码一致。WSL 上的 3,200 个算例在自动、指定 KCC 和混合模式下均与 G++ 的结果一致。
-
-## 3.0.0-dev.42 KCC JIT 堆内存和跨函数借用
-
-2026-12-28，`42a841e` 将[堆对象和跨函数借用检查](internal/builtinjit/README.md#heap)接入脚本 JIT。`edaf060` 增加已保存分配长度和待初始化缓冲区的检查。KCC 在调用位置检查所有权、可用长度和借用冲突，动态下标在读写前还会检查边界。[堆数组示例](examples/jit-heap.cpp)输出 `5050`。
-
-原内置引擎、Clang 和三种选用方式保持兼容。脚本借用限于 KCC 支持的整数对象。跨引擎调用按值传递有符号整数。无法证明内存访问安全时，自动和混合模式都会停止编译。
-
-`d47fa8f` 让同一交互会话可以复用已检查的输入。`65d1d91` 和 `7494e82` 减少执行和编译中的临时分配。`cb9234e` 将这些改动合入 Kaede 开发版。Windows 和 WSL 上的原内置 JIT 与 KCC 各有 2,048 个既有算例与 `dev.40` 的机器码、帧初值、事件和输出一致。详见[编译和执行耗时](internal/builtinjit/README.md#performance)。
-
-Windows 和 WSL 各通过 124 项脚本命令行检查。WSL 上的 2,560 个算例在自动、指定 KCC 和混合模式下均与 G++ 的结果一致。
-
-## 3.0.0-dev.40 KCC 脚本 JIT
-
-2026-12-27，`ed2a297` 和 `b6b8eba` 把 KCC 的编译期检查接入原内置 JIT 的机器码生成器。`4665901` 为 `run` 和 `repl` 增加[自动、指定和按函数混合三种模式](internal/builtinjit/README.md)。`69c68d7` 接入动态下标证明。`e0f9693` 和 `79bb524` 减少会话复制和引擎回退时的额外开销。
-
-原生构建、单独的 `--jit`、`--jit=builtin` 和 Wasm 的 `--engine` 保留原用法。要让所有函数通过 KCC 检查，可指定 `--jit=kcc`。`dev.40` 的脚本尚不支持堆分配和跨函数借用。
-
-Windows 和 WSL Ubuntu 各通过 68 项命令行检查。原内置引擎在两端各有 2,048 个样例与 `dev.38` 的机器码、常量和事件信息一致。8 组整数循环的 KCC 版本加入可写引用后机器码没有变化。详见[编译和执行耗时](internal/builtinjit/README.md#performance)。
-
-## 3.0.0-dev.38 编译期内存检查
-
-2026-12-27，`9a98d88` 在 KCC 中加入[局部借用和数组检查](internal/kcc/README.md#memory-safe)。`aeef78f` 为 `compile`、`build`、`run` 和 `test` 加入 `--memory-safe`。KCC 报告内存错误时会停止编译。缓存标识更新为 `kcc-int-v8`，旧版 KCC 对象会重新编译。
-
-Windows 和 WSL Ubuntu 均通过编译器、构建器和命令行的相关测试。两端生成的四种目标文件逐字节一致。检查限于函数内的整数、局部借用和固定数组，不覆盖堆分配或跨函数生命周期。
-
-## 3.0.0-dev.37 动态初值的首次运行和常量折叠开销
-
-2026-12-27，`4b60a8b` 和 `fea25c9` 让 JIT 直接处理从内存读到的初值，并减少混合引擎重复生成的解释器指令。乘数为 1664525，每次从标准输入读入不同的 64 位初值，执行 1,000,003 轮。单工作线程下，新 VM 首次运行耗时在 Windows 上下降 17.6%，在 WSL Ubuntu 上下降 23.6%。单独计时的递推调用未见稳定提速。
-
-`18f9107` 让 KCC 在链接阶段并行校验模块和计算纯整数常量。双工作线程下，折叠步骤的内存处理耗时在两端均下降约 30%。计入缓存读写后，Windows 未见明显提速。原有 KCC 目标文件和 WASI 链接缓存仍可复用。详见[计时范围和双平台实测](internal/kcc/README.md#perf37)。
-
-## 3.0.0-dev.36 单个初值的首次运行和预热后换一次初值
-
-2026-12-27，`fb0be4d` 让 KCC 在 WASI 的 release 链接阶段计算初值和轮数都已知的纯整数混合递推。升级后可继续复用原有目标文件。首次链接需要额外计算，后续命中链接缓存时可直接使用结果。
-
-`d070ae0` 和 `4295a24` 让混合引擎在预热时同时计算两个初值的递推，并减少首次运行和首次换初值的历史记录复制。以乘数 1664525、预热 131,072 轮再换一次初值执行 1,000,003 轮为例，包含预热的总耗时在 Windows 上下降约 11%，在 WSL Ubuntu 上下降约 8%。无预热且初值只能在运行时取得时，单次计算未见明显提速。详见[双平台实测和适用条件](internal/kcc/README.md#perf36)。
-
-## 3.0.0-dev.35 多初值混合递推和 Windows 输出目录复用
-
-2026-12-27，`3e224ac` 让 Wasm 混合引擎在同一次循环里交错计算最多四个独立初值。以乘数 1664525、每次 1,000,003 轮的递推为例，连续计算 16 个新初值的总耗时在 Windows 和 WSL Ubuntu 上都降至原来的约三分之一。单个初值首次执行时，两端的变化都不足 1%。详见[适用条件和双平台实测](internal/kcc/README.md#perf35)。
-
-`d5db1bd` 让 Windows 在发布锁内逐项核对暂存目录和已有输出。确认内容相同后，Kaede 保留原目录。内容有变化时仍执行事务替换。确认存在共享或锁冲突时会延长有限重试，持续占用仍会返回错误。KCC 继续使用 `dev.34` 的目标文件缓存。
-
-## 3.0.0-dev.34 递推首次计算和跨初值复用
-
-2026-12-27，`e40a63e` 缩短了 Wasm 混合引擎首次执行部分整数递推的时间。对轮数已知、没有外部副作用且必然达到热点阈值的循环，VM 可以从第一轮就调用 JIT 选定的实现。
-
-在 `x += f(i)`、`x -= f(i)` 和 `x ^= f(i)` 中，若每一项都与当前的 `x` 无关，换初值后仍能复用累积结果。混合乘法、移位和异或的递推仍按实际初值分别计算。`a8529af` 让递推缓存忽略未使用的参数，`2a2aa0a` 简化了同一初值的命中检查。KCC 沿用原有的目标文件缓存。
-
-Windows 替换旧构建目录时，`295d622` 在确认权限和目录状态后增加了一次受限重试。输出目录仍可能因占用而无法替换。详见[适用条件和双平台实测](internal/kcc/README.md#perf34)。
-
-## 3.0.0-dev.33 单一初值递推和词法摘要
-
-2026-12-27，`dc0a762` 让 Wasm 混合引擎从首次进入 JIT 时就能保留符合条件的整数递推结果。缩小循环上限时，引擎从已有的中间采样点继续执行。
-
-KCC 在同一构建会话内复用词法摘要。对于达到 32 KiB 的源文件，后续进程也能复用摘要。工程缓存与 `dev.32` 兼容。详见[缓存条件和双平台实测结果](internal/kcc/README.md#perf33)。
-
-## 3.0.0-dev.32 KCC 和 Wasm 缓存
-
-2026-12-27，`6e8acdf` 改进了 `--release --kcc` 的工程缓存。同一包内改文件名、注释或空白后，只要词法单元及编译条件不变，KCC 就能复用原有对象。升级后首次使用 KCC 会重新编译旧版对象，无需清空缓存。
-
-Wasm 混合引擎支持在同一实例内轮换多组递推参数。VM 合并了同一命令中对相同模块的并发校验。详见[缓存条件和双平台实测结果](internal/kcc/README.md#perf32)。
-
-## 3.0.0-dev.31 KCC 混合递推、除法和缓存
-
-2026-12-27，`3a4b19e` 缩短了部分无符号混合递推的计算路径，减少了 Wasm JIT 执行 64 位混合除法时的栈访问。KCC 的缓存标识更新为 `kcc-int-v7`，默认构建方式和外部工具链选择不变。
-
-对照 `dev.30`，WSL 有符号 64 位混合除法耗时降低 5.2%。短乘加异或递推单次执行没有稳定提速。同一实例内连续请求 8 次时，混合引擎可复用递推进度。详见 [KCC 缓存条件和双平台实测结果](internal/kcc/README.md#perf31)。
-
-## 3.0.0-dev.30 KCC 数据分支、递推与编译耗时
-
-2026-12-27，`0b56a11` 改进了 KCC 的条件选择和无符号仿射递推。旧 Wasm 模块可直接使用新版 VM 的分支优化。用 `--release --kcc` 重新编译可进一步优化循环。缓存标识更新为 `kcc-int-v6`，默认构建方式和外部工具链选择不变。
-
-对照 `dev.29`，Windows 和 WSL 上 5 个普通分支用例的合计耗时降低约 24%。编译 128 个整数函数时，Windows COFF 耗时降低 30.9%，WSL ELF 降低 39.0%。混合乘法、移位和异或的递推没有稳定提速。详见 [KCC 适用条件和实测数据](internal/kcc/README.md#perf30)。
-
-## 3.0.0-dev.29 KCC 和 Wasm JIT 整数循环
-
-2026-12-27，`97d1596` 优化了平方和、固定周期的低频分支和 64 位除法。KCC 和 Wasm JIT 都能消去符合条件的平方和循环。用新版 KCC 重新编译后，周期异或分支只遍历命中的下标。原生后端还可合并相邻的商和余数计算。缓存标识更新为 `kcc-int-v5`，启用方式仍为 `--release --kcc`。
-
-Windows x64 和 WSL Ubuntu x86-64 均通过原生混合链接和三种 Wasm 引擎验证。对照 `dev.28`，原有 13 个原生用例各调用一次的耗时中位数之和降低约 10%。普通数据分支和递推没有明显变化。详见 [KCC 适用条件和实测数据](internal/kcc/README.md#perf29)。
-
-## 3.0.0-dev.28 KCC 编译速度与条件分支
-
-2026-12-27，`3e0c32e` 减少词法分析和目标文件写入时的内存分配。KCC 在编译时计算安全的整数常量表达式，并把部分短分支编译成 x86-64 条件移动或 Wasm `select`。编译缓存标识更新为 `kcc-int-v4`。继续使用 `--release --kcc` 启用，默认构建和外部工具链的选择规则不变。
-
-对照 `dev.27`，编译 128 个整数函数时，Windows COFF 耗时降低 43.3%，WSL Ubuntu ELF 降低 32.6%。4 个 Wasm 分支循环首次进入混合引擎的 JIT。原生平方和与低频分支没有稳定提速。详见 [KCC 使用说明与测量条件](internal/kcc/README.md#perf28)。
-
-Windows 和 Linux 的 C17、C++20 对照共 4,341,760 次，返回值全部一致。两端均通过示例的原生混合链接和三种 Wasm 引擎验证。
-
-## 3.0.0-dev.27 双精度累加、混合引擎启动与离线构建
-
-2026-12-27，`18bb7ab` 为内置 C++ 和 Wasm 增加保留舍入结果的重复加法优化，并为双精度数组求和与点积增加 AVX2 精度检查。`352d34e` 减少模块改写分配和重复的 WASI 初始化。`d6f045a` 在制包时核对历史修订的归档和源码树摘要。默认引擎、权限、清单和锁文件格式不变。
-
-在同一台 Intel Core i9-14900HX 上，两版各预热一次，再打乱任务顺序，交替启动新旧进程各 21 轮。表中为进程从启动到退出的耗时中位数，单位为 ms。箭头从 `dev.26.kcc.2` 指向 `dev.27`，加速比为旧版中位数除以新版中位数。
-
-| 任务 | Windows x64 | 加速比 | WSL Ubuntu x86-64 | 加速比 |
-| --- | ---: | ---: | ---: | ---: |
-| C++ 累加 `0.1`，3,000 万次 | 22.251 → 11.005 | 2.02× | 15.519 → 3.506 | 4.43× |
-| Wasm 累加参数 `0.1`，500 万次 × 12 | 37.589 → 13.727 | 2.74× | 31.488 → 6.602 | 4.77× |
-| Wasm 双精度求和，65,536 项 × 650 | 49.425 → 35.848 | 1.38× | 41.315 → 29.494 | 1.40× |
-| 移位异或，3 次 | 12.862 → 11.314 | 1.14× | 6.594 → 4.916 | 1.34× |
-| 词频统计，576,000 字节文本 | 476.760 → 478.051 | 1.00× | 477.155 → 498.248 | 0.96× |
-
-两个平台的 42 项命令行输出摘要一致。每端另以 62 组浮点输入对照解释器、整模块编译器、混合引擎和关闭 AVX2 与 SSE4.1 的混合引擎，结果摘要均与逐步计算一致。表中数组元素都是 1/128 的整数倍。随机小数未必能加速。WSL 上的大文件词频统计和工时汇总分别多用 4.4% 和 2.9% 的时间。
-
-主工作区的本地开发包使用 `kaede` 注册表，含 86 个当前配方和 29 个历史修订。11 个示例在空缓存中通过离线锁检查，8 个修订通过冻结构建。此分支保留上版的 `cpx` 注册表及工具链资源名。两种注册表分别核对项目自有的 8 个历史修订。旧锁须配合对应的源使用。开发包未发布。
-
-## 3.0.0-dev.26.kcc.2 内置编译器、JIT 和 VM 联合优化
-
-2026-12-27，提交 `6170016` 增加共享的常量除法生成器和 Wasm 位运算支持。`9312143` 合入 `dev.26`。`d6e513d` 优化 KCC 的寄存器分配与循环布局，增加单线程 Wasm 目标文件生成。工程继续按需使用 `--kcc`，默认引擎和锁文件格式保持不变。
-
-Windows x64 和 WSL Ubuntu x86-64 共完成 4,341,760 次原生整数结果对照，Wasm 与 Clang 完成 46,080 次对照，结果均一致。三种 VM 引擎运行示例的输出相同。详见 [KCC 的测量条件与结果](internal/kcc/README.md#性能和验证范围)。
-
-本地开发包内置两端各自的原生工具链和 86 个当前库配方。WASI SDK 需单独提供。多线程 WASI 工程继续使用 SDK。历史配方未随包分发。
-
-## 3.0.0-dev.26 热函数、批量调用与数组向量化
-
-2026-12-27，提交 `0610120` 让单线程 Wasm 的混合引擎合并热点函数和外层循环，减少解释器与机器码之间的反复切换。数组变换、筛选求和和部分整数递推可使用向量指令。内置 C++ 后端新增带溢出检查的整数求和优化。默认引擎、权限、清单和锁文件格式保持不变。
-
-Windows x64 和 WSL Ubuntu x86-64 各通过 824 项命令行检查、4 万组随机数值循环对照和 6,000 组 C++ 循环对照。两端各有 4,096 组脚本输出与 `g++` 一致。禁用 AVX2 以及同时禁用 AVX2 和 SSE4.1 后，数组与回退测试均通过。
-
-在同一台 Intel Core i9-14900HX 上，用 `kaede-vm --engine hybrid --jit-stats` 和 `kaede run 文件.cpp --jit=builtin` 对照两个开发包。每版预热一次，再交错启动新进程各 11 轮。账本和移位异或另测 21 轮，表中采用复测结果。耗时为从进程启动到退出的中位数，单位为 ms，箭头从 `dev.25` 指向 `dev.26`。
-
-| 任务 | Windows x64 | 加速比 | WSL Ubuntu x86-64 | 加速比 |
-| --- | ---: | ---: | ---: | ---: |
-| 标量循环，每次 17 轮，调用 15 万次 | 77.17 → 16.09 | 4.80× | 67.38 → 9.34 | 7.21× |
-| 64 位点积，37 对元素，调用 5 万次 | 42.10 → 19.58 | 2.15× | 33.27 → 13.13 | 2.53× |
-| 双数组合并，133 个元素，调用 5 万次 | 39.56 → 20.48 | 1.93× | 31.19 → 13.92 | 2.24× |
-| 双数组合并，65,536 个元素，执行 650 次 | 50.41 → 33.33 | 1.51× | 42.85 → 26.59 | 1.61× |
-| 词频统计，576,000 字节文本 | 550.05 → 464.59 | 1.18× | 549.20 → 471.15 | 1.17× |
-| 工时汇总，15,000 行 CSV | 610.88 → 545.52 | 1.12× | 611.28 → 558.48 | 1.09× |
-| C++ 累加 `i % 7`，2,000 万次 | 26.35 → 10.88 | 2.42× | 20.03 → 3.55 | 5.64× |
-| 账本示例，默认输入 | 88.87 → 90.05 | 0.99× | 84.54 → 84.50 | 1.00× |
-| 移位异或，3 次 | 12.53 → 13.09 | 0.96× | 6.43 → 6.54 | 0.98× |
-
-标量循环每轮把 32 位无符号数乘以 97，加 13，再与自身右移 13 位的值做异或。工时汇总没有触发数值 JIT。账本和极短任务没有稳定提速。开发包使用主工作区的工具链配置，内置 86 个当前配方。当时待核对的 8 个历史配方摘要已在 `dev.27` 中核实。该标签只包含本轮 JIT 与虚拟机相关改动，未合入其他分支的编译器改动。
-
-## 3.0.0-dev.25.kcc.1 项目内置编译器
-
-2026-12-27，提交 `59b9dbc` 在 `dev.25` 的基础上增加 KCC。它支持一部分 C 和 C++ 整数函数，能写出 ELF 和 COFF 目标文件。含头文件、模板、指针或函数调用的源码仍由原生工具链处理。现有工程的默认编译器、清单和锁文件格式保持不变。
-
-混合示例通过了 LLVM-MinGW、MSVC、Clang（MSVC ABI）、GCC/G++ 和 Zig 的 Clang 驱动验证。Windows x64 和 WSL Ubuntu x86-64 各完成 2,170,880 次结果对照，均与对应平台的原生编译结果一致。本地开发包包含原生工具链，不含离线库注册表。
-
-## 3.0.0-dev.25 JIT 与虚拟机联合优化
-
-2026-12-27，提交 `b16eb8d` 将热点计数保留到实例退出。单线程 Wasm 的 `hybrid` 引擎新增连续数组写回、整数向量求和和点积。内置 C++ 后端优化了常量除法、取余和计数器更新。命令行、默认引擎、权限、清单和锁文件格式不变。
-
-Windows x64 和 WSL Ubuntu x86-64 各通过 824 项命令行检查和 4 万组随机循环对照。两端各有 4,096 组 C++ 结果与 `g++` 一致。下表在同一台 Intel Core i9-14900HX 上对照 `dev.24` 和 `dev.25`。每版预热一次，再随机交错启动新进程。表中是进程耗时中位数，单位为 ms。
-
-| 任务 | Windows x64 | 加速比 | WSL Ubuntu x86-64 | 加速比 |
-| --- | ---: | ---: | ---: | ---: |
-| 双数组合并，32,752 个元素，执行 100 次 | 453.21 → 46.80 | 9.68× | 348.42 → 23.84 | 14.61× |
-| 短循环，17 次迭代，调用 15 万次 | 217.85 → 110.95 | 1.96× | 231.14 → 119.60 | 1.93× |
-| C++ 整数除以 31，2,000 万次 | 84.27 → 40.22 | 2.10× | 60.31 → 22.30 | 2.70× |
-| 移位异或，300 万次 | 34.92 → 35.17 | 0.99× | 16.74 → 15.89 | 1.05× |
-
-双数组合并与移位异或各测 21 轮，其余任务各测 9 轮。Wasm 使用 `--engine hybrid --jit-stats`，C++ 使用 `--jit=builtin`。移位异或没有稳定提速。未触发 JIT 的任务仍有扫描和校验开销。开发包只包含 86 个当前配方，当时仍有 8 个历史配方的摘要待核对。
-
-## 3.0.0-dev.24 JIT 循环与数组读取优化
-
-2026-12-26，提交 `3803a44` 让内置 C++ JIT 与 Wasm 混合引擎共用循环寄存器分配器。单线程 Wasm 新增连续数组求和及点积加速。默认引擎、命令行和清单格式保持兼容，短任务仍需考虑模块校验开销。
-
-Windows x64 和 WSL Ubuntu x86-64 各通过 489 项命令行检查和 4 万组随机循环对照。两个平台的 2,048 组 C++ 计算结果均与 `g++` 逐字节一致。在同一台搭载 Intel Core i9-14900HX 的电脑上，两版各预热一次，再交错启动新进程各 9 轮，均未启用 Wasm 机器码缓存。双精度点积每个进程执行 100 次，每次处理 32,752 对元素。与 `dev.23` 相比，混合引擎在 Windows 和 WSL Ubuntu 上的进程耗时中位数分别从 173.25 ms 降到 22.33 ms、从 168.43 ms 降到 15.68 ms。
-
-## 3.0.0-dev.23 变更记录
-
-2026-12-26，提交 `db69179` 增加 Wasm 混合执行引擎和 `kaede-vm --jit-stats`。原有引擎、清单、锁文件和 C++ JIT 用法保持兼容。Windows x64 和 WSL Ubuntu x86-64 各通过 79 次命令行检查。对同一个执行 300 万次移位和异或的模块，混合引擎的进程耗时中位数分别为 21.78 ms 和 15.59 ms，解释器分别为 197.66 ms 和 185.69 ms。仅执行 3 次时，两端均以解释器最快。
-
-## 3.0.0-dev.22 变更记录
-
-2026-12-26，提交 `de3fc14` 增加可选的内置即时编译（JIT）后端。原生构建、Clang 后端和 Wasm 参数保持兼容。Windows x64 和 WSL Ubuntu x86-64 各通过 44 项命令行检查。两端的 1,025 行计算输出与原生 `g++` 逐字节一致。内置后端仅支持上表中的数值子集。
-
-## 3.0.0-dev.21 变更记录
-
-2026-12-26，提交 `79593c8` 增加可选的单文件 C++ JIT、交互会话和 Wasm 机器码缓存。原生编译仍是默认方式，清单和锁文件格式不变。Windows x64 和 WSL Ubuntu x86-64 已验证原生运行、JIT、会话状态和 Wasm 缓存。JIT 暂不支持需要链接的依赖。
-
-## 从源码构建
-
-准备 Go 1.27.4，再按需构建主程序或独立检查器。Windows 上使用 `kaede.exe` 和 `kcc.exe` 作为输出文件名。
+安装 Go 1.27.4，在仓库根目录运行以下命令。Windows 下将输出文件名改为 `kaede.exe` 和 `kcc.exe`。
 
 ```sh
 go build -o kaede ./cmd/kaede
 go build -o kcc ./cmd/kcc
 ```
 
-发行构建使用 Python 3.11 或更新版本。**python scripts/fetch_release_runtime.py** 从 **linux-runtime-v1** Release 获取并校验 Linux 运行时。**python scripts/package.py --help** 列出工具链准备和便携包选项。
+直接用 `go build` 构建的 Kaede 不含原生工具链。打包完整版需要 Python 3.11 或更高版本。用 `python scripts/package.py --help` 查看打包选项。
 
-维护旧版 cpx Team 共享编译缓存时，请参阅 [Team 3.0.0-team.1 的源码与使用说明](https://github.com/lyts825/kaede/tree/b4c579304d6d850a1e6b2da6ed01dea9c6498492)。
+</details>
+
+---
+
+[MIT 许可证](LICENSE) · [1.1.0 详解与性能数据](https://github.com/lyts825/kaede/blob/146baa4a373bf1be8ed34685375985bc5731a844/README.md) · [旧版 Team](https://github.com/lyts825/kaede/tree/b4c579304d6d850a1e6b2da6ed01dea9c6498492)
